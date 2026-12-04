@@ -1099,6 +1099,12 @@ type CrawlingConfig struct {
 	// only. nil inherits the global value. A JSON null is rejected: only an
 	// omitted key means "inherit".
 	FollowRedirects *bool `json:"follow_redirects,omitempty" yaml:"follow_redirects,omitempty"`
+	// CheckForRobots overrides crawler.check_for_robots for this source only.
+	// nil inherits the global value (disabled by default). It is only
+	// meaningful for HTTP(S) browser-backed sources; other source families
+	// keep their existing behaviour. A JSON null is rejected: only an omitted
+	// key means "inherit".
+	CheckForRobots *bool `json:"check_for_robots,omitempty" yaml:"check_for_robots,omitempty"`
 	// Proxy selects the downstream browser proxy for this source. Non-empty
 	// values are validated before browser launch and must be an absolute
 	// http, https or socks5 listener URL with a host and port and no
@@ -1118,20 +1124,22 @@ type CrawlingConfig struct {
 // UnmarshalJSON decodes a crawling configuration and enforces the documented
 // contract for the optional source-scoped booleans.
 //
-// The authoritative schema declares all three as `type: boolean` with
+// The authoritative schema declares all four as `type: boolean` with
 // `additionalProperties: false`. `encoding/json` would happily decode an
 // explicit `null` into a nil pointer, silently turning "null" into "inherit".
 // The release contract is stricter and identical on every path (API request,
 // stored document reload, tests): the key may be omitted, or it may be `true` or
 // `false`. An explicit `null`, a string, a number, an array or an object is a
 // malformed document and is rejected, so a bad value can never silently change
-// the browser mode, the redirect policy or the sticky-session opt-in.
+// the browser mode, the redirect policy, the robots opt-in or the sticky-session
+// opt-in.
 func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	type plain CrawlingConfig
 	aux := struct {
 		*plain
 		Incognito       json.RawMessage `json:"incognito"`
 		FollowRedirects json.RawMessage `json:"follow_redirects"`
+		CheckForRobots  json.RawMessage `json:"check_for_robots"`
 		StickySession   json.RawMessage `json:"sticky_session"`
 	}{plain: (*plain)(c)}
 
@@ -1147,6 +1155,10 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	checkForRobots, err := parseOptionalStrictBool(aux.CheckForRobots, "crawling_config.check_for_robots")
+	if err != nil {
+		return err
+	}
 	stickySession, err := parseOptionalStrictBool(aux.StickySession, "crawling_config.sticky_session")
 	if err != nil {
 		return err
@@ -1156,6 +1168,7 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	// conflict resolution.
 	c.Incognito = incognito
 	c.FollowRedirects = followRedirects
+	c.CheckForRobots = checkForRobots
 	c.StickySession = stickySession
 	return nil
 }
@@ -1186,7 +1199,7 @@ func parseOptionalStrictBool(raw json.RawMessage, field string) (*bool, error) {
 func (c CrawlingConfig) IsEmpty() bool {
 	return c.Site == "" && c.URLReferrer == "" && len(c.AlternativeLinks) == 0 &&
 		c.RetriesOnRedirect == 0 && len(c.UnwantedURLs) == 0 && c.SourceType == "" &&
-		c.Proxy == "" && c.StickySession == nil
+		c.Proxy == "" && c.CheckForRobots == nil && c.StickySession == nil
 }
 
 // RuleParameters contains Source-scoped parameters available to CROWler rules.

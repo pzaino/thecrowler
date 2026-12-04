@@ -957,10 +957,18 @@ func (ctx *ProcessContext) tryAlternativeLinksLocked(
 			continue
 		}
 
+		// Alternative links are independent candidates: each must be
+		// admitted by the acquired policy on its own.
+		if allowed, reason := ctx.robotsDecision(patternStr); !allowed {
+			cmn.DebugMsg(cmn.DbgLvlDebug2,
+				"[DEBUG-Worker] %s: skipping alternative link %s: %s", wid, patternStr, reason)
+			continue
+		}
+
 		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Trying alternative link: %s", wid, patternStr)
 
 		var newWD vdi.WebDriver
-		newWD, docType, err = getURLContent(patternStr, ctx.wd, -1, ctx, wid)
+		newWD, docType, err = getURLContent(patternStr, ctx.wd, -1, ctx, wid, urlPurposePage)
 		if err == nil {
 			// Keep ctx.wd in sync if getURLContent returns a replacement driver
 			ctx.wd = newWD
@@ -978,10 +986,19 @@ func (ctx *ProcessContext) crawlInitialURLVDI(wid string) (*PageInfo, string, st
 		return nil, "", "", nil, err
 	}
 
+	// Opt-in robots policy: acquire it through the already leased VDI before
+	// any target navigation. The seed URL itself is admitted by the shared
+	// navigation guard; a denial then flows through the existing
+	// alternative-links fallback, where each candidate is checked on its own.
+	if err := ctx.ensureRobotsPolicy(wid); err != nil {
+		ctx.updateSourceState(err)
+		return nil, "", "", nil, err
+	}
+
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Crawling Source: %d", wid, ctx.source.ID)
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Crawling URL: %s", wid, ctx.source.URL)
 
-	pageSource, docType, err := getURLContent(ctx.source.URL, ctx.wd, -1, ctx, wid)
+	pageSource, docType, err := getURLContent(ctx.source.URL, ctx.wd, -1, ctx, wid, urlPurposePage)
 	if err != nil {
 		// try alternative links (still under the mutex, since it uses ctx.wd)
 		pageSource, docType, err = ctx.tryAlternativeLinksLocked(wid, err)
@@ -1213,8 +1230,10 @@ func logNavigationFailures(ctx *ProcessContext) {
 }
 
 // getURLContent is responsible for retrieving the HTML content of a page
-// from Selenium and returning it as a vdi.WebDriver object
-func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext, id string) (vdi.WebDriver, string, error) {
+// from Selenium and returning it as a vdi.WebDriver object. purpose selects
+// ordinary page processing or the robots.txt policy resource, which reuses
+// this lifecycle but stops before page-only work.
+func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext, id string, purpose urlLoadPurpose) (vdi.WebDriver, string, error) {
 	if ctx == nil {
 		return nil, "", errors.New("ProcessContext is nil")
 	}
@@ -1242,6 +1261,19 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 	if ctx.VDIReturned {
 		// If the VDI session is returned, return the WebDriver
 		return wd, "", nil
+	}
+
+	// Crawl-target admission. The worker routinely checks this before
+	// queueing, but direct callers (parent-page navigation, alternative
+	// links, human/right-click helpers) also reach this function, so the
+	// policy is enforced here as well. Policy evaluation is local. A
+	// returned VDI keeps its historical shutdown short-circuit above.
+	if purpose == urlPurposePage && ctx.robotsCheckingEnabled() {
+		if allowed, reason := ctx.robotsDecision(url); !allowed {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing target %s before navigation: %s", id, url, reason)
+			return nil, "", fmt.Errorf("%w: %s (%s)", errRobotsDisallowed, url, reason)
+		}
 	}
 
 	// Define page load timeout (this is to ensure the VDI's Selenium doesn't gets stuck)
@@ -1296,6 +1328,13 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if ctx.VDIReturned {
 			// If the VDI session is returned, return the WebDriver
 			return wd, "", nil
+		}
+		if purpose == urlPurposeRobotsPolicy {
+			// A policy resource must stop promptly on shutdown or fence loss
+			// instead of finishing its retry budget.
+			if err := ctx.checkCrawlFence(); err != nil {
+				return nil, "", err
+			}
 		}
 
 		// Reset the VDI session for a clean browser with new User-Agent
@@ -1354,7 +1393,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		// dead sessions via the paths above); on exhaustion return an
 		// explicit error instead of falling through to post-navigation
 		// processing with a partially configured identity.
-		if serr := setupBrowser(wd, ctx); serr != nil {
+		if serr := setupBrowserForPurpose(wd, ctx, purpose); serr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "[DEBUG-Worker] %s: browser setup failed for %s: %v", id, url, serr)
 			if retries >= maxRetries {
 				return nil, "", fmt.Errorf("failed browser setup for %s after %d retries: %w", url, maxRetries, serr)
@@ -1404,7 +1443,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				// Setup the Browser before requesting a page. A setup failure
 				// after session recreation is terminal for this attempt:
 				// never navigate on a partially configured identity.
-				if serr := setupBrowser(wd, ctx); serr != nil {
+				if serr := setupBrowserForPurpose(wd, ctx, purpose); serr != nil {
 					return nil, "", fmt.Errorf("[critical] failed browser setup for %s after session recreation: %w", url, serr)
 				}
 				// Set the HTTP referer if we are on the first URL
@@ -1450,7 +1489,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		}
 
 		// Add XHR Hook (before any action is made, but after the page has been requested)
-		if ctx.config.Crawler.CollectXHR {
+		if ctx.config.Crawler.CollectXHR && purpose != urlPurposeRobotsPolicy {
 			err = addXHRHook(&wd)
 			if err != nil {
 				cmn.DebugMsg(cmn.DbgLvlError, "[DEBUG-Worker] %s: Failed to add XHR hook: %v", id, err)
@@ -1475,6 +1514,19 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if err != nil {
 			return nil, "", fmt.Errorf("failed to get current URL after navigation: %v", err)
 		}
+
+		if purpose == urlPurposeRobotsPolicy {
+			// A policy resource stops here: no redirect acceptance, unwanted
+			// URL retry, load validation, Action Rules, cookies reporting or
+			// page collection. The status and body are captured from the
+			// network events of this same navigation.
+			ctx.captureRobotsPolicyDocument(url)
+			if ctx.RefreshCrawlingTimer != nil {
+				ctx.RefreshCrawlingTimer()
+			}
+			return wd, "", nil
+		}
+
 		// Source-scoped redirect acceptance. The browser always follows the
 		// HTTP redirect itself, so a forbidden redirect is detected here and
 		// refused instead of being indexed as the requested page.
@@ -1505,6 +1557,18 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			continue
 		}
 		PageLoadOk = true
+
+		// A browser-managed redirect may have landed on a target the acquired
+		// policy denies. Reject the final document before load validation,
+		// Action Rules, detection or indexing. This is an acceptance check,
+		// not pre-request interception.
+		if ctx.robotsCheckingEnabled() {
+			if allowed, reason := ctx.robotsDecision(currentURL); !allowed {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"[DEBUG-Worker] %s: refusing final document %s: %s", id, currentURL, reason)
+				return nil, "", fmt.Errorf("%w: final document %s (%s)", errRobotsDisallowed, currentURL, reason)
+			}
+		}
 
 		// We are on an allowed URL. Run page-load validation here.
 		status, _ := ApplyLoadValidation(ctx, &wd, level)
@@ -1587,6 +1651,21 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 
 		// Run Action Rules if any
 		processActionRules(&wd, ctx, url)
+
+		// Action Rules can navigate. Re-check the final document before it is
+		// reported as the loaded page; a denied destination must not be
+		// collected or indexed.
+		if ctx.robotsCheckingEnabled() {
+			finalURL, finalErr := wd.CurrentURL()
+			if finalErr != nil {
+				return wd, docType, fmt.Errorf("%w: final URL after actions is unavailable: %v", errRobotsDestinationUnresolved, finalErr)
+			}
+			if allowed, reason := ctx.robotsDecision(finalURL); !allowed {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"[DEBUG-Worker] %s: refusing document %s after action rules: %s", id, finalURL, reason)
+				return wd, docType, fmt.Errorf("%w: final document %s after actions (%s)", errRobotsDisallowed, finalURL, reason)
+			}
+		}
 	}
 
 	// Get Post-Actions Cookies (if any)
@@ -1632,9 +1711,25 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 	// If we are not already on the right page that should contain url.Link, navigate to it
 	if (url.PageURL != pageURL) && (url.PageURL+"/" != pageURL) {
 		// Navigate to the page if not already there
-		_, _, err := getURLContent(url.PageURL, processCtx.wd, 0, processCtx, id)
+		_, _, err := getURLContent(url.PageURL, processCtx.wd, 0, processCtx, id, urlPurposePage)
 		if err != nil {
 			return err
+		}
+	}
+
+	// The queued href can differ from the browser-resolved destination
+	// (relative links, <base>, normalisation). When robots checking is
+	// enabled, resolve the real destination before dispatching the click and
+	// fail closed if it cannot be established.
+	if processCtx.robotsCheckingEnabled() {
+		destination, resolveErr := resolveRightClickDestination(processCtx.wd, url.Link)
+		if resolveErr != nil {
+			return fmt.Errorf("%w: %v", errRobotsDestinationUnresolved, resolveErr)
+		}
+		if guardErr := processCtx.guardRobotsDestination(destination); guardErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing right-click destination %s: %v", id, destination, guardErr)
+			return guardErr
 		}
 	}
 
@@ -1684,6 +1779,16 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 
 	// Re-Check current URL (because some Action Rules may change the URL)
 	currentURL, _ = processCtx.wd.CurrentURL()
+
+	// Reject a final document that the acquired policy denies before any
+	// detection, extraction or indexing happens.
+	if processCtx.robotsCheckingEnabled() {
+		if allowed, reason := processCtx.robotsDecision(currentURL); !allowed {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing right-click document %s: %s", id, currentURL, reason)
+			return fmt.Errorf("%w: final document %s (%s)", errRobotsDisallowed, currentURL, reason)
+		}
+	}
 
 	// Allocate pageCache object
 	pageCache := PageInfo{}
@@ -1844,7 +1949,7 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 	}
 	if (url.PageURL != pageURL) && (url.PageURL+"/" != pageURL) {
 		// Navigate to the page if not already there
-		_, _, err := getURLContent(url.PageURL, processCtx.wd, 0, processCtx, id)
+		_, _, err := getURLContent(url.PageURL, processCtx.wd, 0, processCtx, id, urlPurposePage)
 		if err != nil {
 			return err
 		}
@@ -1854,6 +1959,20 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 	element, err := processCtx.wd.FindElement(vdi.ByLinkText, url.Link)
 	if err != nil {
 		return err
+	}
+	// The queued href can differ from the browser-resolved destination.
+	// Resolve the actual element href before clicking when robots checking is
+	// enabled, and fail closed if it cannot be established.
+	if processCtx.robotsCheckingEnabled() {
+		destination, resolveErr := resolveLinkElementDestination(element, pageURL)
+		if resolveErr != nil {
+			return fmt.Errorf("%w: %v", errRobotsDestinationUnresolved, resolveErr)
+		}
+		if guardErr := processCtx.guardRobotsDestination(destination); guardErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing click destination %s: %v", id, destination, guardErr)
+			return guardErr
+		}
 	}
 	// Click the element
 	err = element.Click()
@@ -1877,6 +1996,16 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 
 	// Re-Get current URL (because some Action Rules may change the URL)
 	currentURL, _ = processCtx.wd.CurrentURL()
+
+	// Reject a final document that the acquired policy denies before any
+	// detection, extraction or indexing happens.
+	if processCtx.robotsCheckingEnabled() {
+		if allowed, reason := processCtx.robotsDecision(currentURL); !allowed {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing clicked document %s: %s", id, currentURL, reason)
+			return fmt.Errorf("%w: final document %s (%s)", errRobotsDisallowed, currentURL, reason)
+		}
+	}
 
 	// Get docType (because some Action Rules may change the URL)
 	docType := inferDocumentType(currentURL, &processCtx.wd)
@@ -2008,7 +2137,7 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 	// Get the HTML content of the page
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Getting HTML content for '%s'\n", id, url)
 	startTime := time.Now()
-	htmlContent, docType, err := getURLContent(url, processCtx.wd, 1, processCtx, id)
+	htmlContent, docType, err := getURLContent(url, processCtx.wd, 1, processCtx, id, urlPurposePage)
 	if err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error getting HTML content for '%s': %v. Moving to next Link if any.\n", id, url, err)
 		return nil, "", err

@@ -102,6 +102,16 @@ type ProcessContext struct {
 	// effectiveVDI is the single per-crawl VDI/profile/proxy decision. It is
 	// computed once in CrawlWebsite and consumed by the source-start boundary.
 	effectiveVDI *cfg.EffectiveVDISelection
+
+	// robotsPolicies is the source-local Robots Exclusion Protocol table,
+	// keyed by normalized HTTP(S) origin. Policies are immutable once
+	// published, so workers only need the read lock. robotsFetched is the
+	// scratch result of the current policy navigation; robotsFetch is a test
+	// seam and is nil in production.
+	robotsMu       sync.RWMutex
+	robotsPolicies map[string]*robotsPolicy
+	robotsFetched  robotsFetchOutcome
+	robotsFetch    func(*ProcessContext, string, string) (robotsFetchOutcome, error)
 }
 
 type performanceLogStore struct {

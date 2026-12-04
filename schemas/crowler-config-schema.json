@@ -662,6 +662,12 @@
             1000
           ]
         },
+        "check_for_robots": {
+          "title": "CROWler Engine Robots Exclusion Protocol checking",
+          "description": "Opt-in Robots Exclusion Protocol (REP) support for browser-backed HTTP(S) sources. When true, the engine retrieves the source origin's /robots.txt through the already leased VDI session before the first target navigation, parses the rules locally and admits crawl targets through the existing URL admission path. Missing files and confirmed 4xx responses are treated as allow-all for the origin; 5xx, network failures, timeouts, 429 and missing response metadata deny the origin for the crawl. Traversal is limited to origins with an acquired policy. This is crawl-target admission, not request interception: browser-managed redirects, scripts, actions and subresources can still issue requests. Disabled by default. A source can override this setting with crawling_config.check_for_robots.",
+          "type": "boolean",
+          "default": false
+        },
         "change_useragent": {
           "title": "CROWler Engine Change UserAgent at every new request",
           "description": "This is the policy that the CROWler Engine will use to change the User-Agent at every new request. For example, 'always' means the CROWler will change the User-Agent on every request, 'never' means the CROWler will never change the User-Agent, 'on_start' means the CROWler will change the User-Agent only at the beginning of a crawling process.",

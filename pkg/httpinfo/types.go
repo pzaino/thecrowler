@@ -40,6 +40,11 @@ type Config struct {
 	SSLDiscovery    cfg.SSLScoutConfig
 	SSHDiscovery    bool
 	Proxies         []cfg.SOCKSProxy // SOCKS proxies
+	// AllowURL optionally gates the initial request and every redirect
+	// destination. It is nil for ordinary metadata collection. The crawler
+	// supplies a read-only local admission predicate when robots checking is
+	// enabled; false means the request must not be issued.
+	AllowURL func(string) bool
 }
 
 // HTTPDetails is a struct to store the collected HTTP header information

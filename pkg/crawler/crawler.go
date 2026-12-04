@@ -209,21 +209,24 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			cmn.DebugMsg(cmn.DbgLvlError, "%v", sourceCfgErr)
 		}
 		explicitSticky := sourceCfg.CrawlingConfig.StickySession != nil && *sourceCfg.CrawlingConfig.StickySession
+		robotsRequested := sourceCfg.CrawlingConfig.CheckForRobots != nil
 		_, hasVDIOverride := sourceCfg.Custom["vdi"]
 
 		if sourceCfgErr == nil {
 			combined, cfgErr := cfg.CombineConfig(processCtx.config, sourceRaw)
 			if cfgErr != nil {
-				if explicitSticky || customSticky || hasVDIOverride {
-					// A sticky request or VDI override is privileged. An
-					// unrelated malformed field must not silently drop the
-					// selected profile/proxy or change the effective VDI.
-					sourceCfgErr = fmt.Errorf("decoding sticky_session source configuration: %w", cfgErr)
+				if explicitSticky || customSticky || hasVDIOverride || robotsRequested {
+					// A sticky request, an explicit robots opt-in or a VDI
+					// override is privileged. An unrelated malformed field
+					// must not silently drop the selected profile/proxy,
+					// change the effective VDI or discard the requested
+					// robots policy.
+					sourceCfgErr = fmt.Errorf("decoding source configuration: %w", cfgErr)
 					cmn.DebugMsg(cmn.DbgLvlError, "%v", sourceCfgErr)
 				} else {
 					// Preserve the historical per-source merge result when an
-					// unrelated field is malformed and the source has no VDI
-					// override to lose.
+					// unrelated field is malformed and the source has no
+					// privileged override to lose.
 					cmn.DebugMsg(cmn.DbgLvlError, "combining source configuration: %v", cfgErr)
 				}
 			} else {
@@ -1178,6 +1181,16 @@ func (ctx *ProcessContext) GetHTTPInfo(url string, htmlContent string) {
 		FollowRedirects: ctx.config.HTTPHeaders.FollowRedirects,
 		Timeout:         ctx.config.HTTPHeaders.Timeout,
 		SSLDiscovery:    ctx.config.HTTPHeaders.SSLDiscovery,
+	}
+	// The independent HTTP metadata client must not issue a known-denied
+	// target GET or follow a redirect into a denied destination while robots
+	// checking is enabled. The predicate is a local policy read. This client
+	// is never used to acquire robots.txt.
+	if ctx.robotsCheckingEnabled() {
+		c.AllowURL = func(rawURL string) bool {
+			allowed, _ := ctx.robotsDecision(rawURL)
+			return allowed
+		}
 	}
 	if len(ctx.config.HTTPHeaders.Proxies) > 0 {
 		c.Proxies = ctx.config.HTTPHeaders.Proxies
@@ -3477,6 +3490,16 @@ func skipURLWithExternalApproval(processCtx *ProcessContext, id string, url stri
 			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due to no user-defined pattern matches\n", id, url)
 			return true
 		}
+	}
+
+	// Robots Exclusion Protocol admission is deliberately the last local
+	// check. An Allow rule in robots.txt can never override an existing
+	// restriction, unwanted pattern or user include/exclude policy. The
+	// evaluation is local and read-only.
+	if allowed, reason := processCtx.robotsDecision(url); !allowed {
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-Worker] %s: Skipping URL '%s' due to robots.txt policy (%s)\n", id, url, reason)
+		return true
 	}
 
 	// If none of the conditions matched, do not skip

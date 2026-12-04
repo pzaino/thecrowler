@@ -95,6 +95,7 @@ crawler:                     # This is the CROWler Engine's crawler configuratio
   browsing_mode: "headless|normal" # Optional, this is the browsing mode for the crawler (headless or normal)
   max_retries: 3             # Optional, this is the maximum number of retries for a request
   max_requests: 10           # Optional, this is the maximum number of requests for a source
+  check_for_robots: false    # Optional and opt-in, retrieve and apply the origin's robots.txt through the leased VDI before crawling
   collect_html: true         # Optional, this is the flag to enable or disable the collection of the HTML content
   collect_images: true       # Optional, this is the flag to enable or disable the collection of the images
   collect_files: true        # Optional, this is the flag to enable or disable the collection of the files
@@ -297,6 +298,27 @@ crawler:
 * timeout is the timeout for a request and maintenance is the time
 between two maintenance operations.
 * maintenance is the time between two maintenance operations (in minutes). Keep in mind that DB maintenance is done only if there aren't active crawling operations. So, if you set maintenance to 1 hour and you have a crawling operation that lasts 2 hours, the DB maintenance will be done after the crawling operation is finished.
+
+### Robots Exclusion Protocol
+
+`check_for_robots` is disabled by default. When enabled, the engine retrieves
+`/robots.txt` from each HTTP(S) source origin through the VDI session it already
+leased for that source, before the first target navigation. The file is parsed
+locally and the resulting rules become the final local admission check for crawl
+targets (after `restricted`, `unwanted_urls`, execution-plan URL filters and the
+other existing exclusions). Disallowed links remain discoverable; they are simply
+not navigated to.
+
+```yaml
+crawler:
+  check_for_robots: true
+```
+
+The global value can be overridden per source with
+`crawling_config.check_for_robots`; an omitted source key inherits the global
+value, while an explicit `true` or `false` overrides it. See
+[Sources](../sources.md#robots-exclusion-protocol-opt-in) for the full
+operational contract and limitations.
 
 ## The image_storage and file_storage sections
 

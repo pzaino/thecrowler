@@ -121,6 +121,10 @@ crawler:
   max_retries: 3
   # Global cap per run (0 = unlimited)
   max_requests: 0
+  # Opt-in Robots Exclusion Protocol support for browser-backed HTTP(S) sources.
+  # The policy is retrieved through the leased VDI before the first target and
+  # enforced through URL admission; see docs/sources.md. Sources can override it.
+  check_for_robots: false
   # User agent change policy: never | random | per_source (varies by build)
   change_useragent: never
   # Force Sec-Fetch-Site header to same-origin (anti-fingerprinting)
