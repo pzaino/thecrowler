@@ -1658,7 +1658,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if ctx.robotsCheckingEnabled() {
 			finalURL, finalErr := wd.CurrentURL()
 			if finalErr != nil {
-				return wd, docType, fmt.Errorf("%w: final URL after actions is unavailable: %v", errRobotsDestinationUnresolved, finalErr)
+				return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
 			}
 			if allowed, reason := ctx.robotsDecision(finalURL); !allowed {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
@@ -1766,8 +1766,20 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 	delay := exi.GetFloat(processCtx.config.Crawler.Interval)
 	_, _ = vdiSleep(processCtx, delay)
 
-	// Check current URL (because some Action Rules may change the URL)
-	currentURL, _ := processCtx.wd.CurrentURL()
+	// Check the actual landed URL before Action Rules run. A browser-managed
+	// redirect can already have requested a denied document; the acceptance
+	// check prevents its content from being processed by rules or collection.
+	currentURL, currentErr := processCtx.wd.CurrentURL()
+	if processCtx.robotsCheckingEnabled() {
+		if currentErr != nil {
+			return fmt.Errorf("failed to get right-click landing URL after navigation: %v", currentErr)
+		}
+		if allowed, reason := processCtx.robotsDecision(currentURL); !allowed {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: rejecting right-click document after navigation %s: %s", id, currentURL, reason)
+			return fmt.Errorf("%w: final document %s after navigation (%s)", errRobotsDisallowed, currentURL, reason)
+		}
+	}
 
 	cmn.DebugMsg(cmn.DbgLvlDebug5, "Worker %s: Had to open '%s' link in the same tab were we had: %s\n", id, url.Link, currentURL)
 
@@ -1778,15 +1790,18 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 	}
 
 	// Re-Check current URL (because some Action Rules may change the URL)
-	currentURL, _ = processCtx.wd.CurrentURL()
+	currentURL, postErr := processCtx.wd.CurrentURL()
 
 	// Reject a final document that the acquired policy denies before any
 	// detection, extraction or indexing happens.
 	if processCtx.robotsCheckingEnabled() {
+		if postErr != nil {
+			return fmt.Errorf("failed to get right-click URL after action rules: %v", postErr)
+		}
 		if allowed, reason := processCtx.robotsDecision(currentURL); !allowed {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
-				"[DEBUG-Worker] %s: refusing right-click document %s: %s", id, currentURL, reason)
-			return fmt.Errorf("%w: final document %s (%s)", errRobotsDisallowed, currentURL, reason)
+				"[DEBUG-Worker] %s: refusing right-click document %s after actions: %s", id, currentURL, reason)
+			return fmt.Errorf("%w: final document %s after actions (%s)", errRobotsDisallowed, currentURL, reason)
 		}
 	}
 
@@ -1985,7 +2000,17 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 	_, _ = vdiSleep(processCtx, delay) // Pause to let page load
 
 	// Check current URL
-	currentURL, _ := processCtx.wd.CurrentURL()
+	currentURL, currentErr := processCtx.wd.CurrentURL()
+	if processCtx.robotsCheckingEnabled() {
+		if currentErr != nil {
+			return fmt.Errorf("failed to get clicked landing URL after navigation: %v", currentErr)
+		}
+		if allowed, reason := processCtx.robotsDecision(currentURL); !allowed {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: rejecting clicked document after navigation %s: %s", id, currentURL, reason)
+			return fmt.Errorf("%w: final document %s after navigation (%s)", errRobotsDisallowed, currentURL, reason)
+		}
+	}
 	if currentURL != url.Link {
 		cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating to %s: URL mismatch\n", id, url)
 		return errors.New("URL mismatch")
@@ -1995,15 +2020,18 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 	processActionRules(&processCtx.wd, processCtx, url.Link)
 
 	// Re-Get current URL (because some Action Rules may change the URL)
-	currentURL, _ = processCtx.wd.CurrentURL()
+	currentURL, postErr := processCtx.wd.CurrentURL()
 
 	// Reject a final document that the acquired policy denies before any
 	// detection, extraction or indexing happens.
 	if processCtx.robotsCheckingEnabled() {
+		if postErr != nil {
+			return fmt.Errorf("failed to get clicked URL after action rules: %v", postErr)
+		}
 		if allowed, reason := processCtx.robotsDecision(currentURL); !allowed {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
-				"[DEBUG-Worker] %s: refusing clicked document %s: %s", id, currentURL, reason)
-			return fmt.Errorf("%w: final document %s (%s)", errRobotsDisallowed, currentURL, reason)
+				"[DEBUG-Worker] %s: refusing clicked document %s after actions: %s", id, currentURL, reason)
+			return fmt.Errorf("%w: final document %s after actions (%s)", errRobotsDisallowed, currentURL, reason)
 		}
 	}
 

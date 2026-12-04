@@ -20,11 +20,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-auxiliaries/selenium"
 	"github.com/go-auxiliaries/selenium/log"
 
 	cfg "github.com/pzaino/thecrowler/pkg/config"
@@ -337,97 +339,286 @@ func robotsLogEntry(t *testing.T, method string, params map[string]interface{}) 
 	return log.Message{Message: string(encoded)}
 }
 
+func robotsRequestEvent(t *testing.T, requestID, frameID, loaderID, resourceType, rawURL string, redirect bool) log.Message {
+	t.Helper()
+	params := map[string]interface{}{
+		"requestId": requestID,
+		"frameId":   frameID,
+		"loaderId":  loaderID,
+		"type":      resourceType,
+		"request":   map[string]interface{}{"url": rawURL},
+	}
+	if redirect {
+		params["redirectResponse"] = map[string]interface{}{"status": float64(302)}
+	}
+	return robotsLogEntry(t, "Network.requestWillBeSent", params)
+}
+
+func robotsResponseEvent(t *testing.T, requestID, frameID, loaderID, resourceType, rawURL string, status float64) log.Message {
+	t.Helper()
+	params := map[string]interface{}{
+		"requestId": requestID,
+		"frameId":   frameID,
+		"loaderId":  loaderID,
+		"type":      resourceType,
+		"response":  map[string]interface{}{"url": rawURL, "status": status},
+	}
+	return robotsLogEntry(t, "Network.responseReceived", params)
+}
+
 func TestExtractRobotsNavigationResponse(t *testing.T) {
 	const policyURL = "https://example.test/robots.txt"
-	entries := []log.Message{
-		robotsLogEntry(t, "Network.requestWillBeSent", map[string]interface{}{
-			"requestId": "1",
-			"request":   map[string]interface{}{"url": policyURL},
-		}),
-		robotsLogEntry(t, "Network.requestWillBeSent", map[string]interface{}{
-			"requestId": "2",
-			"request":   map[string]interface{}{"url": "https://example.test/frame.html"},
-		}),
-		robotsLogEntry(t, "Network.responseReceived", map[string]interface{}{
-			"requestId": "2",
-			"type":      "Document",
-			"response":  map[string]interface{}{"url": "https://example.test/frame.html", "status": float64(200)},
-		}),
-		robotsLogEntry(t, "Network.responseReceived", map[string]interface{}{
-			"requestId": "1",
-			"type":      "Document",
-			"response":  map[string]interface{}{"url": policyURL, "status": float64(301)},
-		}),
-		robotsLogEntry(t, "Network.requestWillBeSent", map[string]interface{}{
-			"requestId":        "1",
-			"request":          map[string]interface{}{"url": "https://cdn.example.test/policy.txt"},
-			"redirectResponse": map[string]interface{}{"status": float64(301)},
-		}),
-		robotsLogEntry(t, "Network.responseReceived", map[string]interface{}{
-			"requestId": "1",
-			"type":      "Document",
-			"response":  map[string]interface{}{"url": "https://cdn.example.test/policy.txt", "status": float64(200)},
-		}),
-		robotsLogEntry(t, "Network.responseReceived", map[string]interface{}{
-			"requestId": "3",
-			"type":      "XHR",
-			"response":  map[string]interface{}{"url": policyURL, "status": float64(500)},
-		}),
-	}
+	const mainFrame = "FRAME-MAIN"
+	const mainLoader = "LOADER-MAIN"
 
-	response, ok := extractRobotsNavigationResponse(entries, policyURL)
-	if !ok {
-		t.Fatal("expected a main-document response")
-	}
-	if response.status != 200 || response.finalURL != "https://cdn.example.test/policy.txt" {
-		t.Fatalf("response = %+v", response)
-	}
-	if response.requestID != "1" || response.redirects != 1 {
-		t.Fatalf("request id/redirects = %q/%d", response.requestID, response.redirects)
-	}
+	t.Run("main document survives later XHR", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 200),
+			robotsRequestEvent(t, "2", mainFrame, mainLoader, "XHR", policyURL, false),
+			robotsResponseEvent(t, "2", mainFrame, mainLoader, "XHR", policyURL, 500),
+		}
+		response, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader)
+		if !ok || response.status != 200 || response.requestID != "1" {
+			t.Fatalf("response = %+v ok=%v", response, ok)
+		}
+	})
 
-	// The latest navigation attempt wins; an older successful response must
-	// not be reused after a retry.
-	latest := append(entries,
-		robotsLogEntry(t, "Network.requestWillBeSent", map[string]interface{}{
-			"requestId": "4",
-			"request":   map[string]interface{}{"url": policyURL},
-		}),
-		robotsLogEntry(t, "Network.responseReceived", map[string]interface{}{
-			"requestId": "4",
-			"type":      "Document",
-			"response":  map[string]interface{}{"url": policyURL, "status": float64(404)},
-		}),
-	)
-	response, ok = extractRobotsNavigationResponse(latest, policyURL)
-	if !ok || response.status != 404 || response.requestID != "4" {
-		t.Fatalf("latest response = %+v ok=%v", response, ok)
-	}
+	t.Run("iframe document cannot replace main document", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 200),
+			robotsRequestEvent(t, "2", "FRAME-CHILD", "LOADER-CHILD", "Document", policyURL, false),
+			robotsResponseEvent(t, "2", "FRAME-CHILD", "LOADER-CHILD", "Document", policyURL, 404),
+		}
+		response, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader)
+		if !ok || response.status != 200 || response.requestID != "1" {
+			t.Fatalf("iframe replaced main document: %+v ok=%v", response, ok)
+		}
+	})
 
-	// Missing status is not a confirmed 404.
-	missingStatus := []log.Message{
-		robotsLogEntry(t, "Network.requestWillBeSent", map[string]interface{}{
-			"requestId": "5",
-			"request":   map[string]interface{}{"url": policyURL},
-		}),
-		robotsLogEntry(t, "Network.responseReceived", map[string]interface{}{
-			"requestId": "5",
-			"type":      "Document",
-			"response":  map[string]interface{}{"url": policyURL},
-		}),
-	}
-	if _, ok := extractRobotsNavigationResponse(missingStatus, policyURL); ok {
-		t.Fatal("a response without a status must not be accepted")
-	}
+	t.Run("stale previous attempt is ignored", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "old", mainFrame, "LOADER-OLD", "Document", policyURL, false),
+			robotsResponseEvent(t, "old", mainFrame, "LOADER-OLD", "Document", policyURL, 200),
+			robotsRequestEvent(t, "new", mainFrame, mainLoader, "Document", policyURL, false),
+		}
+		if _, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader); ok {
+			t.Fatal("a stale successful response must not be reused")
+		}
+	})
 
-	if _, ok := extractRobotsNavigationResponse(nil, policyURL); ok {
+	t.Run("redirect chain", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 301),
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", "https://cdn.example.test/policy.txt", true),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", "https://cdn.example.test/policy.txt", 200),
+		}
+		response, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader)
+		if !ok || response.status != 200 || response.finalURL != "https://cdn.example.test/policy.txt" || response.redirects != 1 {
+			t.Fatalf("response = %+v ok=%v", response, ok)
+		}
+	})
+
+	t.Run("redirect back to original URL is counted", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", "https://example.test/hop", true),
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, true),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 200),
+		}
+		response, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader)
+		if !ok || response.redirects != 2 {
+			t.Fatalf("redirects = %d, want 2: %+v ok=%v", response.redirects, response, ok)
+		}
+	})
+
+	t.Run("five and six observed redirects", func(t *testing.T) {
+		build := func(hops int) []log.Message {
+			entries := []log.Message{robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false)}
+			for hop := 0; hop < hops; hop++ {
+				entries = append(entries, robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL+"?hop="+strconv.Itoa(hop), true))
+			}
+			entries = append(entries, robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 200))
+			return entries
+		}
+		for _, tc := range []struct {
+			hops     int
+			wantDeny bool
+		}{{5, false}, {6, true}} {
+			response, ok := extractRobotsNavigationResponse(build(tc.hops), policyURL, mainFrame, mainLoader)
+			if !ok || response.redirects != tc.hops {
+				t.Fatalf("%d hops: response=%+v ok=%v", tc.hops, response, ok)
+			}
+			policy := buildRobotsPolicy("https://example.test", robotsFetchOutcome{
+				captured: true, status: 200, redirects: response.redirects,
+				body: []byte("User-agent: *\nDisallow: /private\n"),
+			})
+			denied := policy.state == robotsPolicyUnreachable
+			if denied != tc.wantDeny {
+				t.Fatalf("%d hops: denied=%v, want %v", tc.hops, denied, tc.wantDeny)
+			}
+		}
+	})
+
+	t.Run("redirect without final document", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", "https://cdn.example.test/policy.txt", true),
+		}
+		if _, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader); ok {
+			t.Fatal("a chain without a final document response must not be accepted")
+		}
+	})
+
+	t.Run("non-document response and malformed event", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			{Message: "not json"},
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "XHR", policyURL, 200),
+		}
+		if _, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader); ok {
+			t.Fatal("a non-document response must not be accepted")
+		}
+	})
+
+	t.Run("missing status and missing request id", func(t *testing.T) {
+		missingStatus := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 0),
+		}
+		if _, ok := extractRobotsNavigationResponse(missingStatus, policyURL, mainFrame, mainLoader); ok {
+			t.Fatal("a response without a status must not be accepted")
+		}
+		missingID := []log.Message{
+			robotsRequestEvent(t, "", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "", mainFrame, mainLoader, "Document", policyURL, 200),
+		}
+		if _, ok := extractRobotsNavigationResponse(missingID, policyURL, mainFrame, mainLoader); ok {
+			t.Fatal("a request without an identifier must not be accepted")
+		}
+	})
+
+	t.Run("later script navigation in a new loader is ignored", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 200),
+			robotsRequestEvent(t, "3", mainFrame, "LOADER-META", "Document", policyURL, false),
+			robotsResponseEvent(t, "3", mainFrame, "LOADER-META", "Document", policyURL, 500),
+		}
+		response, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, mainLoader)
+		if !ok || response.status != 200 {
+			t.Fatalf("later navigation replaced policy response: %+v ok=%v", response, ok)
+		}
+	})
+
+	t.Run("confirmed 404 differs from missing metadata", func(t *testing.T) {
+		notFound := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, mainLoader, "Document", policyURL, 404),
+		}
+		response, ok := extractRobotsNavigationResponse(notFound, policyURL, mainFrame, mainLoader)
+		if !ok || response.status != 404 {
+			t.Fatalf("404 response = %+v ok=%v", response, ok)
+		}
+		policy := buildRobotsPolicy("https://example.test", robotsFetchOutcome{captured: true, status: response.status})
+		if policy.state != robotsPolicyKnown {
+			t.Fatal("a confirmed 404 must be a known empty policy")
+		}
+	})
+
+	if _, ok := extractRobotsNavigationResponse(nil, policyURL, mainFrame, mainLoader); ok {
 		t.Fatal("no events must not produce a response")
 	}
-	if _, ok := extractRobotsNavigationResponse(entries, "https://example.test/other.txt"); ok {
-		t.Fatal("an unrelated navigation must not be selected")
+	if _, ok := extractRobotsNavigationResponse(nil, policyURL, "", mainLoader); ok {
+		t.Fatal("a missing frame identity must not produce a response")
 	}
+
+	t.Run("204 fallback requires a confirmed empty main-frame response", func(t *testing.T) {
+		entries := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", policyURL, 204),
+		}
+		if _, ok := extractRobotsNavigationResponse(entries, policyURL, mainFrame, "LOADER-CURRENT"); ok {
+			t.Fatal("strict correlation must reject a non-committed 204")
+		}
+		response, ok := extractRobotsEmptyResponseWithoutLoader(entries, policyURL, mainFrame)
+		if !ok || response.status != 204 {
+			t.Fatalf("204 fallback = %+v ok=%v", response, ok)
+		}
+		policy := buildRobotsPolicy("https://example.test", robotsFetchOutcome{captured: true, status: response.status})
+		if policy.state != robotsPolicyKnown {
+			t.Fatal("confirmed 204 must be a known empty policy")
+		}
+
+		// A response that could carry rules must not use the loader-less
+		// fallback.
+		nonEmpty := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", policyURL, false),
+			robotsResponseEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", policyURL, 200),
+		}
+		if _, ok := extractRobotsEmptyResponseWithoutLoader(nonEmpty, policyURL, mainFrame); ok {
+			t.Fatal("a 200 response must not use the 204 fallback")
+		}
+
+		iframe := []log.Message{
+			robotsRequestEvent(t, "1", "FRAME-CHILD", "LOADER-CHILD", "Document", policyURL, false),
+			robotsResponseEvent(t, "1", "FRAME-CHILD", "LOADER-CHILD", "Document", policyURL, 204),
+		}
+		if _, ok := extractRobotsEmptyResponseWithoutLoader(iframe, policyURL, mainFrame); ok {
+			t.Fatal("an iframe 204 must not be used")
+		}
+
+		redirected := []log.Message{
+			robotsRequestEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", policyURL, false),
+			robotsRequestEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", "https://example.test/hop", true),
+			robotsResponseEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", "https://example.test/hop", 302),
+			robotsResponseEvent(t, "1", mainFrame, "LOADER-POLICY", "Document", policyURL, 204),
+		}
+		response, ok = extractRobotsEmptyResponseWithoutLoader(redirected, policyURL, mainFrame)
+		if !ok || response.status != 204 || response.redirects != 1 {
+			t.Fatalf("redirected 204 fallback = %+v ok=%v", response, ok)
+		}
+	})
 	if !sameRobotsNavigationURL("https://EXAMPLE.test:443/robots.txt", "https://example.test/robots.txt") {
 		t.Fatal("equivalent navigated URLs must compare equal")
+	}
+}
+
+// frameTreeDriver fakes the narrow CDP surface used by currentRobotsMainFrame.
+type frameTreeDriver struct {
+	selenium.WebDriver
+	result interface{}
+	err    error
+}
+
+func (d *frameTreeDriver) ExecuteChromeDPCommand(string, map[string]interface{}) (interface{}, error) {
+	return d.result, d.err
+}
+
+func TestCurrentRobotsMainFrame(t *testing.T) {
+	driver := &frameTreeDriver{result: map[string]interface{}{
+		"frameTree": map[string]interface{}{"frame": map[string]interface{}{"id": "frame-1", "loaderId": "loader-1"}},
+	}}
+	frameID, loaderID, err := currentRobotsMainFrame(driver, 0)
+	if err != nil || frameID != "frame-1" || loaderID != "loader-1" {
+		t.Fatalf("frame=%q loader=%q err=%v", frameID, loaderID, err)
+	}
+
+	if _, _, err := currentRobotsMainFrame(nil, 0); err == nil {
+		t.Fatal("nil WebDriver must fail closed")
+	}
+	if _, _, err := currentRobotsMainFrame(&frameTreeDriver{err: errors.New("cdp failure")}, 0); err == nil {
+		t.Fatal("CDP failure must fail closed")
+	}
+	if _, _, err := currentRobotsMainFrame(&frameTreeDriver{result: map[string]interface{}{}}, 0); err == nil {
+		t.Fatal("missing frame tree must fail closed")
+	}
+	if _, _, err := currentRobotsMainFrame(&frameTreeDriver{result: map[string]interface{}{
+		"frameTree": map[string]interface{}{"frame": map[string]interface{}{"id": "frame-1"}},
+	}}, 0); err == nil {
+		t.Fatal("missing loader identity must fail closed")
 	}
 }
 
@@ -573,3 +764,146 @@ func TestRobotsSourceInitialOverrideDrivesEffectiveConfig(t *testing.T) {
 }
 
 func boolPtrForTest(value bool) *bool { return &value }
+
+func TestRobotsEffectiveBrowserTarget(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy string
+		target string
+		want   bool
+	}{
+		{"plain allow", "User-agent: *\nDisallow: /private\n", "https://example.test/public", true},
+		{"plain deny", "User-agent: *\nDisallow: /private\n", "https://example.test/private", false},
+		{"literal dot segment", "User-agent: *\nDisallow: /private\n", "https://example.test/public/../private", false},
+		{"encoded dot segment", "User-agent: *\nDisallow: /private\n", "https://example.test/public/%2e%2e/private", false},
+		{"mixed encoded dot segment upper", "User-agent: *\nDisallow: /private\n", "https://example.test/public/.%2E/private", false},
+		{"mixed encoded dot segment lower", "User-agent: *\nDisallow: /private\n", "https://example.test/public/%2e./private", false},
+		{"dot segment returns to public", "User-agent: *\nDisallow: /private\n", "https://example.test/private/../public", true},
+		{"single dot path", "User-agent: *\nDisallow: /a/b$\n", "https://example.test/a/./b", false},
+		{"encoded single dot path", "User-agent: *\nDisallow: /a/b$\n", "https://example.test/a/%2e/b", false},
+		{"repeated slash preserved", "User-agent: *\nDisallow: /a/b$\n", "https://example.test/a//b", true},
+		{"escaped slash preserved", "User-agent: *\nDisallow: /a/b$\n", "https://example.test/a%2Fb", true},
+		{"path case is distinct", "User-agent: *\nDisallow: /Case$\n", "https://example.test/Case", false},
+		{"path case other spelling", "User-agent: *\nDisallow: /Case$\n", "https://example.test/case", true},
+		{"directory trailing slash", "User-agent: *\nDisallow: /dir/$\n", "https://example.test/dir/", false},
+		{"directory without trailing slash", "User-agent: *\nDisallow: /dir/$\n", "https://example.test/dir", true},
+		{"query is not a path", "User-agent: *\nDisallow: /private\n", "https://example.test/a?next=/public/../private", true},
+		{"literal backslash is a separator", "User-agent: *\nDisallow: /a/b$\n", `https://example.test/a\b`, false},
+		{"encoded backslash is literal", "User-agent: *\nDisallow: /a/b$\n", "https://example.test/a%5Cb", true},
+		{"dot after repeated slash", "User-agent: *\nDisallow: //b$\n", "https://example.test/a/..//b", false},
+		{"three encoded dots are literal", "User-agent: *\nDisallow: /a/.../b$\n", "https://example.test/a/%2e%2e%2e/b", false},
+		{"encoded slash blocks dot-segment collapse", "User-agent: *\nDisallow: /a/..%2Fb$\n", "https://example.test/a/..%2fb", false},
+		{"encoded space", "User-agent: *\nDisallow: /space%20here$\n", "https://example.test/space%20here", false},
+		{"malformed escape is refused", "User-agent: *\nDisallow: /private\n", "https://example.test/a%zz", false},
+		{"control byte is refused", "User-agent: *\nDisallow: /private\n", "https://example.test/a\x01b", false},
+		{"literal plus in query", "User-agent: *\nDisallow: /search?q=a+b$\n", "https://example.test/search?q=a+b", false},
+		{"encoded plus in query", "User-agent: *\nDisallow: /search?q=a%2Bb$\n", "https://example.test/search?q=a%2Bb", false},
+		{"literal plus does not match encoded plus", "User-agent: *\nDisallow: /search?q=a+b$\n", "https://example.test/search?q=a%2Bb", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newRobotsTestContext(true, "https://example.test/seed")
+			ctx.setRobotsPolicy(testRobotsPolicy(t, tc.policy))
+			allowed, reason := ctx.robotsDecision(tc.target)
+			if allowed != tc.want {
+				t.Fatalf("%s: allowed=%v (%s), want %v", tc.target, allowed, reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestRobotsHTTPClientTargetRepresentation(t *testing.T) {
+	ctx := newRobotsTestContext(true, "https://example.test/seed")
+	ctx.setRobotsPolicy(testRobotsPolicy(t, "User-agent: *\nDisallow: /private\n"))
+
+	// net/http preserves dot segments in the request target; the browser
+	// resolves them before requesting. The decision must follow each
+	// representation rather than assuming they are identical.
+	if allowed, reason := ctx.robotsDecisionFor("https://example.test/public/../private", robotsHTTPClientRequest); !allowed {
+		t.Fatalf("HTTP client raw target should be allowed under /private: %s", reason)
+	}
+	if allowed, reason := ctx.robotsDecisionFor("https://example.test/private", robotsHTTPClientRequest); allowed {
+		t.Fatalf("HTTP client denied target was allowed: %s", reason)
+	}
+	if allowed, reason := ctx.robotsDecision("https://example.test/public/../private"); allowed {
+		t.Fatalf("browser target must resolve dot segments before evaluation: %s", reason)
+	}
+}
+
+func TestRobotsExplicitEmptyQuerySeparator(t *testing.T) {
+	ctx := newRobotsTestContext(true, "https://example.test/seed")
+	ctx.setRobotsPolicy(testRobotsPolicy(t, "User-agent: *\nDisallow: /page?$\n"))
+
+	cases := map[string]bool{
+		"https://example.test/page?":     false,
+		"https://example.test/page":      true,
+		"https://example.test/page?x=1":  true,
+		"https://example.test/page?#top": false,
+	}
+	for target, want := range cases {
+		if allowed, reason := ctx.robotsDecision(target); allowed != want {
+			t.Errorf("%s: allowed=%v (%s), want %v", target, allowed, reason, want)
+		}
+		// The HTTP metadata client must preserve the same request-target
+		// distinction, even though it keeps dot segments raw.
+		if allowed, reason := ctx.robotsDecisionFor(target, robotsHTTPClientRequest); allowed != want {
+			t.Errorf("HTTP %s: allowed=%v (%s), want %v", target, allowed, reason, want)
+		}
+	}
+
+	exactPath := newRobotsTestContext(true, "https://example.test/seed")
+	exactPath.setRobotsPolicy(testRobotsPolicy(t, "User-agent: *\nDisallow: /page$\n"))
+	if allowed, _ := exactPath.robotsDecision("https://example.test/page"); allowed {
+		t.Error("/page must be denied by /page$")
+	}
+	if allowed, _ := exactPath.robotsDecision("https://example.test/page?"); !allowed {
+		t.Error("/page? must not match /page$")
+	}
+	if allowed, _ := exactPath.robotsDecision("https://example.test/page#fragment"); allowed {
+		t.Error("the fragment must not change the /page target")
+	}
+}
+
+func TestCompileRobotsRuleSpecificityIncludesSyntax(t *testing.T) {
+	cases := map[string]int{
+		"/private":    8,
+		"/private$":   9,
+		"/private*":   9,
+		"/a/*b":       5,
+		"/a/b":        4,
+		"/literal%2A": 11,
+		"/literal*":   9,
+		"/a%62":       3,
+		"/ab":         3,
+		"/same$":      6,
+	}
+	for pattern, want := range cases {
+		rule, ok := compileRobotsRule(pattern, true)
+		if !ok {
+			t.Fatalf("compileRobotsRule(%q) failed", pattern)
+		}
+		if rule.specificity != want {
+			t.Errorf("specificity(%q) = %d, want %d", pattern, rule.specificity, want)
+		}
+	}
+}
+
+type bodyFetchDriver struct {
+	selenium.WebDriver
+	calls int
+}
+
+func (d *bodyFetchDriver) ExecuteChromeDPCommand(command string, _ map[string]interface{}) (interface{}, error) {
+	d.calls++
+	return nil, errors.New("CDP body unavailable")
+}
+
+func TestFetchRobotsResponseBodyRetriesLocally(t *testing.T) {
+	driver := &bodyFetchDriver{}
+	if _, _, err := fetchRobotsResponseBody(driver, 0, "request-1"); err == nil {
+		t.Fatal("a failed body read must be an acquisition failure")
+	}
+	if driver.calls != 3 {
+		t.Fatalf("body read attempts = %d, want 3", driver.calls)
+	}
+}

@@ -356,3 +356,39 @@ func FuzzParseRobotsDocument(f *testing.F) {
 		}
 	})
 }
+
+func TestRobotsSpecificityUsesFullCanonicalPattern(t *testing.T) {
+	cases := []struct {
+		name     string
+		allow    string
+		disallow string
+		target   string
+		want     bool
+	}{
+		{"anchor is longer than prefix", "/private", "/private$", "/private", false},
+		{"anchor is not a prefix match", "/private", "/private$", "/private/more", true},
+		{"anchor allow wins by length", "/private$", "/private", "/private", true},
+		{"wildcard is longer than prefix", "/private", "/private*", "/private/more", false},
+		{"wildcard is longer than literal", "/a/b", "/a/*b", "/a/b", false},
+		{"wildcard allow wins by length", "/a/*b", "/a/b", "/a/b", true},
+		{"equivalent anchor tie allows", "/same$", "/same$", "/same", true},
+		{"equivalent canonical spelling allows", "/a%62", "/ab", "/ab", true},
+		{"encoded wildcard is literal", "/literal%2A", "/literal*", "/literal%2A", true},
+	}
+	for _, tc := range cases {
+		for _, order := range []string{"allow-first", "disallow-first"} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				document := "User-agent: *\n"
+				if order == "allow-first" {
+					document += "Allow: " + tc.allow + "\nDisallow: " + tc.disallow + "\n"
+				} else {
+					document += "Disallow: " + tc.disallow + "\nAllow: " + tc.allow + "\n"
+				}
+				policy := testRobotsPolicy(t, document)
+				if got := testRobotsAllows(t, policy, tc.target); got != tc.want {
+					t.Fatalf("%s: allowed=%v, want %v", tc.target, got, tc.want)
+				}
+			})
+		}
+	}
+}

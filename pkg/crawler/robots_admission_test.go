@@ -15,7 +15,9 @@
 package crawler
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -25,6 +27,8 @@ import (
 
 	cfg "github.com/pzaino/thecrowler/pkg/config"
 	cdb "github.com/pzaino/thecrowler/pkg/database"
+	"github.com/pzaino/thecrowler/pkg/ruleset"
+	"github.com/pzaino/thecrowler/pkg/vdi"
 )
 
 func robotsAdmissionContext(t *testing.T, enabled bool, document string) *ProcessContext {
@@ -354,4 +358,265 @@ func TestRobotsScopeLimitedToHTTPSources(t *testing.T) {
 	if skipURL(ctx, "test", "https://other.example.test/page") {
 		t.Fatal("a non-HTTP source must keep its existing admission behaviour")
 	}
+}
+
+func TestIsRobotsPolicyRefusal(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"disallowed", errRobotsDisallowed, true},
+		{"wrapped disallowed", fmt.Errorf("navigation: %w", errRobotsDisallowed), true},
+		{"unresolved", errRobotsDestinationUnresolved, true},
+		{"wrapped unresolved", fmt.Errorf("resolve: %w", errRobotsDestinationUnresolved), true},
+		{"transport", errors.New("connection reset"), false},
+		{"critical", errors.New(errCriticalError), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isRobotsPolicyRefusal(tc.err); got != tc.want {
+				t.Fatalf("isRobotsPolicyRefusal(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// policyWorkerDriver drives clickLink to the unresolved-destination path
+// without touching the network or a real browser.
+type policyWorkerDriver struct {
+	selenium.WebDriver
+	current string
+}
+
+func (d *policyWorkerDriver) SessionID() string { return "fake-session" }
+func (d *policyWorkerDriver) CurrentURL() (string, error) {
+	return d.current, nil
+}
+func (d *policyWorkerDriver) Title() (string, error) { return "fake title", nil }
+func (d *policyWorkerDriver) FindElement(string, string) (vdi.WebElement, error) {
+	return &fakeLinkElement{propErr: errors.New("no property"), attrErr: errors.New("no attribute")}, nil
+}
+
+func TestWorkerAccountsPolicyRefusalAsSkip(t *testing.T) {
+	ctx := robotsAdmissionContext(t, true, "User-agent: *\nAllow: /\n")
+	ctx.config.Crawler.BrowsingMode = optBrowsingHuman
+	ctx.wd = &policyWorkerDriver{current: "https://example.test/"}
+	ctx.re = &ruleset.RuleEngine{}
+
+	jobs := make(chan LinkItem, 1)
+	jobs <- LinkItem{PageURL: "https://example.test/", Link: "https://example.test/page"}
+	close(jobs)
+
+	if err := worker(ctx, 1, jobs); err != nil {
+		t.Fatalf("worker: %v", err)
+	}
+	if got := ctx.Status.TotalSkipped.Load(); got != 1 {
+		t.Fatalf("TotalSkipped = %d, want 1", got)
+	}
+	if got := ctx.Status.TotalErrors.Load(); got != 0 {
+		t.Fatalf("TotalErrors = %d, want 0; a policy refusal is not a generic error", got)
+	}
+	if got := ctx.Status.TotalPages.Load(); got != 0 {
+		t.Fatalf("TotalPages = %d, want 0", got)
+	}
+	if ctx.visitedLinks["https://example.test/page"] {
+		t.Fatal("an unresolved policy target must not be marked visited as a successful page")
+	}
+}
+
+func TestRightClickRejectsDeniedLandingBeforeActions(t *testing.T) {
+	ctx := robotsAdmissionContext(t, true, "User-agent: *\nDisallow: /private\n")
+	ctx.config.Crawler.Interval = "0"
+	ctx.re = &ruleset.RuleEngine{}
+	defaultConfig := json.RawMessage(defaultActionRulesConfig)
+	ctx.source.Config = &defaultConfig
+	driver := &rightClickDriver{current: "https://example.test/public"}
+	ctx.wd = driver
+
+	link := LinkItem{PageURL: "https://example.test/public", Link: "https://example.test/public"}
+	err := rightClick(ctx, "test", link)
+	if !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("rightClick err = %v, want errRobotsDisallowed", err)
+	}
+	if driver.currentCalls != 2 {
+		t.Fatalf("CurrentURL calls = %d, want 2 (pre-action acceptance must stop before Action Rules)", driver.currentCalls)
+	}
+}
+
+// rightClickDriver returns an allowed resolved href, then lands on the denied
+// current URL supplied by the test.
+type rightClickDriver struct {
+	selenium.WebDriver
+	current      string
+	currentCalls int
+}
+
+func (d *rightClickDriver) SessionID() string { return "fake-session" }
+func (d *rightClickDriver) Title() (string, error) {
+	return "fake title", nil
+}
+func (d *rightClickDriver) CurrentURL() (string, error) {
+	d.currentCalls++
+	return d.current, nil
+}
+func (d *rightClickDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
+	if strings.Contains(script, "querySelector") {
+		// resolveRightClickDestination pre-check: pretend the resolved link is
+		// allowed, then simulate the browser landing on the denied document.
+		d.current = "https://example.test/private"
+		return "https://example.test/public", nil
+	}
+	return nil, nil
+}
+
+func TestClickLinkRejectsDeniedLandingAfterActions(t *testing.T) {
+	ctx := robotsAdmissionContext(t, true, "User-agent: *\nDisallow: /private\n")
+	ctx.config.Crawler.Interval = "0"
+	ctx.re = &ruleset.RuleEngine{}
+	driver := &clickLinkDriver{}
+	ctx.wd = driver
+
+	link := LinkItem{PageURL: "https://example.test/public", Link: "https://example.test/public"}
+	err := clickLink(ctx, "test", link)
+	if !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("clickLink err = %v, want errRobotsDisallowed", err)
+	}
+	if driver.clicks != 1 {
+		t.Fatalf("click count = %d, want 1", driver.clicks)
+	}
+}
+
+type clickLinkDriver struct {
+	selenium.WebDriver
+	calls  int
+	clicks int
+}
+
+func (d *clickLinkDriver) SessionID() string      { return "fake-session" }
+func (d *clickLinkDriver) Title() (string, error) { return "fake title", nil }
+func (d *clickLinkDriver) ExecuteScript(string, []interface{}) (interface{}, error) {
+	return nil, nil
+}
+func (d *clickLinkDriver) CurrentURL() (string, error) {
+	d.calls++
+	switch d.calls {
+	case 1, 2:
+		return "https://example.test/public", nil
+	default:
+		return "https://example.test/private", nil
+	}
+}
+func (d *clickLinkDriver) FindElement(string, string) (vdi.WebElement, error) {
+	return &clickableLinkElement{driver: d, href: "https://example.test/public"}, nil
+}
+
+type clickableLinkElement struct {
+	selenium.WebElement
+	driver *clickLinkDriver
+	href   string
+}
+
+func (e *clickableLinkElement) GetProperty(string) (string, error) { return e.href, nil }
+func (e *clickableLinkElement) Click() error {
+	e.driver.clicks++
+	return nil
+}
+
+func TestRightClickCurrentURLErrorRemainsGeneric(t *testing.T) {
+	ctx := robotsAdmissionContext(t, true, "User-agent: *\nAllow: /\n")
+	ctx.re = &ruleset.RuleEngine{}
+	ctx.wd = &currentURLErrorDriver{}
+	err := rightClick(ctx, "test", LinkItem{PageURL: "https://example.test/public", Link: "https://example.test/public"})
+	if err == nil {
+		t.Fatal("expected a browser error")
+	}
+	if isRobotsPolicyRefusal(err) {
+		t.Fatalf("browser failure was misclassified as a robots policy skip: %v", err)
+	}
+}
+
+type currentURLErrorDriver struct {
+	selenium.WebDriver
+}
+
+func (d *currentURLErrorDriver) SessionID() string { return "fake-session" }
+func (d *currentURLErrorDriver) CurrentURL() (string, error) {
+	return "", errors.New("session lost")
+}
+
+func TestClickLinkRejectsDeniedLandingBeforeActions(t *testing.T) {
+	ctx := robotsAdmissionContext(t, true, "User-agent: *\nDisallow: /private\n")
+	ctx.config.Crawler.Interval = "0"
+	ctx.re = &ruleset.RuleEngine{}
+	defaultConfig := json.RawMessage(defaultActionRulesConfig)
+	ctx.source.Config = &defaultConfig
+	driver := &clickLinkPreActionDriver{}
+	ctx.wd = driver
+
+	link := LinkItem{PageURL: "https://example.test/public", Link: "https://example.test/public"}
+	err := clickLink(ctx, "test", link)
+	if !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("clickLink err = %v, want errRobotsDisallowed", err)
+	}
+	if driver.currentCalls != 2 {
+		t.Fatalf("CurrentURL calls = %d, want 2 (pre-action acceptance must stop before Action Rules)", driver.currentCalls)
+	}
+}
+
+type clickLinkPreActionDriver struct {
+	selenium.WebDriver
+	currentCalls int
+	clicks       int
+}
+
+func (d *clickLinkPreActionDriver) SessionID() string      { return "fake-session" }
+func (d *clickLinkPreActionDriver) Title() (string, error) { return "fake title", nil }
+func (d *clickLinkPreActionDriver) ExecuteScript(string, []interface{}) (interface{}, error) {
+	return nil, nil
+}
+func (d *clickLinkPreActionDriver) CurrentURL() (string, error) {
+	d.currentCalls++
+	if d.currentCalls == 1 {
+		return "https://example.test/public", nil
+	}
+	return "https://example.test/private", nil
+}
+func (d *clickLinkPreActionDriver) FindElement(string, string) (vdi.WebElement, error) {
+	return &clickableLinkElement{driver: &clickLinkDriver{}, href: "https://example.test/public"}, nil
+}
+
+func TestRightClickRejectsDeniedLandingAfterActions(t *testing.T) {
+	ctx := robotsAdmissionContext(t, true, "User-agent: *\nDisallow: /private\n")
+	ctx.config.Crawler.Interval = "0"
+	ctx.re = &ruleset.RuleEngine{}
+	driver := &rightClickPostActionDriver{}
+	ctx.wd = driver
+
+	err := rightClick(ctx, "test", LinkItem{PageURL: "https://example.test/public", Link: "https://example.test/public"})
+	if !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("rightClick err = %v, want errRobotsDisallowed", err)
+	}
+	if driver.currentCalls != 3 {
+		t.Fatalf("CurrentURL calls = %d, want 3 (post-action acceptance check)", driver.currentCalls)
+	}
+}
+
+type rightClickPostActionDriver struct {
+	selenium.WebDriver
+	currentCalls int
+}
+
+func (d *rightClickPostActionDriver) SessionID() string      { return "fake-session" }
+func (d *rightClickPostActionDriver) Title() (string, error) { return "fake title", nil }
+func (d *rightClickPostActionDriver) CurrentURL() (string, error) {
+	d.currentCalls++
+	if d.currentCalls >= 3 {
+		return "https://example.test/private", nil
+	}
+	return "https://example.test/public", nil
+}
+func (d *rightClickPostActionDriver) ExecuteScript(string, []interface{}) (interface{}, error) {
+	return "https://example.test/public", nil
 }

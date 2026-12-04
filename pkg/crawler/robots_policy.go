@@ -128,9 +128,29 @@ func (ctx *ProcessContext) robotsScopeApplies() bool {
 	return false
 }
 
-// robotsDecision performs a read-only local policy evaluation. It performs no
-// browser, network, database or locking work beyond the policy table read.
+// robotsRequestRepresentation distinguishes the two clients that consult the
+// local policy. A browser resolves dot segments and treats literal backslashes
+// as separators for special URLs before it sends a request. The Go HTTP
+// metadata client serializes the parsed URL through net/http and does not
+// perform that browser path resolution. The policy must evaluate the target
+// each client will actually request.
+type robotsRequestRepresentation uint8
+
+const (
+	robotsBrowserRequest robotsRequestRepresentation = iota
+	robotsHTTPClientRequest
+)
+
+// robotsDecision performs a read-only browser-representation evaluation. It
+// performs no browser, network, database or locking work beyond the policy
+// table read.
 func (ctx *ProcessContext) robotsDecision(rawURL string) (bool, string) {
+	return ctx.robotsDecisionFor(rawURL, robotsBrowserRequest)
+}
+
+// robotsDecisionFor performs a read-only local policy evaluation for a known
+// request representation.
+func (ctx *ProcessContext) robotsDecisionFor(rawURL string, representation robotsRequestRepresentation) (bool, string) {
 	if !ctx.robotsCheckingEnabled() {
 		return true, robotsReasonCheckingOff
 	}
@@ -140,12 +160,15 @@ func (ctx *ProcessContext) robotsDecision(rawURL string) (bool, string) {
 
 	target := strings.TrimSpace(rawURL)
 	parsed, err := url.Parse(target)
-	if err != nil {
+	if err != nil || parsed == nil {
 		return false, robotsReasonInvalidTarget
 	}
 
 	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
+		if parsed.Opaque != "" || hasRobotsControlByte(target) {
+			return false, robotsReasonInvalidTarget
+		}
 	case "":
 		// A destination that cannot be established is refused conservatively
 		// while robots checking is enabled.
@@ -172,11 +195,20 @@ func (ctx *ProcessContext) robotsDecision(rawURL string) (bool, string) {
 		return false, robotsReasonExpired
 	}
 
-	requestTarget := robotsRequestTarget(parsed)
+	requestTarget := robotsRequestTargetFor(parsed, representation)
 	if policy.allowsRequestTarget(requestTarget) {
 		return true, robotsReasonAllowed
 	}
 	return false, robotsReasonDisallowed
+}
+
+func hasRobotsControlByte(value string) bool {
+	for index := 0; index < len(value); index++ {
+		if value[index] < 0x20 || value[index] == 0x7F {
+			return true
+		}
+	}
+	return false
 }
 
 // allowsRequestTarget applies the compiled rules with RFC 9309 precedence: the
@@ -298,8 +330,13 @@ func (ctx *ProcessContext) fetchRobotsOutcome(wid, robotsURL string) (robotsFetc
 	defer func() {
 		ctx.robotsFetched = robotsFetchOutcome{}
 		// Policy-navigation events must not leak into the first target page's
-		// XHR, cookie or performance collection.
+		// XHR, cookie or performance collection. Clear the local buffer and
+		// drain any pending WebDriver entries as well: clearPerformanceLogs
+		// only drops the local copy.
 		ctx.clearPerformanceLogs()
+		if ctx.wd != nil {
+			_, _ = ctx.wd.Log(log.Performance)
+		}
 	}()
 
 	if _, _, err := getURLContent(robotsURL, ctx.wd, 1, ctx, wid, urlPurposeRobotsPolicy); err != nil {
@@ -358,6 +395,18 @@ func buildRobotsPolicy(origin string, outcome robotsFetchOutcome) *robotsPolicy 
 func (ctx *ProcessContext) captureRobotsPolicyDocument(requestedURL string) {
 	outcome := robotsFetchOutcome{}
 
+	// Correlate the response with the current top-level frame and document
+	// loader. A URL or Document type alone is ambiguous: subframes are also
+	// documents, and script/meta navigations create new loaders. The existing
+	// CDP command bridge supplies this identity without issuing an HTTP
+	// request or changing the navigation.
+	frameID, loaderID, frameErr := currentRobotsMainFrame(ctx.wd, getCDPDelay(ctx.config))
+	if frameErr != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "[DEBUG-Robots] reading the main frame identity: %v", frameErr)
+		ctx.robotsFetched = outcome
+		return
+	}
+
 	// Make sure the events produced by this navigation are available. The
 	// shared navigation path cleared the buffer before navigating.
 	if err := ingestPerformanceLogs(ctx); err != nil {
@@ -372,9 +421,16 @@ func (ctx *ProcessContext) captureRobotsPolicyDocument(requestedURL string) {
 		return
 	}
 
-	response, ok := extractRobotsNavigationResponse(logs, requestedURL)
+	response, ok := extractRobotsNavigationResponse(logs, requestedURL, frameID, loaderID)
 	if !ok {
-		cmn.DebugMsg(cmn.DbgLvlWarn, "[DEBUG-Robots] no main-document response for %s", requestedURL)
+		// A 204/205 response does not commit a new document, so the current
+		// loader can differ from the policy request loader. Accept only a
+		// confirmed empty 2xx response on the main frame; never fall back to a
+		// loader-less match for a response that could carry rules.
+		response, ok = extractRobotsEmptyResponseWithoutLoader(logs, requestedURL, frameID)
+	}
+	if !ok {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "[DEBUG-Robots] no correlated main-document response for %s", requestedURL)
 		ctx.robotsFetched = outcome
 		return
 	}
@@ -415,6 +471,37 @@ func (ctx *ProcessContext) captureRobotsPolicyDocument(requestedURL string) {
 	}
 
 	ctx.robotsFetched = outcome
+}
+
+// currentRobotsMainFrame returns the top-level frame and current document
+// loader through the existing CDP bridge. The loader identifies the navigation
+// attempt, while the frame excludes documents loaded by subframes.
+func currentRobotsMainFrame(wd vdi.WebDriver, cdpDelay int) (frameID, loaderID string, err error) {
+	if wd == nil {
+		return "", "", errRobotsNoResponse
+	}
+	raw, err := vdi.ExecuteCDPCommand(wd, cdpDelay, "Page.getFrameTree", nil)
+	if err != nil {
+		return "", "", err
+	}
+	payload, ok := raw.(map[string]interface{})
+	if !ok {
+		return "", "", errors.New("frame tree payload is not an object")
+	}
+	tree, ok := payload["frameTree"].(map[string]interface{})
+	if !ok {
+		return "", "", errors.New("frame tree is missing")
+	}
+	frame, ok := tree["frame"].(map[string]interface{})
+	if !ok {
+		return "", "", errors.New("main frame is missing")
+	}
+	frameID, _ = frame["id"].(string)
+	loaderID, _ = frame["loaderId"].(string)
+	if strings.TrimSpace(frameID) == "" || strings.TrimSpace(loaderID) == "" {
+		return "", "", errors.New("main frame identity is incomplete")
+	}
+	return frameID, loaderID, nil
 }
 
 // fetchRobotsResponseBody retrieves the body for the already completed policy
@@ -461,19 +548,21 @@ type robotsNavigationResponse struct {
 	redirects int
 }
 
-// extractRobotsNavigationResponse selects the latest main-document response
-// for the latest navigation whose request URL is the policy resource. Redirect
-// hops reuse the request ID; taking the last response keeps the final document
-// and ignores iframes, background requests and earlier retry attempts.
-func extractRobotsNavigationResponse(entries []log.Message, requestedURL string) (robotsNavigationResponse, bool) {
-	type navigationState struct {
-		status int
-		url    string
+// extractRobotsNavigationResponse selects the main-document response for the
+// navigation attempt identified by frameID and loaderID. Redirect hops reuse
+// the request ID and the loader, so the final response and every hop are
+// correlated without accepting an iframe, XHR, stale attempt or later
+// script/meta navigation.
+func extractRobotsNavigationResponse(entries []log.Message, requestedURL, frameID, loaderID string) (robotsNavigationResponse, bool) {
+	if strings.TrimSpace(frameID) == "" || strings.TrimSpace(loaderID) == "" {
+		return robotsNavigationResponse{}, false
 	}
-	requestIDs := make(map[string]bool)
-	var latestRequestID string
-	redirects := make(map[string]int)
-	responses := make(map[string]navigationState)
+
+	chainRequestID := ""
+	chainFound := false
+	redirects := 0
+	status := 0
+	finalURL := ""
 
 	for _, entry := range entries {
 		var wrapper struct {
@@ -481,6 +570,8 @@ func extractRobotsNavigationResponse(entries []log.Message, requestedURL string)
 				Method string `json:"method"`
 				Params struct {
 					RequestID string `json:"requestId"`
+					FrameID   string `json:"frameId"`
+					LoaderID  string `json:"loaderId"`
 					Type      string `json:"type"`
 					Request   struct {
 						URL string `json:"url"`
@@ -497,18 +588,34 @@ func extractRobotsNavigationResponse(entries []log.Message, requestedURL string)
 			continue
 		}
 		params := wrapper.Message.Params
+		if params.FrameID != frameID || params.LoaderID != loaderID {
+			continue
+		}
+
 		switch wrapper.Message.Method {
 		case "Network.requestWillBeSent":
-			if sameRobotsNavigationURL(params.Request.URL, requestedURL) {
-				requestIDs[params.RequestID] = true
-				latestRequestID = params.RequestID
+			if params.Type != "" && !strings.EqualFold(params.Type, "Document") {
 				continue
 			}
-			if requestIDs[params.RequestID] && len(params.RedirectResponse) > 0 {
-				redirects[params.RequestID]++
+			if !chainFound {
+				if !sameRobotsNavigationURL(params.Request.URL, requestedURL) {
+					continue
+				}
+				if strings.TrimSpace(params.RequestID) == "" {
+					return robotsNavigationResponse{}, false
+				}
+				chainFound = true
+				chainRequestID = params.RequestID
+				continue
+			}
+			if params.RequestID != chainRequestID {
+				continue
+			}
+			if len(params.RedirectResponse) > 0 {
+				redirects++
 			}
 		case "Network.responseReceived":
-			if !requestIDs[params.RequestID] {
+			if !chainFound || params.RequestID != chainRequestID {
 				continue
 			}
 			if params.Type != "" && !strings.EqualFold(params.Type, "Document") {
@@ -517,25 +624,106 @@ func extractRobotsNavigationResponse(entries []log.Message, requestedURL string)
 			if params.Response.Status <= 0 {
 				continue
 			}
-			responses[params.RequestID] = navigationState{
-				status: int(params.Response.Status),
-				url:    params.Response.URL,
-			}
+			status = int(params.Response.Status)
+			finalURL = params.Response.URL
 		}
 	}
 
-	if latestRequestID == "" {
-		return robotsNavigationResponse{}, false
-	}
-	state, ok := responses[latestRequestID]
-	if !ok {
+	if !chainFound || status <= 0 {
 		return robotsNavigationResponse{}, false
 	}
 	return robotsNavigationResponse{
-		requestID: latestRequestID,
-		status:    state.status,
-		finalURL:  state.url,
-		redirects: redirects[latestRequestID],
+		requestID: chainRequestID,
+		status:    status,
+		finalURL:  finalURL,
+		redirects: redirects,
+	}, true
+}
+
+// extractRobotsEmptyResponseWithoutLoader is the narrow fallback for 204/205
+// policy responses, which do not commit a document and therefore leave the
+// top-level frame at its previous loader. It accepts only a main-frame
+// Document response with an empty successful status, after clearing the log
+// buffer for the current attempt elsewhere.
+func extractRobotsEmptyResponseWithoutLoader(entries []log.Message, requestedURL, frameID string) (robotsNavigationResponse, bool) {
+	if strings.TrimSpace(frameID) == "" {
+		return robotsNavigationResponse{}, false
+	}
+
+	chainRequestID := ""
+	chainFound := false
+	redirects := 0
+	status := 0
+	finalURL := ""
+
+	for _, entry := range entries {
+		var wrapper struct {
+			Message struct {
+				Method string `json:"method"`
+				Params struct {
+					RequestID string `json:"requestId"`
+					FrameID   string `json:"frameId"`
+					Type      string `json:"type"`
+					Request   struct {
+						URL string `json:"url"`
+					} `json:"request"`
+					Response struct {
+						URL    string  `json:"url"`
+						Status float64 `json:"status"`
+					} `json:"response"`
+					RedirectResponse json.RawMessage `json:"redirectResponse"`
+				} `json:"params"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(entry.Message), &wrapper); err != nil {
+			continue
+		}
+		params := wrapper.Message.Params
+		if params.FrameID != frameID {
+			continue
+		}
+		switch wrapper.Message.Method {
+		case "Network.requestWillBeSent":
+			if params.Type != "" && !strings.EqualFold(params.Type, "Document") {
+				continue
+			}
+			if !chainFound {
+				if !sameRobotsNavigationURL(params.Request.URL, requestedURL) {
+					continue
+				}
+				if strings.TrimSpace(params.RequestID) == "" {
+					return robotsNavigationResponse{}, false
+				}
+				chainFound = true
+				chainRequestID = params.RequestID
+				continue
+			}
+			if params.RequestID != chainRequestID {
+				continue
+			}
+			if len(params.RedirectResponse) > 0 {
+				redirects++
+			}
+		case "Network.responseReceived":
+			if !chainFound || params.RequestID != chainRequestID {
+				continue
+			}
+			if params.Type != "" && !strings.EqualFold(params.Type, "Document") {
+				continue
+			}
+			status = int(params.Response.Status)
+			finalURL = params.Response.URL
+		}
+	}
+
+	if !chainFound || (status != 204 && status != 205) {
+		return robotsNavigationResponse{}, false
+	}
+	return robotsNavigationResponse{
+		requestID: chainRequestID,
+		status:    status,
+		finalURL:  finalURL,
+		redirects: redirects,
 	}, true
 }
 
@@ -576,21 +764,127 @@ func robotsOriginForURL(parsed *url.URL) (origin string, robotsURL string, ok bo
 	return origin, origin + "/robots.txt", true
 }
 
-// robotsRequestTarget builds the canonical comparison target from the URL
-// path and query. The fragment is never part of an HTTP request target.
+// robotsRequestTarget builds the canonical browser comparison target from the
+// URL path and query. The fragment is never part of an HTTP request target.
 func robotsRequestTarget(parsed *url.URL) string {
+	return robotsRequestTargetFor(parsed, robotsBrowserRequest)
+}
+
+// robotsRequestTargetFor builds the canonical comparison target for the
+// selected request representation. The query is preserved verbatim, including
+// the explicit empty-query separator (ForceQuery).
+func robotsRequestTargetFor(parsed *url.URL, representation robotsRequestRepresentation) string {
 	if parsed == nil {
 		return ""
 	}
-	path := parsed.EscapedPath()
+
+	var path string
+	if representation == robotsBrowserRequest {
+		path = resolveBrowserRequestPath(parsed)
+	} else {
+		path = parsed.EscapedPath()
+	}
 	if path == "" {
 		path = "/"
 	}
+
 	target := path
-	if parsed.RawQuery != "" {
+	if parsed.RawQuery != "" || parsed.ForceQuery {
 		target += "?" + parsed.RawQuery
 	}
 	return canonicalizeRobotsOctets(target)
+}
+
+// resolveBrowserRequestPath returns the path a Chromium-family browser
+// serializes for an HTTP(S) URL. Literal backslashes are path separators for
+// special URLs, and single/double dot segments (including percent-encoded
+// forms) are resolved before the request. Other escapes, path case, repeated
+// separators, escaped separators and terminal slashes are preserved.
+func resolveBrowserRequestPath(parsed *url.URL) string {
+	if parsed == nil {
+		return ""
+	}
+	rawPath := parsed.RawPath
+	if rawPath == "" {
+		rawPath = parsed.EscapedPath()
+	} else if unescaped, err := url.PathUnescape(rawPath); err != nil || unescaped != parsed.Path {
+		rawPath = parsed.EscapedPath()
+	}
+	return resolveBrowserRawPath(rawPath)
+}
+
+func resolveBrowserRawPath(rawPath string) string {
+	rawPath = strings.ReplaceAll(rawPath, `\`, "/")
+	if rawPath == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(rawPath, "/") {
+		rawPath = "/" + rawPath
+	}
+
+	segments := strings.Split(rawPath, "/")
+	resolved := make([]string, 0, len(segments))
+	for index, segment := range segments {
+		last := index == len(segments)-1
+		switch robotsDotSegmentKind(segment) {
+		case 1:
+			if last {
+				resolved = append(resolved, "")
+			}
+		case 2:
+			if len(resolved) > 1 {
+				resolved = resolved[:len(resolved)-1]
+			} else if len(resolved) == 1 && resolved[0] != "" {
+				resolved = resolved[:0]
+			}
+			if last {
+				resolved = append(resolved, "")
+			}
+		default:
+			resolved = append(resolved, segment)
+		}
+	}
+
+	result := strings.Join(resolved, "/")
+	if result == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(result, "/") {
+		result = "/" + result
+	}
+	return result
+}
+
+// robotsDotSegmentKind classifies a raw path segment as a browser single-dot
+// segment (1), double-dot segment (2) or ordinary segment (0). Only %2E is
+// decoded for classification; encoded separators are not, so "..%2F" remains
+// an ordinary segment as it does in the browser.
+func robotsDotSegmentKind(segment string) int {
+	if segment == "" {
+		return 0
+	}
+	dots := 0
+	for index := 0; index < len(segment); {
+		switch {
+		case segment[index] == '.':
+			dots++
+			index++
+		case segment[index] == '%' && index+2 < len(segment) &&
+			segment[index+1] == '2' && (segment[index+2] == 'e' || segment[index+2] == 'E'):
+			dots++
+			index += 3
+		default:
+			return 0
+		}
+	}
+	switch dots {
+	case 1:
+		return 1
+	case 2:
+		return 2
+	default:
+		return 0
+	}
 }
 
 func sameRobotsNavigationURL(left, right string) bool {

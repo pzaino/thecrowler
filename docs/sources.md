@@ -325,6 +325,10 @@ The parser selects the group for the stable CROWler product token `theCROWler`
 specific group matches. Repeated matching groups are merged. Only `Allow` and
 `Disallow` rules are applied; unknown records (`Sitemap`, `Crawl-delay`, ...)
 are ignored. The implementation does not implement sitemaps or crawl-delay.
+Rule priority is the length of the full canonical REP pattern, including
+wildcard (`*`) and terminal-anchor (`$`) syntax. A literal encoded `%2A` or
+`%24` is not syntax. An `Allow` rule wins when two matching rules have equal
+priority; directive order does not affect the result.
 The parsed document is capped at 512 KiB (RFC 9309 requires at least 500 KiB)
 and an incomplete final line at the cap is discarded. The cap applies after the
 browser has transferred the response; it bounds parsing and matching, not the
@@ -338,10 +342,13 @@ the `*` fallback. This is a documented v2.3.2 limitation, not a claim of full
 RFC 9309 identification behaviour.
 
 Acquisition uses the same CDP network events and response-body retrieval as the
-existing page-response collection. Chrome/Chromium is the verified path. On a
-browser or session that does not expose those events, the policy is treated as
-unreachable and the origin is denied for that crawl (fail-safe) rather than
-falling back to a separate Engine-side request.
+existing page-response collection. The selected response is correlated to the
+top-level frame and current document loader, so a subframe document, XHR, stale
+attempt or later script/meta navigation cannot replace the policy response.
+Chrome/Chromium is the verified path. On a browser or session that does not
+expose those events, or when the main-document response is ambiguous, the
+policy is treated as unreachable and the origin is denied for that crawl
+(fail-safe) rather than falling back to a separate Engine-side request.
 
 #### Result semantics
 
@@ -358,10 +365,17 @@ falling back to a separate Engine-side request.
 
 A missing file is therefore different from a transient failure. The policy file
 may redirect; browser-managed redirects are followed and the resulting rules
-are bound to the **original** origin. A chain longer than five observed
-redirects is treated as unavailable. The browser has already followed the
-request by the time CROWler can inspect it, so the limit is a conservative
-validation of observed redirects, not a pre-request cap.
+are bound to the **original** origin. Each observed redirect event in the
+selected loader chain is counted, including a redirect back to the original
+URL. A chain longer than five observed redirects is treated as unavailable.
+The browser has already followed the request by the time CROWler can inspect
+it, so the limit is a conservative validation of observed redirects, not a
+pre-request cap.
+
+A confirmed `204` or `205` response is treated as a known empty policy even
+though the browser does not commit a new document. That narrow fallback accepts
+only an empty successful main-frame response; a response that could carry rules
+must still match the selected frame and loader.
 
 Policy outcomes are cached for the crawl, including empty and unreachable
 outcomes. A policy older than 24 hours stops admitting targets for that origin
@@ -383,13 +397,28 @@ The policy is checked as the final local admission step in the existing worker
 path, on the actual queued URL (path case, trailing slash, percent-encoding and
 query included), and again before direct navigation, parent-page
 re-navigation, alternative links, and human/right-click clicks whose resolved
-destination differs from the queued href. The browser's final URL is checked
-before load validation, Action Rules, detection and indexing, and again after
-Action Rules. A denied final document is refused rather than collected. A
-robots-policy skip does not increment successful page counters and is not
-treated as a navigation retry. The optional same-origin setup warm-up is only
-performed when the acquired policy permits its URL, and the policy-resource
-navigation never performs it.
+destination differs from the queued href. Worker admission performs only a
+local evaluation. For deliberate browser navigation the effective browser
+request target is evaluated first: single and double dot segments (including
+literal, `%2e`, `.%2e` and `%2e.` forms) are resolved as the browser resolves
+them, literal backslashes are path separators for HTTP(S), repeated slashes and
+encoded separators are preserved, and the query and explicit empty-query
+delimiter are kept. The original discovered URL is retained as data; it is not
+rewritten to the effective target. The independent HTTP metadata client keeps
+the raw request target that `net/http` actually sends, so browser and
+client-side decisions are not conflated.
+
+The browser's final URL is checked before load validation, Action Rules,
+detection and indexing, and again after Action Rules. A denied final document is
+refused rather than collected. A robots-policy skip does not increment
+successful page counters and is not treated as a navigation retry. The optional
+same-origin setup warm-up is only performed when the acquired policy permits its
+URL, and the policy-resource navigation never performs it.
+
+A target skipped at admission was not requested. A final document rejected
+after navigation may already have been requested through a browser-managed
+redirect; the crawler records that rejection distinctly and does not count it as
+a successful page. It does not claim that the request was prevented.
 
 The optional HTTP metadata collector uses the same local decision for its
 initial request and redirect destinations. It is never used to fetch
@@ -401,9 +430,11 @@ This is opt-in **crawl-target admission and final-document acceptance**, not a
 network security boundary or a request interception engine. The browser itself
 still performs HTTP redirects, page scripts, Action Rules, subresource loads,
 speculative requests and any requests issued before CROWler can inspect the
-destination. REP is not access control, and it is not a substitute for
-authentication, authorization, rate limiting or other application controls. A
-strict pre-request interception layer would be a separate reviewed design.
+destination. A browser-managed redirect can therefore request a denied final
+document before the acceptance check refuses it. REP is not access control, and
+it is not a substitute for authentication, authorization, rate limiting or other
+application controls. A strict pre-request interception layer would be a
+separate reviewed design.
 
 Example policy for the fictitious host `www.example.test`:
 

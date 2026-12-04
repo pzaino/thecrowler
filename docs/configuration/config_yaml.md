@@ -306,8 +306,10 @@ between two maintenance operations.
 leased for that source, before the first target navigation. The file is parsed
 locally and the resulting rules become the final local admission check for crawl
 targets (after `restricted`, `unwanted_urls`, execution-plan URL filters and the
-other existing exclusions). Disallowed links remain discoverable; they are simply
-not navigated to.
+other existing exclusions). Deliberate browser navigation is checked against the
+effective browser request target, including dot-segment resolution, while the
+original discovered URL is retained as data. Disallowed links remain
+discoverable; they are simply not navigated to.
 
 ```yaml
 crawler:

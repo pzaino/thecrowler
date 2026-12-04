@@ -209,9 +209,11 @@ func selectRobotsRules(groups []robotsGroup, token string) []robotsRule {
 }
 
 // compileRobotsRule translates one REP path pattern into a matcher without
-// accepting regular expression syntax from the document. Specificity is the
-// number of canonicalized octets in the pattern excluding REP wildcards and
-// the terminal anchor, which is the RFC 9309 "most octets" rule.
+// accepting regular expression syntax from the document. Specificity follows
+// the established longest-pattern interpretation of RFC 9309: the number of
+// octets in the canonicalized REP pattern, including each wildcard and the
+// optional terminal anchor. A literal encoded %2A or %24 is not syntax and is
+// counted as its encoded octets.
 func compileRobotsRule(pattern string, allow bool) (robotsRule, bool) {
 	if pattern == "" {
 		return robotsRule{}, false
@@ -226,10 +228,16 @@ func compileRobotsRule(pattern string, allow bool) (robotsRule, bool) {
 	segments := strings.Split(pattern, "*")
 	canonical := make([]string, 0, len(segments))
 	specificity := 0
-	for _, segment := range segments {
+	for index, segment := range segments {
 		escaped := canonicalizeRobotsOctets(segment)
 		canonical = append(canonical, escaped)
+		if index > 0 {
+			specificity++ // the REP wildcard octet between segments
+		}
 		specificity += len(escaped)
+	}
+	if anchored {
+		specificity++ // the terminal anchor octet
 	}
 
 	rule := robotsRule{allow: allow, specificity: specificity}

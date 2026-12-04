@@ -112,3 +112,33 @@ func TestHTTPMetadataURLPolicy(t *testing.T) {
 		t.Fatalf("fixture was not exercised: allowed=%d redirect=%d", allowedHits.Load(), redirectHits.Load())
 	}
 }
+
+// TestHTTPMetadataRequestTargetRepresentation proves net/http preserves dot
+// segments and an explicit empty query in the request target. The robots
+// policy evaluates this representation for the metadata client rather than
+// the browser's resolved path.
+func TestHTTPMetadataRequestTargetRepresentation(t *testing.T) {
+	var requestURIs []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestURIs = append(requestURIs, r.RequestURI)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	for target, want := range map[string]string{
+		"/public/../private": "/public/../private",
+		"/page?":             "/page?",
+		"/a\\b":              "/a%5Cb",
+	} {
+		requestURIs = nil
+		config := Config{URL: server.URL + target, Timeout: 5, AllowURL: func(string) bool { return true }}
+		resp, err := sendHTTPRequest(createHTTPClient(config), config)
+		if err != nil {
+			t.Fatalf("%s: sendHTTPRequest: %v", target, err)
+		}
+		_ = resp.Body.Close()
+		if len(requestURIs) != 1 || requestURIs[0] != want {
+			t.Fatalf("%s: request target = %q, want %q", target, requestURIs, want)
+		}
+	}
+}

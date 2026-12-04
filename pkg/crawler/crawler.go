@@ -1188,7 +1188,7 @@ func (ctx *ProcessContext) GetHTTPInfo(url string, htmlContent string) {
 	// is never used to acquire robots.txt.
 	if ctx.robotsCheckingEnabled() {
 		c.AllowURL = func(rawURL string) bool {
-			allowed, _ := ctx.robotsDecision(rawURL)
+			allowed, _ := ctx.robotsDecisionFor(rawURL, robotsHTTPClientRequest)
 			return allowed
 		}
 	}
@@ -3308,6 +3308,12 @@ func getDomainParts(parts []string, level uint) string {
 	}
 }
 
+// isRobotsPolicyRefusal reports whether a worker error is a deliberate local
+// robots-policy refusal rather than a transport, session or indexing failure.
+func isRobotsPolicyRefusal(err error) bool {
+	return errors.Is(err, errRobotsDisallowed) || errors.Is(err, errRobotsDestinationUnresolved)
+}
+
 // worker is the worker function that is responsible for crawling a page
 func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 	var skippedURLs []LinkItem
@@ -3381,15 +3387,35 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			// Fuzzy works like recursive, however instead of extracting links from the page, it generates links based on the crawling rules
 			err = processJob(processCtx, wid, urlLink, skippedURLs)
 		}
-		if processCtx.visitedLinks == nil {
-			processCtx.visitedLinks = make(map[string]bool)
-		}
-		processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
-
-		if err == nil {
+		policyRefused := isRobotsPolicyRefusal(err)
+		switch {
+		case err == nil:
+			if processCtx.visitedLinks == nil {
+				processCtx.visitedLinks = make(map[string]bool)
+			}
+			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
 			processCtx.Status.TotalPages.Add(1)
 			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s'\n", wid, url.Link)
-		} else {
+		case policyRefused:
+			// A deliberate policy refusal is a skipped target, not a
+			// successful page and not a generic navigation failure. The link
+			// remains in the collected discovery data. A final-document
+			// rejection may follow a browser-managed request; the log wording
+			// records that it was rejected after the request rather than
+			// claiming that no request occurred.
+			processCtx.Status.TotalSkipped.Add(1)
+			skippedURLs = append(skippedURLs, url)
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: URL '%s' refused by robots policy after admission: %v\n",
+				wid, url.Link, err)
+			// Keep the refused link in skippedURLs for the next successful
+			// page instead of clearing it with a processed page's data.
+			continue
+		default:
+			if processCtx.visitedLinks == nil {
+				processCtx.visitedLinks = make(map[string]bool)
+			}
+			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
 			processCtx.Status.TotalErrors.Add(1)
 			// A fenced crawl must report a page-indexing failure to the
 			// terminal reporter. Legacy crawls keep the historical behaviour of
