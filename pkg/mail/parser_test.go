@@ -176,21 +176,49 @@ func TestParserRecoversMalformedMultipartMixedAttachments(t *testing.T) {
 	}
 	first := parsed.Attachments[0]
 	if first.Filename != "broken.bin" || first.ContentID != "broken@example.test" ||
-		first.TransferEncoding != "base64" || first.Size != 5 || first.SHA256 != sha256Hex([]byte("Hello")) {
+		first.PartID == "" || first.TransferEncoding != "base64" || first.Size != 5 ||
+		first.SHA256 != sha256Hex([]byte("Hello")) || first.Truncated {
 		t.Errorf("first malformed attachment metadata = %#v", first)
 	}
-	second := parsed.Attachments[1]
-	if second.Filename != "notes.txt" || second.MediaType != "text/plain" || second.Disposition != "attachment" ||
-		second.TransferEncoding != "quoted-printable" || second.Size == 0 || second.SHA256 == "" {
-		t.Errorf("second malformed attachment metadata = %#v", second)
+	firstContent, err := io.ReadAll(first.Content)
+	if err != nil {
+		t.Fatalf("read first malformed attachment: %v", err)
+	}
+	if !bytes.Equal(firstContent, []byte("Hello")) {
+		t.Errorf("first malformed attachment content = %q, want %q", firstContent, "Hello")
 	}
 
-	codes := make(map[string]bool)
-	for _, warning := range parsed.Warnings {
-		codes[warning.Code] = true
+	second := parsed.Attachments[1]
+	if second.Filename != "notes.txt" || second.MediaType != "text/plain" || second.Disposition != "attachment" ||
+		second.PartID == "" || second.TransferEncoding != "quoted-printable" ||
+		second.Size != int64(len("notes=ZZ")) || second.SHA256 != sha256Hex([]byte("notes=ZZ")) || second.Truncated {
+		t.Errorf("second malformed attachment metadata = %#v", second)
 	}
-	if !codes["malformed_base64"] {
-		t.Errorf("Warnings = %#v, want malformed_base64", parsed.Warnings)
+	secondContent, err := io.ReadAll(second.Content)
+	if err != nil {
+		t.Fatalf("read second malformed attachment: %v", err)
+	}
+	if string(secondContent) != "notes=ZZ" {
+		t.Errorf("second malformed attachment content = %q, want %q", secondContent, "notes=ZZ")
+	}
+
+	malformedWarnings := 0
+	for _, warning := range parsed.Warnings {
+		if warning.Code != "malformed_base64" {
+			continue
+		}
+		malformedWarnings++
+		if warning.PartID != first.PartID {
+			t.Errorf("malformed_base64 warning = %#v, want part %q", warning, first.PartID)
+		}
+	}
+	if malformedWarnings == 0 {
+		t.Errorf("Warnings = %#v, want malformed_base64 on %q", parsed.Warnings, first.PartID)
+	}
+	for _, warning := range parsed.Warnings {
+		if warning.Code == "malformed_child_part" {
+			t.Errorf("Warnings = %#v, recovered attachment was replaced by a parent-level skip warning", parsed.Warnings)
+		}
 	}
 }
 
@@ -291,8 +319,13 @@ func TestParserRecoversMultipartAlternativePartWarnings(t *testing.T) {
 	if len(parsed.Warnings) == 0 {
 		t.Fatal("Warnings is empty, want malformed-part warning")
 	}
-	if warning := parsed.Warnings[0]; warning.Code != "malformed_base64" || warning.PartID == "" {
-		t.Errorf("Warnings[0] = %#v, want malformed_base64 with part ID", warning)
+	if warning := parsed.Warnings[0]; warning.Code != "malformed_base64" || warning.PartID == "" || warning.PartID == "0" {
+		t.Errorf("Warnings[0] = %#v, want malformed_base64 on the recovered HTML child", warning)
+	}
+	for _, warning := range parsed.Warnings {
+		if warning.Code == "malformed_child_part" {
+			t.Errorf("Warnings = %#v, recovered HTML child was replaced by a parent-level skip warning", parsed.Warnings)
+		}
 	}
 }
 
