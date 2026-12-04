@@ -20,6 +20,7 @@ package crawler
 // A skipped run is not a release pass.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"github.com/go-auxiliaries/selenium"
 	"github.com/go-auxiliaries/selenium/log"
 
+	cmn "github.com/pzaino/thecrowler/pkg/common"
 	cfg "github.com/pzaino/thecrowler/pkg/config"
 	cdb "github.com/pzaino/thecrowler/pkg/database"
 	"github.com/pzaino/thecrowler/pkg/ruleset"
@@ -119,6 +121,7 @@ func (f *robotsFixtureServer) indexOf(requestURI string) int {
 
 func (f *robotsFixtureServer) handle(w http.ResponseWriter, r *http.Request) {
 	f.record(r.RequestURI)
+	w.Header().Set("Cache-Control", "no-store")
 	switch r.URL.Path {
 	case "/robots.txt":
 		switch f.mode {
@@ -134,7 +137,7 @@ func (f *robotsFixtureServer) handle(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/robots-hop/1", http.StatusFound)
 		default:
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte("User-agent: *\nDisallow: /private\nAllow: /private/allowed\nDisallow: /a/b$\nDisallow: /blocked\n"))
+			_, _ = w.Write([]byte("User-agent: *\nDisallow: /private\nAllow: /private/allowed\nDisallow: /a/b$\nDisallow: /blocked\nDisallow: /search?q=%27$\nDisallow: /search?q=%22$\n"))
 		}
 	case "/policy.txt":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -190,6 +193,103 @@ func robotsIntegrationContext(t *testing.T, sourceURL string, driver selenium.We
 	return ctx
 }
 
+func logSeleniumGridVersions(t *testing.T, endpoint string) {
+	t.Helper()
+	statusURL := strings.TrimSuffix(strings.TrimSpace(endpoint), "/wd/hub") + "/status"
+	resp, err := http.Get(statusURL) //nolint:gosec // local operator-provided Selenium endpoint
+	if err != nil {
+		t.Logf("Selenium Grid status unavailable: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		Value struct {
+			Nodes []struct {
+				Version string `json:"version"`
+				Slots   []struct {
+					Stereotype struct {
+						BrowserName    string `json:"browserName"`
+						BrowserVersion string `json:"browserVersion"`
+					} `json:"stereotype"`
+				} `json:"slots"`
+			} `json:"nodes"`
+		} `json:"value"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Logf("Selenium Grid status decode failed: %v", err)
+		return
+	}
+	for _, node := range payload.Value.Nodes {
+		for _, slot := range node.Slots {
+			t.Logf("selenium=%s browser=%s %s", node.Version, slot.Stereotype.BrowserName, slot.Stereotype.BrowserVersion)
+		}
+	}
+}
+
+func assertSeedLogIsolation(t *testing.T, ctx *ProcessContext, seedURL, policyURL string) {
+	t.Helper()
+	if err := ingestPerformanceLogs(ctx); err != nil {
+		t.Fatalf("ingest seed performance logs: %v", err)
+	}
+	logs, ok := ctx.performanceLogSnapshot()
+	if !ok || len(logs) == 0 {
+		t.Fatal("seed performance log buffer is empty or unavailable; cannot verify event isolation")
+	}
+
+	seedRequestID := ""
+	seedResponseID := ""
+	policyRequest := false
+	policyResponse := false
+	for _, entry := range logs {
+		var wrapper struct {
+			Message struct {
+				Method string `json:"method"`
+				Params struct {
+					RequestID string `json:"requestId"`
+					Type      string `json:"type"`
+					Request   struct {
+						URL string `json:"url"`
+					} `json:"request"`
+					Response struct {
+						URL string `json:"url"`
+					} `json:"response"`
+				} `json:"params"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(entry.Message), &wrapper); err != nil {
+			continue
+		}
+		if !strings.EqualFold(wrapper.Message.Params.Type, "Document") {
+			continue
+		}
+		switch wrapper.Message.Method {
+		case "Network.requestWillBeSent":
+			if wrapper.Message.Params.Request.URL == seedURL {
+				seedRequestID = wrapper.Message.Params.RequestID
+			}
+			if wrapper.Message.Params.Request.URL == policyURL {
+				policyRequest = true
+			}
+		case "Network.responseReceived":
+			if wrapper.Message.Params.Response.URL == seedURL {
+				seedResponseID = wrapper.Message.Params.RequestID
+			}
+			if wrapper.Message.Params.Response.URL == policyURL {
+				policyResponse = true
+			}
+		}
+	}
+	if seedRequestID == "" || seedResponseID == "" {
+		t.Fatalf("seed main-document performance events are missing: request=%q response=%q", seedRequestID, seedResponseID)
+	}
+	if seedRequestID != seedResponseID {
+		t.Fatalf("seed request/response correlation mismatch: request=%q response=%q", seedRequestID, seedResponseID)
+	}
+	if policyRequest || policyResponse {
+		t.Fatalf("policy navigation leaked into the seed log buffer: request=%v response=%v", policyRequest, policyResponse)
+	}
+}
+
 func assertKnownRobotsPolicy(t *testing.T, ctx *ProcessContext, origin string) {
 	t.Helper()
 	policy, found := ctx.robotsPolicyForOrigin(origin)
@@ -213,6 +313,7 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 	if browser == "" {
 		browser = "chrome"
 	}
+	logSeleniumGridVersions(t, endpoint)
 
 	caps := selenium.Capabilities{"browserName": browser}
 	// The production VDI enables performance logging through normal WebDriver
@@ -225,7 +326,15 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 	defer func() {
 		_ = driver.Quit()
 	}()
-	if capabilities, capErr := driver.Capabilities(); capErr == nil {
+	if strings.TrimSpace(driver.SessionID()) == "" {
+		t.Fatal("Selenium session is empty; check the Grid's available slots and stale sessions")
+	}
+	if err := driver.Get("about:blank"); err != nil {
+		t.Fatalf("Selenium session is not usable: %v", err)
+	}
+	if capabilities, capErr := driver.Capabilities(); capErr != nil {
+		t.Logf("driver capabilities unavailable: %v", capErr)
+	} else {
 		t.Logf("browser=%v version=%v", capabilities["browserName"], capabilities["browserVersion"])
 	}
 
@@ -279,12 +388,69 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 		t.Fatalf("/private/allowed must be admitted, got %s", reason)
 	}
 
-	// 2. Actual worker admission and navigation on the leased session.
-	if !skipURL(ctx, "e2e", plain.base+"/private/x") {
-		t.Fatal("admission did not skip a denied child")
+	// The policy must not leak into the seed page's log collection. Assert
+	// immediately, before any further navigation or log-clearing operation.
+	if ctx.config.Crawler.CollectXHR {
+		t.Fatal("fixture unexpectedly enabled XHR collection")
 	}
-	if skipURL(ctx, "e2e", plain.base+"/public") {
-		t.Fatal("admission skipped an allowed child")
+	assertSeedLogIsolation(t, ctx, plain.base+"/seed", plain.base+"/robots.txt")
+
+	// 2. Execute the actual worker entry point for a denied discovered link.
+	// Admission refuses the job before any navigation or indexing.
+	var deniedLink LinkItem
+	for _, link := range initialLinks {
+		if link.Link == plain.base+"/private/x" {
+			deniedLink = link
+			break
+		}
+	}
+	if deniedLink.Link == "" {
+		t.Fatalf("denied link was not available for the worker: %+v", initialLinks)
+	}
+	beforeSkipped := ctx.Status.TotalSkipped.Load()
+	jobs := make(chan LinkItem, 1)
+	jobs <- deniedLink
+	close(jobs)
+	if err := worker(ctx, 1, jobs); err != nil {
+		t.Fatalf("worker: %v", err)
+	}
+	if got := ctx.Status.TotalSkipped.Load(); got != beforeSkipped+1 {
+		t.Fatalf("TotalSkipped = %d, want %d", got, beforeSkipped+1)
+	}
+	if ctx.Status.TotalPages.Load() != 0 {
+		t.Fatalf("denied worker target incremented TotalPages: %d", ctx.Status.TotalPages.Load())
+	}
+	if ctx.Status.TotalErrors.Load() != 0 {
+		t.Fatalf("denied worker target incremented TotalErrors: %d", ctx.Status.TotalErrors.Load())
+	}
+	if plain.count("/private/x") != 0 {
+		t.Fatalf("denied worker target requests = %d, want 0", plain.count("/private/x"))
+	}
+	if ctx.visitedLinks[cmn.NormalizeURL(plain.base+"/private/x")] {
+		t.Fatal("denied worker target was marked visited as a successful page")
+	}
+
+	// 3. Admission and actual navigation of the Allow exception.
+	if skipURL(ctx, "e2e", plain.base+"/private/allowed") {
+		t.Fatal("admission skipped the Allow exception")
+	}
+	beforeAllowed := plain.count("/private/allowed")
+	beforeDenied := plain.count("/private/x")
+	beforeRobots := plain.count("/robots.txt")
+	if _, _, err := getURLContent(plain.base+"/private/allowed", ctx.wd, 1, ctx, "e2e", urlPurposePage); err != nil {
+		t.Fatalf("Allow exception navigation: %v", err)
+	}
+	if plain.count("/private/allowed") != beforeAllowed+1 {
+		t.Fatalf("Allow exception requests = %d, want %d", plain.count("/private/allowed"), beforeAllowed+1)
+	}
+	if plain.count("/private/x") != beforeDenied {
+		t.Fatalf("denied sibling was requested during exception navigation: %d -> %d", beforeDenied, plain.count("/private/x"))
+	}
+	if plain.count("/robots.txt") != beforeRobots {
+		t.Fatalf("policy was fetched again for the exception: %d -> %d", beforeRobots, plain.count("/robots.txt"))
+	}
+	if !skipURL(ctx, "e2e", plain.base+"/private/x") {
+		t.Fatal("admission did not skip the denied sibling")
 	}
 	if _, _, err := getURLContent(plain.base+"/private/x", ctx.wd, 1, ctx, "e2e", urlPurposePage); !errors.Is(err, errRobotsDisallowed) {
 		t.Fatalf("denied child navigation err = %v", err)
@@ -292,11 +458,65 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 	if plain.count("/private/x") != 0 {
 		t.Fatalf("denied child requests = %d, want 0", plain.count("/private/x"))
 	}
+	if skipURL(ctx, "e2e", plain.base+"/public") {
+		t.Fatal("admission skipped an allowed child")
+	}
 	if _, _, err := getURLContent(plain.base+"/public", ctx.wd, 1, ctx, "e2e", urlPurposePage); err != nil {
 		t.Fatalf("allowed child navigation: %v", err)
 	}
 	if plain.count("/public") != 1 {
 		t.Fatalf("allowed child requests = %d, want 1", plain.count("/public"))
+	}
+
+	// 4. Browser query serialization: apostrophes, quotes and other special
+	// query bytes must be evaluated as the browser serializes them.
+	if !skipURL(ctx, "e2e", plain.base+"/search?q='") {
+		t.Fatal("literal apostrophe query was admitted")
+	}
+	if _, _, err := getURLContent(plain.base+"/search?q='", ctx.wd, 1, ctx, "e2e", urlPurposePage); !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("literal apostrophe navigation err = %v", err)
+	}
+	if plain.count("/search?q=%27") != 0 {
+		t.Fatalf("literal apostrophe reached the wire as %%27: %d", plain.count("/search?q=%27"))
+	}
+	if !skipURL(ctx, "e2e", plain.base+"/search?q=%27") {
+		t.Fatal("encoded apostrophe query was admitted")
+	}
+	if _, _, err := getURLContent(plain.base+"/search?q=%27", ctx.wd, 1, ctx, "e2e", urlPurposePage); !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("encoded apostrophe navigation err = %v", err)
+	}
+	if plain.count("/search?q=%27") != 0 {
+		t.Fatalf("encoded apostrophe reached the wire: %d", plain.count("/search?q=%27"))
+	}
+	if skipURL(ctx, "e2e", plain.base+"/search?q=%2527") {
+		t.Fatal("double-encoded query was incorrectly denied")
+	}
+	if _, _, err := getURLContent(plain.base+"/search?q=%2527", ctx.wd, 1, ctx, "e2e", urlPurposePage); err != nil {
+		t.Fatalf("double-encoded query navigation: %v", err)
+	}
+	if plain.count("/search?q=%2527") != 1 {
+		t.Fatalf("double-encoded query requests = %d, want 1", plain.count("/search?q=%2527"))
+	}
+	if plain.count("/search?q=%252527") != 0 {
+		t.Fatalf("double-encoded query was re-encoded: %d", plain.count("/search?q=%252527"))
+	}
+	if skipURL(ctx, "e2e", plain.base+"/search?q=plain") {
+		t.Fatal("ordinary query was incorrectly denied")
+	}
+	if _, _, err := getURLContent(plain.base+"/search?q=plain", ctx.wd, 1, ctx, "e2e", urlPurposePage); err != nil {
+		t.Fatalf("ordinary query navigation: %v", err)
+	}
+	if plain.count("/search?q=plain") != 1 {
+		t.Fatalf("ordinary query requests = %d, want 1", plain.count("/search?q=plain"))
+	}
+	if !skipURL(ctx, "e2e", plain.base+"/search?q=\"") {
+		t.Fatal("literal quote query was admitted")
+	}
+	if _, _, err := getURLContent(plain.base+"/search?q=\"", ctx.wd, 1, ctx, "e2e", urlPurposePage); !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("literal quote navigation err = %v", err)
+	}
+	if plain.count("/search?q=%22") != 0 {
+		t.Fatalf("literal quote reached the wire: %d", plain.count("/search?q=%22"))
 	}
 
 	// 3. Dot-segment effective destination: no request to the denied path,
@@ -493,15 +713,15 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 		t.Fatalf("long-chain target requests = %d, want 0", longChain.count("/ok"))
 	}
 
-	// 13. Disabled mode performs no policy prefetch and keeps ordinary
+	// 14. Disabled mode performs no policy prefetch and keeps ordinary
 	// navigation working.
 	disabled := robotsIntegrationContext(t, plain.base+"/seed", driver, false)
-	beforeRobots := plain.count("/robots.txt")
+	disabledRobotsBefore := plain.count("/robots.txt")
 	if err := disabled.ensureRobotsPolicy("e2e"); err != nil {
 		t.Fatalf("disabled ensureRobotsPolicy: %v", err)
 	}
-	if plain.count("/robots.txt") != beforeRobots {
-		t.Fatalf("disabled mode requested robots.txt: %d -> %d", beforeRobots, plain.count("/robots.txt"))
+	if plain.count("/robots.txt") != disabledRobotsBefore {
+		t.Fatalf("disabled mode requested robots.txt: %d -> %d", disabledRobotsBefore, plain.count("/robots.txt"))
 	}
 	beforePrivate := plain.count("/private/x")
 	if _, _, err := getURLContent(plain.base+"/private/x", disabled.wd, 1, disabled, "e2e", urlPurposePage); err != nil {
@@ -511,24 +731,31 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 		t.Fatalf("disabled navigation did not request the target: %d -> %d", beforePrivate, plain.count("/private/x"))
 	}
 
-	// 14. XHR collection is disabled throughout; the seed page's log buffer
-	// must not contain the policy navigation.
-	if ctx.config.Crawler.CollectXHR {
-		t.Fatal("fixture unexpectedly enabled XHR collection")
+	// 15. Disabled mode uses a fresh origin and proves the browser's actual
+	// query serialization reaches the wire without a policy prefetch.
+	queryDisabled := newRobotsFixtureServer(t, robotsFixtureRules)
+	disabledQuery := robotsIntegrationContext(t, queryDisabled.base+"/seed", driver, false)
+	if _, _, err := getURLContent(queryDisabled.base+"/search?q='", disabledQuery.wd, 1, disabledQuery, "e2e", urlPurposePage); err != nil {
+		t.Fatalf("disabled query navigation: %v", err)
 	}
-	if err := ingestPerformanceLogs(ctx); err == nil {
-		if logs, ok := ctx.performanceLogSnapshot(); ok {
-			for _, entry := range logs {
-				if strings.Contains(entry.Message, `/robots.txt`) && strings.Contains(entry.Message, `"type":"Document"`) {
-					t.Fatalf("policy navigation leaked into the seed page performance log: %s", entry.Message)
-				}
-			}
-		}
+	if queryDisabled.count("/search?q=%27") != 1 {
+		t.Fatalf("disabled literal-apostrophe wire requests = %d, want 1", queryDisabled.count("/search?q=%27"))
+	}
+	if queryDisabled.count("/robots.txt") != 0 {
+		t.Fatalf("disabled query mode fetched robots.txt: %d", queryDisabled.count("/robots.txt"))
 	}
 
-	t.Logf("observed requests: plain robots=%d seed=%d public=%d private=%d a//b=%d a/b=%d; redirect robots=%d policy=%d blocked=%d; unknown robots=%d ok=%d; chain robots=%d ok=%d",
+	t.Logf("observed requests: plain robots=%d seed=%d public=%d private=%d allowed=%d a//b=%d a/b=%d; redirect robots=%d policy=%d blocked=%d; unknown robots=%d ok=%d; chain robots=%d ok=%d",
 		plain.count("/robots.txt"), plain.count("/seed"), plain.count("/public"), plain.count("/private/x"),
-		plain.count("/a//b"), plain.count("/a/b"), redirected.count("/robots.txt"), redirected.count("/policy.txt"),
+		plain.count("/private/allowed"), plain.count("/a//b"), plain.count("/a/b"),
+		redirected.count("/robots.txt"), redirected.count("/policy.txt"),
 		redirected.count("/blocked"), unknown.count("/robots.txt"), unknown.count("/ok"),
 		longChain.count("/robots.txt"), longChain.count("/ok"))
+	t.Logf("query requests: wire-%%27=%d wire-%%2527=%d ordinary=%d wire-%%22=%d disabled-wire-%%27=%d",
+		plain.count("/search?q=%27"), plain.count("/search?q=%2527"),
+		plain.count("/search?q=plain"), plain.count("/search?q=%22"),
+		queryDisabled.count("/search?q=%27"))
+	t.Logf("worker accounting: skipped=%d pages=%d errors=%d; policy acquisitions=%d",
+		ctx.Status.TotalSkipped.Load(), ctx.Status.TotalPages.Load(), ctx.Status.TotalErrors.Load(),
+		plain.count("/robots.txt"))
 }

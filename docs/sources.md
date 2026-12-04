@@ -403,10 +403,13 @@ request target is evaluated first: single and double dot segments (including
 literal, `%2e`, `.%2e` and `%2e.` forms) are resolved as the browser resolves
 them, literal backslashes are path separators for HTTP(S), repeated slashes and
 encoded separators are preserved, and the query and explicit empty-query
-delimiter are kept. The original discovered URL is retained as data; it is not
-rewritten to the effective target. The independent HTTP metadata client keeps
-the raw request target that `net/http` actually sends, so browser and
-client-side decisions are not conflated.
+delimiter are kept. Browser query serialization applies the HTTP(S)
+special-query percent-encode set (for example a literal apostrophe becomes
+`%27`) while preserving existing escapes without double encoding. The original
+discovered URL is retained as data; it is not rewritten to the effective
+target. The independent HTTP metadata client keeps the raw request target that
+`net/http` actually sends, so browser and client-side decisions are not
+conflated.
 
 The browser's final URL is checked before load validation, Action Rules,
 detection and indexing, and again after Action Rules. A denied final document is

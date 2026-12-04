@@ -129,6 +129,9 @@ func TestHTTPMetadataRequestTargetRepresentation(t *testing.T) {
 		"/public/../private": "/public/../private",
 		"/page?":             "/page?",
 		"/a\\b":              "/a%5Cb",
+		"/search?q='":        "/search?q='",
+		"/search?q=%27":      "/search?q=%27",
+		"/search?q=%2527":    "/search?q=%2527",
 	} {
 		requestURIs = nil
 		config := Config{URL: server.URL + target, Timeout: 5, AllowURL: func(string) bool { return true }}

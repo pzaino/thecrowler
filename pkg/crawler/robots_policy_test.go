@@ -907,3 +907,91 @@ func TestFetchRobotsResponseBodyRetriesLocally(t *testing.T) {
 		t.Fatalf("body read attempts = %d, want 3", driver.calls)
 	}
 }
+
+func TestRobotsBrowserQuerySerialization(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy string
+		target string
+		want   bool
+	}{
+		{"literal apostrophe", "User-agent: *\nDisallow: /search?q=%27$\n", "https://example.test/search?q='", false},
+		{"encoded apostrophe", "User-agent: *\nDisallow: /search?q=%27$\n", "https://example.test/search?q=%27", false},
+		{"double encoded apostrophe", "User-agent: *\nDisallow: /search?q=%27$\n", "https://example.test/search?q=%2527", true},
+		{"plain query", "User-agent: *\nDisallow: /search?q=%27$\n", "https://example.test/search?q=plain", true},
+		{"literal quote", "User-agent: *\nDisallow: /search?q=%22$\n", "https://example.test/search?q=\"", false},
+		{"literal less-than", "User-agent: *\nDisallow: /search?q=%3C$\n", "https://example.test/search?q=<", false},
+		{"literal greater-than", "User-agent: *\nDisallow: /search?q=%3E$\n", "https://example.test/search?q=>", false},
+		{"literal space", "User-agent: *\nDisallow: /search?q=a%20b$\n", "https://example.test/search?q=a b", false},
+		{"literal non-ascii", "User-agent: *\nDisallow: /search?q=%C3%A9$\n", "https://example.test/search?q=é", false},
+		{"encoded non-ascii lowercase", "User-agent: *\nDisallow: /search?q=%C3%A9$\n", "https://example.test/search?q=%c3%a9", false},
+		{"literal plus", "User-agent: *\nDisallow: /search?q=a%2Bb$\n", "https://example.test/search?q=a+b", true},
+		{"encoded plus", "User-agent: *\nDisallow: /search?q=a%2Bb$\n", "https://example.test/search?q=a%2Bb", false},
+		{"apostrophe with repeated key", "User-agent: *\nDisallow: /search?q=%27&q=1$\n", "https://example.test/search?q='&q=1", false},
+		{"apostrophe with fragment", "User-agent: *\nDisallow: /search?q=%27$\n", "https://example.test/search?q='#fragment", false},
+		{"encoded hash", "User-agent: *\nDisallow: /search?q=%23$\n", "https://example.test/search?q=%23", false},
+		{"fragment only", "User-agent: *\nDisallow: /search?q=%23$\n", "https://example.test/search?q=#fragment", true},
+		{"explicit empty query", "User-agent: *\nDisallow: /page?$\n", "https://example.test/page?", false},
+		{"no query", "User-agent: *\nDisallow: /page?$\n", "https://example.test/page", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newRobotsTestContext(true, "https://example.test/seed")
+			ctx.setRobotsPolicy(testRobotsPolicy(t, tc.policy))
+			if allowed, reason := ctx.robotsDecision(tc.target); allowed != tc.want {
+				t.Fatalf("browser %s: allowed=%v (%s), want %v", tc.target, allowed, reason, tc.want)
+			}
+		})
+	}
+
+	// The browser conversion must not alter the path or normalize dot
+	// segments in the query.
+	ctx := newRobotsTestContext(true, "https://example.test/seed")
+	ctx.setRobotsPolicy(testRobotsPolicy(t, "User-agent: *\nDisallow: /private\n"))
+	if allowed, reason := ctx.robotsDecision("https://example.test/public/../private?q=/a/../b"); allowed {
+		t.Fatalf("browser path was not resolved independently of the query: %s", reason)
+	}
+	queryPath := "https://example.test/a/../b?q=/x/../y"
+	if target := robotsRequestTargetFor(mustURLForTest(t, queryPath), robotsBrowserRequest); !strings.Contains(target, "?q=/x/../y") {
+		t.Fatalf("query dot segments were normalized: %q", target)
+	}
+
+	disabled := newRobotsTestContext(false, "https://example.test/seed")
+	if allowed, _ := disabled.robotsDecision("https://example.test/search?q='"); !allowed {
+		t.Fatal("disabled mode must not apply query serialization policy")
+	}
+
+	// CDP navigation correlation uses the same browser serialization.
+	if !sameRobotsNavigationURL("https://example.test/p?q='", "https://example.test/p?q=%27") {
+		t.Fatal("browser query serialization was not used for navigation correlation")
+	}
+	if sameRobotsNavigationURL("https://example.test/p?q=%2527", "https://example.test/p?q=%27") {
+		t.Fatal("double-encoded query was equated with an encoded apostrophe")
+	}
+}
+
+func TestRobotsHTTPQuerySerializationRemainsRaw(t *testing.T) {
+	ctx := newRobotsTestContext(true, "https://example.test/seed")
+	ctx.setRobotsPolicy(testRobotsPolicy(t, "User-agent: *\nDisallow: /search?q=%27$\n"))
+
+	// net/http preserves a literal apostrophe in the request target; only the
+	// encoded spelling matches the encoded REP pattern.
+	if allowed, reason := ctx.robotsDecisionFor("https://example.test/search?q='", robotsHTTPClientRequest); !allowed {
+		t.Fatalf("HTTP literal apostrophe should be allowed: %s", reason)
+	}
+	if allowed, reason := ctx.robotsDecisionFor("https://example.test/search?q=%27", robotsHTTPClientRequest); allowed {
+		t.Fatalf("HTTP encoded apostrophe should be denied: %s", reason)
+	}
+	if allowed, reason := ctx.robotsDecisionFor("https://example.test/search?q=%2527", robotsHTTPClientRequest); !allowed {
+		t.Fatalf("HTTP double-encoded apostrophe should be allowed: %s", reason)
+	}
+}
+
+func mustURLForTest(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	return parsed
+}

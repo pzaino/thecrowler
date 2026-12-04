@@ -789,10 +789,57 @@ func robotsRequestTargetFor(parsed *url.URL, representation robotsRequestReprese
 	}
 
 	target := path
-	if parsed.RawQuery != "" || parsed.ForceQuery {
-		target += "?" + parsed.RawQuery
+	query := parsed.RawQuery
+	if representation == robotsBrowserRequest {
+		query = serializeBrowserQuery(query)
+	}
+	if query != "" || parsed.ForceQuery {
+		target += "?" + query
 	}
 	return canonicalizeRobotsOctets(target)
+}
+
+// serializeBrowserQuery applies the WHATWG special-query percent-encode set to
+// a URL query for the browser representation. Go preserves literal apostrophes,
+// quotes, angle brackets, hash marks and non-ASCII bytes in RawQuery, while an
+// HTTP(S) browser serializes them as percent escapes. Existing valid escapes
+// are kept byte-for-byte so %27 and %2527 remain distinct. The common REP
+// comparison encoding runs after this helper.
+func serializeBrowserQuery(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	const upperHex = "0123456789ABCDEF"
+	var builder strings.Builder
+	builder.Grow(len(rawQuery))
+	for index := 0; index < len(rawQuery); index++ {
+		current := rawQuery[index]
+		if current == '%' && index+2 < len(rawQuery) {
+			_, highOK := robotsHexValue(rawQuery[index+1])
+			_, lowOK := robotsHexValue(rawQuery[index+2])
+			if highOK && lowOK {
+				builder.WriteString(rawQuery[index : index+3])
+				index += 2
+				continue
+			}
+		}
+		if browserQueryOctetNeedsEncoding(current) {
+			builder.WriteByte('%')
+			builder.WriteByte(upperHex[current>>4])
+			builder.WriteByte(upperHex[current&0x0F])
+			continue
+		}
+		builder.WriteByte(current)
+	}
+	return builder.String()
+}
+
+func browserQueryOctetNeedsEncoding(value byte) bool {
+	// WHATWG special-query percent-encode set: C0 controls, space, double
+	// quote, hash, less-than, greater-than, bytes above ASCII ~, and the
+	// apostrophe added for special URLs.
+	return value <= 0x20 || value == '"' || value == '#' || value == '<' ||
+		value == '>' || value == '\'' || value >= 0x7F
 }
 
 // resolveBrowserRequestPath returns the path a Chromium-family browser
