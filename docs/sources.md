@@ -52,6 +52,7 @@ crawling_config:
   source_type: website
   incognito: false        # optional; overrides private browsing for this source
   follow_redirects: true  # optional; overrides http_headers.follow_redirects
+  enforce_final_url_scope: false  # optional opt-in; re-check the final URL against source scope
 ```
 
 ### `incognito`
@@ -103,7 +104,8 @@ What the option actually controls:
   `false`, a navigation that lands on a different resource is **refused**: it is
   retried up to `retries_on_redirect` times and then fails the page instead of
   being indexed as the requested URL. When the effective value is `true`, the
-  redirect is accepted and the final URL is used for indexing and metadata.
+  redirect is accepted and the final URL is used for indexing and metadata,
+  unless `enforce_final_url_scope` refuses that final document.
 
   "Different resource" is deliberately strict. Only standards-equivalent
   spellings of the same destination are treated as the same resource: case in the
@@ -114,11 +116,40 @@ What the option actually controls:
   `http(s)` URL (for example `file:`, `about:` or a browser error page) always
   fails closed.
 
-Redirect acceptance is never a way to bypass policy. The final URL is still
-subject to the source's restrictions, `unwanted_urls` patterns, block patterns
-and ownership checks. Redirect chains in the Go HTTP client are bounded and
-loops produce an error. MCP Streamable HTTP keeps its own stricter rule and
-never follows redirects; this source option does not affect it.
+Redirect acceptance is not a way to bypass policy. Enable
+`crawling_config.enforce_final_url_scope` to apply the source's restrictions,
+`url_patterns` and `unwanted_urls` to the final URL before collection and
+indexing. Without that opt-in, the historical behaviour is preserved: the
+browser may accept a redirect that leaves the source scope, and the final URL is
+used for indexing. Redirect chains in the Go HTTP client are bounded and loops
+produce an error. MCP Streamable HTTP keeps its own stricter rule and never
+follows redirects; this source option does not affect it.
+
+### `enforce_final_url_scope`
+
+`crawling_config.enforce_final_url_scope` is an opt-in, source-only strict
+boolean. It defaults to `false` so existing deployments keep their historical
+redirect acceptance behaviour. When set to `true`, the URL the browser actually
+reached after navigation, a redirect, an alternative link, or a
+click/right-click must still satisfy the source's `restricted` level, its
+`url_patterns` and its `unwanted_urls` before the page is
+collected or indexed. A standards-equivalent spelling of the requested resource
+(scheme/host case, default port, origin-root path, fragment) is still accepted.
+
+- Level `0` accepts only the source resource; a redirect to a child path or
+  another host is refused.
+- Levels `1`–`3` apply the existing numeric scope to the final URL.
+- Level `4` relies on `url_patterns` and `unwanted_urls`; use an anchored
+  positive pattern for a strict host policy.
+- The check is acceptance, not request interception: the browser may already
+  have requested the final URL before the crawler can inspect it.
+  `follow_redirects: false` remains the stricter policy that refuses every
+  non-equivalent redirect after the request.
+
+An explicit `null`, string, number, array or object is rejected; omit the key to
+keep the historical behaviour. This option is only meaningful for
+browser-backed sources. It does not replace robots.txt policy, which is a
+separate final admission check.
 
 ### `proxy`
 
@@ -459,7 +490,10 @@ site behaves differently in a private session and you accept a normal profile;
 the VDI still isolates that session from other sources. Use
 `follow_redirects: true` for a single source that must reach its canonical URL
 when the global policy is conservative, and `follow_redirects: false` for a
-source whose redirects must never be silently accepted. Use
+source whose redirects must never be silently accepted. Enable
+`crawling_config.enforce_final_url_scope` when the source's numeric scope and
+URL patterns must also govern the final document after browser-managed
+redirects; it is an acceptance check, not pre-request interception. Use
 `crawling_config.proxy` only for a source-specific downstream listener, and
 enable `sticky_session` only on a deployment that runs one microproxy data plane
 per VDI and has configured the matching trusted profile. Enable

@@ -1558,6 +1558,17 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		}
 		PageLoadOk = true
 
+		// Opt-in final-document scope acceptance. A browser-managed redirect
+		// may have landed outside the source's restriction/url_patterns even
+		// though the requested URL was admitted. This is an acceptance check,
+		// not pre-request interception: the browser has already made the
+		// request. The default remains disabled for compatibility.
+		if purpose == urlPurposePage && !ctx.finalURLAllowed(url, currentURL) {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing final document %s: outside source scope", id, currentURL)
+			return nil, "", finalURLScopeError(url, currentURL)
+		}
+
 		// A browser-managed redirect may have landed on a target the acquired
 		// policy denies. Reject the final document before load validation,
 		// Action Rules, detection or indexing. This is an acceptance check,
@@ -1666,6 +1677,17 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				return wd, docType, fmt.Errorf("%w: final document %s after actions (%s)", errRobotsDisallowed, finalURL, reason)
 			}
 		}
+		if purpose == urlPurposePage && ctx.finalURLScopeEnforced() {
+			finalURL, finalErr := wd.CurrentURL()
+			if finalErr != nil {
+				return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
+			}
+			if !ctx.finalURLAllowed(url, finalURL) {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"[DEBUG-Worker] %s: refusing document %s after action rules: outside source scope", id, finalURL)
+				return wd, docType, finalURLScopeError(url, finalURL)
+			}
+		}
 	}
 
 	// Get Post-Actions Cookies (if any)
@@ -1770,6 +1792,16 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 	// redirect can already have requested a denied document; the acceptance
 	// check prevents its content from being processed by rules or collection.
 	currentURL, currentErr := processCtx.wd.CurrentURL()
+	if processCtx.finalURLScopeEnforced() {
+		if currentErr != nil {
+			return fmt.Errorf("failed to get right-click landing URL after navigation: %v", currentErr)
+		}
+		if !processCtx.finalURLAllowed(url.Link, currentURL) {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: rejecting right-click document after navigation %s: outside source scope", id, currentURL)
+			return finalURLScopeError(url.Link, currentURL)
+		}
+	}
 	if processCtx.robotsCheckingEnabled() {
 		if currentErr != nil {
 			return fmt.Errorf("failed to get right-click landing URL after navigation: %v", currentErr)
@@ -1791,6 +1823,17 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 
 	// Re-Check current URL (because some Action Rules may change the URL)
 	currentURL, postErr := processCtx.wd.CurrentURL()
+
+	if processCtx.finalURLScopeEnforced() {
+		if postErr != nil {
+			return fmt.Errorf("failed to get right-click URL after action rules: %v", postErr)
+		}
+		if !processCtx.finalURLAllowed(url.Link, currentURL) {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing right-click document %s after actions: outside source scope", id, currentURL)
+			return finalURLScopeError(url.Link, currentURL)
+		}
+	}
 
 	// Reject a final document that the acquired policy denies before any
 	// detection, extraction or indexing happens.
@@ -1840,8 +1883,14 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, id, err)
 	}
 	pageCache.sourceID = processCtx.source.ID
-	// Extract links from the Current Page
-	pageCache.Links = append(pageCache.Links, extractLinks(processCtx, pageCache.HTML, url.Link)...)
+	// Extract links from the Current Page. When final-URL scope enforcement is
+	// enabled, use the actual landed URL so the page provenance matches the
+	// document that was collected.
+	linksPageURL := url.Link
+	if processCtx.finalURLScopeEnforced() {
+		linksPageURL = currentURL
+	}
+	pageCache.Links = append(pageCache.Links, extractLinks(processCtx, pageCache.HTML, linksPageURL)...)
 	/*
 		urlItem := LinkItem{
 			PageURL:   url.Link,
@@ -1903,11 +1952,17 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) error {
 		pageCache.BodyText = ""
 	}
 
-	// Index the page after collecting data
+	// Index the page after collecting data. With final-URL scope enforcement,
+	// the actual landed URL is the document's identity; the historical raw
+	// queued href is preserved when the opt-in is disabled.
+	indexURL := url.Link
+	if processCtx.finalURLScopeEnforced() {
+		indexURL = currentURL
+	}
 	pageCache.Config = &processCtx.config
-	_, err = indexPage(processCtx, url.Link, &pageCache)
+	_, err = indexPage(processCtx, indexURL, &pageCache)
 	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, url.Link, err)
+		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, indexURL, err)
 	}
 
 	// Mark the link as visited and add new links to the process context
@@ -2001,6 +2056,16 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 
 	// Check current URL
 	currentURL, currentErr := processCtx.wd.CurrentURL()
+	if processCtx.finalURLScopeEnforced() {
+		if currentErr != nil {
+			return fmt.Errorf("failed to get clicked landing URL after navigation: %v", currentErr)
+		}
+		if !processCtx.finalURLAllowed(url.Link, currentURL) {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: rejecting clicked document after navigation %s: outside source scope", id, currentURL)
+			return finalURLScopeError(url.Link, currentURL)
+		}
+	}
 	if processCtx.robotsCheckingEnabled() {
 		if currentErr != nil {
 			return fmt.Errorf("failed to get clicked landing URL after navigation: %v", currentErr)
@@ -2021,6 +2086,17 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 
 	// Re-Get current URL (because some Action Rules may change the URL)
 	currentURL, postErr := processCtx.wd.CurrentURL()
+
+	if processCtx.finalURLScopeEnforced() {
+		if postErr != nil {
+			return fmt.Errorf("failed to get clicked URL after action rules: %v", postErr)
+		}
+		if !processCtx.finalURLAllowed(url.Link, currentURL) {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: refusing clicked document %s after actions: outside source scope", id, currentURL)
+			return finalURLScopeError(url.Link, currentURL)
+		}
+	}
 
 	// Reject a final document that the acquired policy denies before any
 	// detection, extraction or indexing happens.

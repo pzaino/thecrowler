@@ -53,6 +53,7 @@ type ProcessContext struct {
 	newLinks             []LinkItem                // The new links found during the crawling process
 	source               *cdb.Source               // The source to crawl
 	srcCfg               map[string]interface{}    // Will store the source Config in an Unmarshaled format
+	enforceFinalURLScope bool                      // Source opted into final-document scope acceptance
 	compiledUURLs        map[string]*regexp.Regexp // Compiled regex patterns for unwanted URLs
 	wg                   sync.WaitGroup            // WaitGroup to wait for all page workers to finish
 	wgNetInfo            sync.WaitGroup            // WaitGroup to wait for network info to finish
@@ -313,6 +314,14 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 
 	// Extract crawling_config section if present
 	crawlingConfig, _ := ctx.srcCfg["crawling_config"].(map[string]interface{})
+
+	// The final-URL scope opt-in is source-only. The typed decoder enforces
+	// the strict boolean contract before this loader runs; a non-boolean value
+	// here is left disabled rather than enabling a policy by accident.
+	ctx.enforceFinalURLScope = false
+	if value, ok := crawlingConfig["enforce_final_url_scope"].(bool); ok {
+		ctx.enforceFinalURLScope = value
+	}
 
 	// Process unwanted_urls patterns
 	if unwantedURLs, ok := crawlingConfig["unwanted_urls"]; ok {

@@ -47,6 +47,17 @@ The POST request should be in the following format:
 }
 ```
 
+## Final-document scope
+
+`config.crawling_config.enforce_final_url_scope` is an optional, source-only
+boolean, default `false`. When `true`, the URL the browser actually reached
+after navigation, redirects, alternative links or click/right-click must still
+satisfy the source's `restricted` level, `url_patterns` and `unwanted_urls`
+before the page is collected or indexed. This is acceptance, not request
+interception: the browser may already have requested the final URL. The
+default preserves the historical redirect behaviour. See
+[Sources](../sources.md#enforce_final_url_scope) for the full contract.
+
 ## Per-source browser proxy and sticky sessions
 
 `crawling_config.proxy` selects an optional per-source downstream browser proxy

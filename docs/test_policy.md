@@ -587,3 +587,35 @@ Required coverage:
 
 Do not weaken the MCP Streamable HTTP rule while testing source redirects: MCP
 endpoints never follow redirects and that behaviour must stay covered.
+
+## Final-URL scope tests
+
+`crawling_config.enforce_final_url_scope` is an opt-in, source-only acceptance
+check. The default must remain disabled so existing deployments keep their
+historical redirect behaviour. Required coverage:
+
+- **Level 1 host boundary.** A lookalike host (`example.test.other.test`) and
+  a userinfo authority (`example.test@other.test`) are external; same-host
+  path/subtree behaviour is unchanged.
+- **Strict type and round trip.** Omitted is `nil`/disabled; `true` and `false`
+  are preserved through the API and stored-document decoder; `null`, strings,
+  numbers, arrays and objects are rejected.
+- **Disabled behaviour.** A cross-origin redirect is still accepted and indexed
+  exactly as before when the opt-in is absent or `false`.
+- **Enabled level 0.** A standards-equivalent source spelling (default port,
+  origin-root slash, fragment) is accepted; a child path or another host is
+  refused.
+- **Enabled levels 1–3.** A final document outside the numeric scope is
+  refused; an in-scope same-host page is accepted.
+- **Enabled level 4.** `url_patterns` and `unwanted_urls` govern the final URL;
+  an anchored positive host pattern rejects a lookalike or another host.
+- **Browser paths.** Cover a cross-origin redirect, a same-origin path redirect,
+  a configured alternative link, a right-click `<base>` destination and an
+  Action Rules navigation. The refusal happens before collection/indexing but
+  after the browser request; tests must assert both the refusal and the observed
+  request count.
+- **Positive control.** A same-host navigation with the opt-in enabled must
+  still succeed, and the opt-out cross-origin case must still be accepted.
+- **Real browser.** The opt-in integration test must use controlled `.test`
+  fixtures and an explicitly enabled Selenium endpoint. A skipped run is not a
+  release pass.
