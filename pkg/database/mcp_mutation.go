@@ -470,8 +470,8 @@ func isMCPMutationUniqueViolation(err error) bool {
 }
 
 // CheckMCPMutationCapability verifies the additive schema-1.17 objects and the
-// capability marker. It fails closed: a database that advertises 1.17 but
-// lacks this capability is not silently treated as ready.
+// capability marker. It fails closed: a database that advertises the current
+// base schema but lacks this capability is not silently treated as ready.
 func CheckMCPMutationCapability(ctx context.Context, db *Handler) error {
 	if db == nil || *db == nil {
 		return fmt.Errorf("database handler is nil")

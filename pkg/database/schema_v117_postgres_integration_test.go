@@ -8,20 +8,20 @@ import (
 	"testing"
 )
 
-// TestPostgresV117RuntimeCompatibility exercises the same compatibility check
+// TestPostgresCurrentRuntimeCompatibility exercises the same compatibility check
 // the API, engine and events writers run during startup. It catches a migration
 // that changes SQL objects but leaves the runtime contract behind.
-func TestPostgresV117RuntimeCompatibility(t *testing.T) {
+func TestPostgresCurrentRuntimeCompatibility(t *testing.T) {
 	db, sqlDB := openPostgresIntegrationTestDB(t)
 	if err := CheckStartupCompatibility(context.Background(), *db); err != nil {
-		t.Fatalf("v1.17 runtime compatibility check failed: %v", err)
+		t.Fatalf("current runtime compatibility check failed: %v", err)
 	}
 	var version, generation string
 	if err := sqlDB.QueryRow(`SELECT version FROM DBSchemaVersion WHERE is_current`).Scan(&version); err != nil {
 		t.Fatalf("read current schema version: %v", err)
 	}
-	if version != "1.17" {
-		t.Fatalf("current schema version = %q, want 1.17", version)
+	if version != RequiredSchemaVersion {
+		t.Fatalf("current schema version = %q, want %s", version, RequiredSchemaVersion)
 	}
 	if err := sqlDB.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
 		t.Fatalf("read writer generation: %v", err)
@@ -31,10 +31,10 @@ func TestPostgresV117RuntimeCompatibility(t *testing.T) {
 	}
 	var ownershipTable, approvalsTable string
 	if err := sqlDB.QueryRow(`SELECT to_regclass('public.sourceownership'), to_regclass('public.crawlapprovals')`).Scan(&ownershipTable, &approvalsTable); err != nil {
-		t.Fatalf("read v1.17 tables: %v", err)
+		t.Fatalf("read current release tables: %v", err)
 	}
 	if !strings.EqualFold(ownershipTable, "sourceownership") || !strings.EqualFold(approvalsTable, "crawlapprovals") {
-		t.Fatalf("missing v1.17 tables: ownership=%q approvals=%q", ownershipTable, approvalsTable)
+		t.Fatalf("missing current release tables: ownership=%q approvals=%q", ownershipTable, approvalsTable)
 	}
 	// Repeated migration must not disturb the existing approval or ownership
 	// history; the SQL files are idempotent, and this verifies the runtime

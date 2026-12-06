@@ -183,7 +183,7 @@ jobs:
 
           test "$runtime_user" = "$CROWLER_DB_USER"
 
-      - name: Verify repeatable v1.17 migration
+      - name: Verify repeatable v1.18 migration
         run: |
           PGPASSWORD="$POSTGRES_PASSWORD" \
           psql \
@@ -193,7 +193,7 @@ jobs:
             --port 5432 \
             --username "$POSTGRES_USER" \
             --dbname "$POSTGRES_DB" \
-            --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
+            --file pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
 
           current_version="$(
             PGPASSWORD="$POSTGRES_PASSWORD" \
@@ -207,7 +207,7 @@ jobs:
               --command "SELECT version FROM DBSchemaVersion WHERE is_current"
           )"
 
-          test "$current_version" = "1.17"
+          test "$current_version" = "1.18"
 
           writer_generation="$(
             PGPASSWORD="$POSTGRES_PASSWORD" \
@@ -221,9 +221,9 @@ jobs:
               --command "SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1"
           )"
 
-          test "$writer_generation" = "verified-ownership-v1.17"
+          test "$writer_generation" = "verified-ownership-v1.18"
 
-      - name: Verify v1.17 crawl-approval migration
+      - name: Verify v1.17 to v1.18 crawl-approval migration chain
         run: |
           PGPASSWORD="$POSTGRES_PASSWORD" \
           psql \
@@ -248,6 +248,7 @@ jobs:
             -v DB_AUTOVACUUM_WORK_MEM="$CROWLER_DB_AUTOVACUUM_WORK_MEM" \
             -v DB_MAX_WAL_SIZE="$CROWLER_DB_MAX_WAL_SIZE" \
             -v DB_MAX_CONNECTIONS="$CROWLER_DB_MAX_CONNECTIONS" \
+            -v DB_TUNING=off \
             --host 127.0.0.1 \
             --port 5432 \
             --username "$POSTGRES_USER" \
@@ -327,11 +328,36 @@ jobs:
             --dbname crowler_v117 \
             --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
 
+          # The 1.18 release gate is additive: apply it to the same database and
+          # prove the full 1.16 -> 1.17 -> 1.18 chain reaches the current
+          # runtime contract.
+          PGPASSWORD="$POSTGRES_PASSWORD" \
+          psql \
+            -v ON_ERROR_STOP=1 \
+            -v CROWLER_DB_USER="$CROWLER_DB_USER" \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username "$POSTGRES_USER" \
+            --dbname crowler_v117 \
+            --file pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
+
+          current_version="$(
+            PGPASSWORD="$POSTGRES_PASSWORD" \
+            psql \
+              -v ON_ERROR_STOP=1 \
+              -At \
+              --host 127.0.0.1 \
+              --port 5432 \
+              --username "$POSTGRES_USER" \
+              --dbname crowler_v117 \
+              --command "SELECT version FROM DBSchemaVersion WHERE is_current"
+          )"
+          test "$current_version" = "1.18"
 
           # Exercise the real runtime compatibility check and API handlers
           # against the migrated database, not only SQL queries.
           THECROWLER_POSTGRES_INTEGRATION=1 DOCKER_POSTGRES_DB_NAME=crowler_v117 \
-          go test -tags=integration ./pkg/database -run TestPostgresV117RuntimeCompatibility -count=1
+          go test -tags=integration ./pkg/database -run TestPostgresCurrentRuntimeCompatibility -count=1
           THECROWLER_POSTGRES_INTEGRATION=1 DOCKER_POSTGRES_DB_NAME=crowler_v117 \
           go test -tags=integration ./services/api \
             -run 'TestPostgresAuthenticatedSourceCreateAndUpdate|TestPostgresAdministrativeOwnershipVerification' \

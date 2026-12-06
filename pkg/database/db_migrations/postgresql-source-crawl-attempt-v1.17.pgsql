@@ -1,11 +1,11 @@
--- Optional CROWler 1.17 add-on: read docs/database-migrations.md before running.
--- Fenced crawl attempt tables. Apply AFTER the base 1.17 migration, and
--- only when the capability is absent (development databases already at 1.17).
+-- Optional CROWler 1.17 capability add-on: read docs/database-migrations.md
+-- before running. Fenced crawl attempt tables. Apply AFTER the base 1.17
+-- migration and on 1.17 or 1.18, only when the capability is absent.
 -- This file uses the psql token :CROWLER_DB_USER; a GUI or raw-SQL client
 -- needs the prepared copy from scripts/prepare-postgresql-migration.sh.
 
 -- Additive fenced crawl-attempt ownership for development databases already
--- stamped 1.17. Manual and opt-in; not applied automatically at startup.
+-- stamped 1.17 or 1.18. Manual and opt-in; not applied automatically at startup.
 -- Run with:
 --   psql -v CROWLER_DB_USER=crowler -f postgresql-source-crawl-attempt-v1.17.pgsql
 BEGIN;
@@ -292,13 +292,14 @@ DECLARE
     policy_mode TEXT;
 BEGIN
     SELECT version INTO current_version FROM DBSchemaVersion WHERE is_current;
-    IF current_version IS DISTINCT FROM '1.17' THEN
-        RAISE EXCEPTION 'source crawl attempt schema requires database schema 1.17';
+    IF current_version IS NULL OR current_version NOT IN ('1.17', '1.18') THEN
+        RAISE EXCEPTION 'source crawl attempt schema requires database schema 1.17 or 1.18';
     END IF;
     SELECT writer_generation INTO current_generation
       FROM DatabaseWriterCompatibility WHERE lock_id = 1;
-    IF current_generation IS DISTINCT FROM 'verified-ownership-v1.17' THEN
-        RAISE EXCEPTION 'source crawl attempt schema requires writer generation verified-ownership-v1.17';
+    IF current_generation IS NULL
+       OR current_generation NOT IN ('verified-ownership-v1.17', 'verified-ownership-v1.18') THEN
+        RAISE EXCEPTION 'source crawl attempt schema requires a 1.17 or 1.18 writer generation';
     END IF;
 
     SELECT string_agg(e.t || '.' || e.c, ', ' ORDER BY e.t, e.c)

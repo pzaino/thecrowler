@@ -1,9 +1,9 @@
--- Optional CROWler 1.17 add-on: read docs/database-migrations.md before running.
--- Asynchronous agent-goal tables. Apply AFTER the base 1.17 migration, and only when the
--- capability is absent.
+-- Optional CROWler 1.17 capability add-on: read docs/database-migrations.md
+-- before running. Asynchronous agent-goal tables. Apply AFTER the base 1.17
+-- migration and on 1.17 or 1.18, only when the capability is absent.
 -- Single transaction; stop every CROWler writer and back up the file first.
 
--- Additive async-goal persistence for development databases already stamped 1.17.
+-- Additive async-goal persistence for databases stamped 1.17 or 1.18.
 -- This script does not change DBSchemaVersion or DatabaseWriterCompatibility.
 -- It is manual and opt-in; it is not applied automatically at startup.
 PRAGMA foreign_keys = ON;
@@ -512,8 +512,8 @@ WHEN (
        OR (SELECT count(*) FROM pragma_foreign_key_list('AgentGoalRunTransitions')) <> 1
        OR (SELECT count(*) FROM pragma_foreign_key_list('AgentGoalRunVerificationEvidence')) <> 2
        OR (SELECT count(*) FROM pragma_foreign_key_list('AgentGoalRunWork')) <> 3
-       OR (SELECT version FROM DBSchemaVersion WHERE is_current = 1) IS NOT '1.17'
-       OR (SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1) IS NOT 'verified-ownership-v1.17'
+       OR COALESCE((SELECT version FROM DBSchemaVersion WHERE is_current = 1), '') NOT IN ('1.17','1.18')
+       OR COALESCE((SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1), '') NOT IN ('verified-ownership-v1.17','verified-ownership-v1.18')
 )
 BEGIN
     SELECT RAISE(ABORT, 'async goal schema is incompatible');

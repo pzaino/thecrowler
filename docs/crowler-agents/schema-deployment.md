@@ -1,11 +1,11 @@
-# WP-04C2J Schema 1.17 Capability Deployment
+# MCP mutation capability deployment
 
 ## Contract
 
-Schema remains `1.17`; writer generation remains
-`verified-ownership-v1.17`. G3 does not add a schema version. It deploys the
-already-defined additive MCP capability on an existing 1.17 database and
-provides a non-destructive rollback.
+The base release is schema `1.18` with writer generation
+`verified-ownership-v1.18`. G3 still does not add a schema version; it deploys
+the already-defined additive 1.17 MCP capability on that base and provides a
+non-destructive rollback.
 
 Capability marker:
 
@@ -36,7 +36,7 @@ Flags:
 | Flag | Meaning |
 | --- | --- |
 | `-config` | Configuration file. Default `config.yaml`. |
-| `-check` | Verify schema 1.17, startup compatibility, capability marker/checksum, SQLite FK enforcement and application privileges. |
+| `-check` | Verify base schema 1.18, startup compatibility, capability marker/checksum, SQLite FK enforcement and application privileges. |
 | `-apply` | Create a backup, apply the embedded additive migration, then verify it. Requires `-backup-dir`. |
 | `-disable` | Delete only the `SchemaCapabilities` marker. Tables and history remain. |
 | `-backup-dir` | Required for `-apply`; optional for `-disable`. |
@@ -49,13 +49,13 @@ Flags:
 
 ## Preconditions
 
-- The base schema is already `1.17`. The command refuses `1.16` or earlier and
-  tells the operator to apply the base v1.17 migration first.
+- The base schema is already `1.18`. The command refuses `1.17` or earlier and
+  tells the operator to apply the base schema migrations through v1.18 first.
 - For PostgreSQL, the connection user must be able to create/alter/own the MCP
   objects and grant privileges to the application user. Use an administrative
   config for `-apply`; pass the runtime application user with `-db-user`.
   `-disable` can run as the capability-table owner (the application user under
-  the existing 1.17 migration) or as an administrative user.
+  the existing 1.18 base) or as an administrative user.
 - For SQLite, the database file must already exist. Use the clean-install setup
   to create a new database.
 - A maintenance window is recommended. The command does not stop running
@@ -116,12 +116,12 @@ A clean install via `postgresql-setup.pgsql` or `sqlite-setup.sqlite3` already
 contains the capability marker and tables. Run `dbDeploy -check` to verify the
 installed contract. No `-apply` is required.
 
-## Existing 1.17 without the capability
+## Existing 1.18 without the capability
 
 Run `dbDeploy -check`; it fails with a specific
 `MCP mutation capability is not deployed` error and lists the missing objects.
 Then run `dbDeploy -apply -backup-dir ...`. If the base schema is incomplete,
-fix the base 1.17 migration first; the command will not apply the additive
+fix the base migrations through v1.18 first; the command will not apply the additive
 capability on an incomplete base.
 
 ## Container behaviour

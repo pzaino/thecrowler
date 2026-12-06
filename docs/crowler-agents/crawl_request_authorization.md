@@ -303,19 +303,21 @@ re-runnable v1.17 upgrades. They:
 - create the required indexes and PostgreSQL triggers/ownership grants;
 - advance `DBSchemaVersion` and `DatabaseWriterCompatibility` together.
 
-`RequiredSchemaVersion` is `1.17` and `WriterGeneration` is
-`verified-ownership-v1.17`. A v1.16 database must stop old writers, apply the
-v1.17 migration, and only then start v1.17 writers. Applying the migration to an
-existing persistent deployment database requires maintainer authorization.
+The 1.17 objects are part of the current schema 1.18 release contract.
+`RequiredSchemaVersion` is `1.18` and `WriterGeneration` is
+`verified-ownership-v1.18`. A database older than 1.17 must stop old writers,
+apply the 1.17 migration and then the 1.18 release gate, and only then start
+2.3.2 writers. Applying the migrations to an existing persistent deployment
+database requires maintainer authorization.
 
 The migration never bulk-marks existing `usr_id` values as verified. Existing
 sources remain legacy until an administrator verifies each one. Approval and
 ownership history is preserved by `IF NOT EXISTS`/upsert semantics and by
-re-running the same v1.17 migration, which safely converges partially migrated
-databases.
+re-running the 1.17 and 1.18 migrations, which safely converge partially
+migrated databases.
 
 The MySQL SQL keeps the ownership-provenance table for schema compatibility, but
-the 2.3.0 runtime does not enable MySQL/MariaDB. Durable crawl approvals and the
+the 2.3.x runtime does not enable MySQL/MariaDB. Durable crawl approvals and the
 authenticated atomic source-mutation contract are PostgreSQL/SQLite features.
 
 Rollback is additive and destructive only to proposal/approval/ownership
@@ -580,8 +582,8 @@ audit.
   standing, and its contract does not forbid the tool;
 - the configured owner maps to an active local `Users.username`;
 - `max_requests` is 1..100 and `budget_window` is positive and bounded;
-- the database is PostgreSQL or SQLite on schema 1.17 and both
-  `CrawlProposals` and `CrawlApprovals` are available.
+- the database is PostgreSQL or SQLite on schema 1.18 (which contains the
+  1.17 objects) and both `CrawlProposals` and `CrawlApprovals` are available.
 
 The default runtime, deployment templates and `DefaultToolRegistry()` do not
 register the tool. `AgentToolRegistry.Register()` rejects mutation tools;
@@ -693,7 +695,7 @@ when only a proposal exists.
 
 PostgreSQL and SQLite support proposals, approvals, authenticated source
 mutation, ownership verification and scheduling. The MySQL SQL retains
-ownership provenance only, and the 2.3.0 runtime does not enable that backend,
+ownership provenance only, and the 2.3.x runtime does not enable that backend,
 so mutation tools are not reachable there.
 
 Denied requests return stable reason codes such as `crawl_source_out_of_scope`,
@@ -704,8 +706,9 @@ Denied requests return stable reason codes such as `crawl_source_out_of_scope`,
 owner, principal, source, request, approval, operation and scheduling state;
 model prompts and result payloads are not copied into audit records.
 
-The operator API must have authentication enabled. The v1.17 migration must be
-applied during a stop-old-writers window before enabling the mutation policy.
+The operator API must have authentication enabled. Migrations through v1.18
+must be applied during a stop-old-writers window before enabling the mutation
+policy.
 
 
 ## 11. Proposal state machine and scheduling commit contract

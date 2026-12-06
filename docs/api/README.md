@@ -89,6 +89,33 @@ Internet.
 | GET | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. |
 | GET | `/v1/source/status` | Return status for one URL/source. |
 | GET | `/v1/source/statuses` | Return statuses for all known URLs/sources. |
+| GET | `/v1/console/source/pages` | Bounded source-wide current page results. |
+
+### Source page results
+
+`GET /v1/console/source/pages` returns a bounded, deterministic page view for
+one source. Query parameters are `source_id` (required positive BIGINT),
+`limit` (default 100, maximum 500) and `offset` (non-negative). The response
+contains `source_id`, `source_uid`, `view: "source_current"`, `items` and
+`pagination` (`limit`, `offset`, `count`, `has_more`).
+
+Each item contains the actual indexed `SearchIndex.page_url`, `index_id`,
+source identity, title, detected type/language, timestamps, the page-associated
+WebObject `links` and `technologies` arrays (empty when not stored). Links are
+discovered values and are not proof that a linked page was crawled; a technology
+entry is a stored detection observation, not a guess. WebObject content
+deduplication can share one stored object across pages, so these arrays describe
+the page-associated object details, not a per-attempt snapshot.
+
+This is a mutable source-wide current view, not an immutable per-attempt
+snapshot. A recrawl can change the page set while a caller paginates. The
+endpoint uses the Postgres search path; SQLite deployments do not expose the
+typed search-function routes.
+
+When `api.auth.enabled` is true, the caller must own the source with verified
+ownership or hold `admin`/`superadmin`. Authentication-disabled deployments keep
+the legacy trusted-console behaviour. Protect the console routes with network
+policy and authentication.
 
 Source mutations (`add`, `update`, `remove`, `vacuum`) use the authenticated
 principal when `api.auth.enabled` is true. The authenticated local
@@ -109,9 +136,9 @@ claims cannot grant administrative authority.
 ## Crawl-approval administration
 
 Durable operator approvals are registered only when `api.enable_console` is
-true and require enabled API authentication. Schema 1.17 is the runtime
-contract; a deployment that has not applied the v1.17 migration receives a
-fail-closed 503 rather than an unpersisted approval.
+true and require enabled API authentication. Schema 1.18 is the runtime
+contract; a deployment that has not applied the base migrations through v1.18
+receives a fail-closed 503 rather than an unpersisted approval.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |

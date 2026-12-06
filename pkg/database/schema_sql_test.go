@@ -609,37 +609,51 @@ func TestPostgresStatementLevelCleanupTriggerContract(t *testing.T) {
 	}
 }
 
-// TestSchemaVersion117LedgerCoverage keeps every base setup and v1.17
-// migration file advertising the same schema version the writer requires.
-func TestSchemaVersion117LedgerCoverage(t *testing.T) {
+// TestSchemaVersionLedgerCoverage keeps every base setup and current
+// migration file advertising the schema version the writer requires, while the
+// historical 1.17 migration remains frozen on its own release.
+func TestSchemaVersionLedgerCoverage(t *testing.T) {
 	t.Parallel()
 
-	files := []string{
+	currentFiles := []string{
 		"postgresql-setup.pgsql", "mysql-setup.mysql", "sqlite-setup.sqlite3",
+		"db_migrations/postgresql-migration-v1.18.pgsql",
+		"db_migrations/mysql-migration-v1.18.mysql",
+		"db_migrations/sqlite-migration-v1.18.sqlite3",
+	}
+	for _, file := range currentFiles {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(content), "'1.18'") && !strings.Contains(string(content), "\"1.18\"") {
+			t.Errorf("%s missing schema version 1.18 stamp", file)
+		}
+	}
+	for _, file := range []string{
 		"db_migrations/postgresql-migration-v1.17.pgsql",
 		"db_migrations/mysql-migration-v1.17.mysql",
 		"db_migrations/sqlite-migration-v1.17.sqlite3",
-	}
-	for _, file := range files {
+	} {
 		content, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(content), "'1.17'") && !strings.Contains(string(content), "\"1.17\"") {
-			t.Errorf("%s missing schema version 1.17 stamp", file)
+			t.Errorf("%s no longer stamps its historical 1.17 release", file)
 		}
 	}
-	if RequiredSchemaVersion != "1.17" {
-		t.Fatalf("RequiredSchemaVersion = %q, want 1.17", RequiredSchemaVersion)
+	if RequiredSchemaVersion != "1.18" {
+		t.Fatalf("RequiredSchemaVersion = %q, want 1.18", RequiredSchemaVersion)
 	}
-	if WriterGeneration != "verified-ownership-v1.17" {
-		t.Fatalf("WriterGeneration = %q, want verified-ownership-v1.17", WriterGeneration)
+	if WriterGeneration != "verified-ownership-v1.18" {
+		t.Fatalf("WriterGeneration = %q, want verified-ownership-v1.18", WriterGeneration)
 	}
 }
 
-// TestNoSchemaVersionAfter117 prevents accidental schema releases beyond the
+// TestNoSchemaVersionAfter118 prevents accidental schema releases beyond the
 // current target while allowing historical migration files to remain.
-func TestNoSchemaVersionAfter117(t *testing.T) {
+func TestNoSchemaVersionAfter118(t *testing.T) {
 	t.Parallel()
 
 	matches, err := filepath.Glob("db_migrations/*")
@@ -648,8 +662,8 @@ func TestNoSchemaVersionAfter117(t *testing.T) {
 	}
 	for _, file := range matches {
 		name := filepath.Base(file)
-		if strings.Contains(name, "v1.18") || strings.Contains(name, "v1.19") || strings.Contains(name, "v2.") {
-			t.Errorf("unexpected schema migration beyond 1.17: %s", name)
+		if strings.Contains(name, "v1.19") || strings.Contains(name, "v2.") {
+			t.Errorf("unexpected schema migration beyond 1.18: %s", name)
 		}
 	}
 	setupFiles := []string{"postgresql-setup.pgsql", "mysql-setup.mysql", "sqlite-setup.sqlite3"}
@@ -658,9 +672,9 @@ func TestNoSchemaVersionAfter117(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{"'1.18'", "\"1.18\"", "'1.19'", "\"1.19\""} {
+		for _, forbidden := range []string{"'1.19'", "\"1.19\"", "'2.", "\"2."} {
 			if strings.Contains(string(content), forbidden) {
-				t.Errorf("%s advertises schema version beyond 1.17: %s", file, forbidden)
+				t.Errorf("%s advertises schema version beyond 1.18: %s", file, forbidden)
 			}
 		}
 	}

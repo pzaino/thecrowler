@@ -8,6 +8,64 @@
 --\set CROWLER_DB_USER 'your_username'
 --\set CROWLER_DB_PASSWORD 'your_password'
 
+-- Tuning modes:
+--   on / cluster  apply the historical dedicated-cluster settings (default);
+--   local         apply only the settings PostgreSQL allows per database;
+--   off           apply no tuning at all (shared cluster).
+-- The shell wrapper exposes CROWLER_DB_TUNING. The conditional defaults to
+-- "on", so a direct psql invocation that omits the variable keeps the
+-- historical dedicated-container behaviour.
+\if :{?DB_TUNING}
+\else
+\set DB_TUNING on
+\endif
+
+SELECT lower(:'DB_TUNING') IN ('on', 'cluster') AS db_tuning_cluster,
+       lower(:'DB_TUNING') = 'local'           AS db_tuning_local,
+       lower(:'DB_TUNING') = 'off'             AS db_tuning_off,
+       lower(:'DB_TUNING') IN ('on', 'cluster', 'local', 'off') AS db_tuning_valid
+\gset
+
+\if :db_tuning_valid
+\else
+\echo 'CROWler database setup: invalid DB_TUNING value (expected on, cluster, local or off)'
+SELECT 1 / 0;
+\q
+\endif
+
+-- Serialize concurrent installers on the same PostgreSQL cluster. A session
+-- advisory lock is released automatically if this psql session exits or the
+-- setup fails, so a crashed run cannot leave a permanent lock behind.
+SELECT pg_advisory_lock(hashtext('thecrowler:postgresql-setup')::bigint);
+
+-- This file is the clean-install bootstrap, not a general migration runner.
+-- Refuse partial, older and newer CROWler databases before creating anything.
+-- An existing current (1.18) schema may be replayed idempotently.
+DO $$
+DECLARE
+    current_version text;
+BEGIN
+    IF to_regclass('public.dbschemaversion') IS NOT NULL THEN
+        SELECT version INTO current_version
+        FROM dbschemaversion
+        WHERE is_current
+        LIMIT 1;
+
+        IF current_version IS NULL THEN
+            RAISE EXCEPTION
+                'CROWler bootstrap refused: DBSchemaVersion exists but has no current marker; run the supported migration/repair procedure';
+        END IF;
+        IF current_version <> '1.18' THEN
+            RAISE EXCEPTION
+                'CROWler bootstrap refused: database schema is %, expected 1.18. Stop the old writers and apply the supported migrations; do not replay the clean-install bootstrap.',
+                current_version;
+        END IF;
+    ELSIF to_regclass('public.sources') IS NOT NULL THEN
+        RAISE EXCEPTION
+            'CROWler bootstrap refused: partial CROWler objects exist without a DBSchemaVersion marker; run the supported repair/migration procedure';
+    END IF;
+END $$;
+
 --------------------------------------------------------------------------------
 -- Helper functions
 
@@ -127,14 +185,14 @@ CREATE TABLE IF NOT EXISTS DBSchemaVersion (
 DO $$
 BEGIN
     IF NOT EXISTS (
-        SELECT 1 FROM DBSchemaVersion WHERE version = '1.17'
+        SELECT 1 FROM DBSchemaVersion WHERE version = '1.18'
     ) THEN
         INSERT INTO DBSchemaVersion (version, description)
-        VALUES ('1.17', 'CROWler DB schema version 1.17');
+        VALUES ('1.18', 'CROWler DB schema version 1.18');
     END IF;
 END
 $$;
-UPDATE DBSchemaVersion SET is_current = (version = '1.17');
+UPDATE DBSchemaVersion SET is_current = (version = '1.18');
 CREATE UNIQUE INDEX IF NOT EXISTS uq_dbschemaversion_one_current
     ON DBSchemaVersion (is_current) WHERE is_current = TRUE;
 ----------------------------------------------------------------
@@ -2457,7 +2515,7 @@ CREATE TABLE IF NOT EXISTS TimeSeriesDimensionSlots (
 CREATE TABLE IF NOT EXISTS DatabaseWriterCompatibility (
     lock_id INTEGER PRIMARY KEY CHECK(lock_id = 1), writer_generation TEXT NOT NULL
 );
-INSERT INTO DatabaseWriterCompatibility(lock_id,writer_generation) VALUES (1,'verified-ownership-v1.17')
+INSERT INTO DatabaseWriterCompatibility(lock_id,writer_generation) VALUES (1,'verified-ownership-v1.18')
 ON CONFLICT (lock_id) DO UPDATE SET writer_generation=EXCLUDED.writer_generation;
 
 CREATE TABLE IF NOT EXISTS TimeSeriesAggregates (
@@ -4057,7 +4115,17 @@ GRANT INSERT, SELECT ON events TO :CROWLER_DB_USER;
 
 --------------------------------------------------------------------------------
 -- DB Parameters tuning
+-- Three explicit modes:
+--   on / cluster: apply all seven historical dedicated-cluster settings and
+--                 reload the server configuration;
+--   local:        apply only the settings PostgreSQL accepts per database.
+--                 shared_buffers, autovacuum_work_mem, max_wal_size and
+--                 max_connections have postmaster/sighup scope and cannot be
+--                 set for one database, so they are left untouched;
+--   off:          skip every tuning statement (shared cluster).
+-- Schema, roles and grants are installed in all modes.
 
+\if :db_tuning_cluster
 ALTER SYSTEM SET shared_buffers = :'DB_SHARED_BUFFERS';
 ALTER SYSTEM SET work_mem = :'DB_WORK_MEM';
 ALTER SYSTEM SET maintenance_work_mem = :'DB_MAINTENANCE_WORK_MEM';
@@ -4067,6 +4135,18 @@ ALTER SYSTEM SET max_wal_size = :'DB_MAX_WAL_SIZE';
 ALTER SYSTEM SET max_connections = :'DB_MAX_CONNECTIONS';
 
 SELECT pg_reload_conf();
+\endif
+
+\if :db_tuning_local
+ALTER DATABASE :"POSTGRES_DB" SET work_mem = :'DB_WORK_MEM';
+ALTER DATABASE :"POSTGRES_DB" SET maintenance_work_mem = :'DB_MAINTENANCE_WORK_MEM';
+ALTER DATABASE :"POSTGRES_DB" SET effective_cache_size = :'DB_EFFECTIVE_CACHE_SIZE';
+\echo 'CROWler database setup: database-local tuning applied (work_mem, maintenance_work_mem, effective_cache_size)'
+\endif
+
+\if :db_tuning_off
+\echo 'CROWler database setup: database tuning skipped (DB_TUNING=off)'
+\endif
 
 --------------------------------------------------------------------------------
 -- BEGIN SOURCE CRAWL ATTEMPT (schema 1.17)
@@ -4842,3 +4922,5 @@ ON CONFLICT (capability) DO UPDATE
         applied_by = EXCLUDED.applied_by,
         checksum = EXCLUDED.checksum,
         details = EXCLUDED.details;
+
+SELECT pg_advisory_unlock(hashtext('thecrowler:postgresql-setup')::bigint);

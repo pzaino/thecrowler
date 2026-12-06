@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // SearchFunctionOptions controls pagination applied by the Go wrappers around
@@ -183,6 +184,121 @@ func SearchPages(ctx context.Context, db *Handler, q, lang string, opts SearchFu
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate page search results: %w", err)
+	}
+	return results, nil
+}
+
+// SourcePageResult is one bounded page-oriented row for a source. It is a
+// source-wide current view, not an immutable per-attempt snapshot. Links and
+// technologies are derived from the page-associated WebObjects details when
+// present; an absent collection is an empty JSON array, not an error.
+type SourcePageResult struct {
+	IndexID       uint64
+	SourceID      uint64
+	SourceUID     string
+	PageURL       string
+	Title         sql.NullString
+	DetectedType  sql.NullString
+	DetectedLang  sql.NullString
+	CreatedAt     time.Time
+	LastUpdatedAt sql.NullTime
+	Links         json.RawMessage
+	Technologies  json.RawMessage
+}
+
+// SearchPagesBySource returns a deterministic, bounded page view for one
+// source. It uses the existing SearchIndex, SourceSearchIndex, Sources,
+// WebObjectsIndex and WebObjects tables; no new schema is required. The caller
+// must authorize the source before calling this function.
+func SearchPagesBySource(ctx context.Context, db *Handler, sourceID uint64, limit, offset int) ([]SourcePageResult, error) {
+	if db == nil || *db == nil {
+		return nil, fmt.Errorf("database handler is nil")
+	}
+	if normalizeInformationSeedDBMS((*db).DBMS()) != DBPostgresStr {
+		return nil, fmt.Errorf("unsupported database type for source page search: %s", (*db).DBMS())
+	}
+	if sourceID == 0 {
+		return nil, fmt.Errorf("source ID is required")
+	}
+	if limit <= 0 || limit > 501 {
+		return nil, fmt.Errorf("limit must be between 1 and 501")
+	}
+	if offset < 0 {
+		return nil, fmt.Errorf("offset must be non-negative")
+	}
+	rows, err := (*db).QueryContext(ctx, `
+		SELECT
+			si.index_id,
+			s.source_id,
+			COALESCE(s.source_uid, '')::text,
+			si.page_url::text,
+			si.title::text,
+			si.detected_type::text,
+			si.detected_lang::text,
+			si.created_at,
+			si.last_updated_at,
+			COALESCE(links.value, '[]'::jsonb),
+			COALESCE(tech.value, '[]'::jsonb)
+		FROM SearchIndex si
+		JOIN SourceSearchIndex ssi ON ssi.index_id = si.index_id
+		JOIN Sources s ON s.source_id = ssi.source_id
+		LEFT JOIN LATERAL (
+			SELECT jsonb_agg(link_value) AS value
+			FROM (
+				SELECT DISTINCT link_value
+				FROM WebObjectsIndex woi
+				JOIN WebObjects wo ON wo.object_id = woi.object_id
+				CROSS JOIN LATERAL jsonb_array_elements_text(
+					COALESCE(wo.details->'links', '[]'::jsonb)
+				) AS link_value
+				WHERE woi.index_id = si.index_id
+				ORDER BY link_value
+				LIMIT 500
+			) bounded_links
+		) links ON true
+		LEFT JOIN LATERAL (
+			SELECT jsonb_agg(value) AS value
+			FROM (
+				SELECT DISTINCT wo.details->'detected_tech' AS value
+				FROM WebObjectsIndex woi
+				JOIN WebObjects wo ON wo.object_id = woi.object_id
+				WHERE woi.index_id = si.index_id
+				  AND wo.details ? 'detected_tech'
+				  AND wo.details->'detected_tech' <> '{}'::jsonb
+				ORDER BY value
+				LIMIT 128
+			) bounded_technologies
+		) tech ON true
+		WHERE ssi.source_id = $1
+		ORDER BY si.index_id ASC
+		LIMIT $2 OFFSET $3`, sourceID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("source page search: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+
+	results := []SourcePageResult{}
+	for rows.Next() {
+		var row SourcePageResult
+		if err := rows.Scan(
+			&row.IndexID,
+			&row.SourceID,
+			&row.SourceUID,
+			&row.PageURL,
+			&row.Title,
+			&row.DetectedType,
+			&row.DetectedLang,
+			&row.CreatedAt,
+			&row.LastUpdatedAt,
+			&row.Links,
+			&row.Technologies,
+		); err != nil {
+			return nil, fmt.Errorf("scan source page result: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate source page results: %w", err)
 	}
 	return results, nil
 }

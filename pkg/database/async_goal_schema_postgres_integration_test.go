@@ -128,7 +128,7 @@ func TestPostgresAsyncGoalPersistenceSchema(t *testing.T) {
 	if err := sqlDB.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
 		t.Fatalf("read writer generation: %v", err)
 	}
-	if version != "1.17" || generation != WriterGeneration {
+	if version != RequiredSchemaVersion || generation != WriterGeneration {
 		t.Fatalf("unexpected schema contract version=%q generation=%q", version, generation)
 	}
 
@@ -331,13 +331,13 @@ func TestPostgresAsyncGoalPersistenceAddonRejectsIncompatible(t *testing.T) {
 		description TEXT,
 		is_current BOOLEAN NOT NULL DEFAULT FALSE
 	);
-	INSERT INTO DBSchemaVersion(version, description, is_current) VALUES ('1.17','test',TRUE);
+	INSERT INTO DBSchemaVersion(version, description, is_current) VALUES ('1.18','test',TRUE);
 	CREATE TABLE DatabaseWriterCompatibility (
 		lock_id INTEGER PRIMARY KEY,
 		writer_generation TEXT NOT NULL
 	);
 	INSERT INTO DatabaseWriterCompatibility(lock_id, writer_generation)
-		VALUES (1,'verified-ownership-v1.17');`); err != nil {
+		VALUES (1,'verified-ownership-v1.18');`); err != nil {
 		t.Fatalf("create temporary schema markers: %v", err)
 	}
 	if err := applyAsyncGoalPostgresScript(tx, addon, user); err != nil {
@@ -374,13 +374,13 @@ func TestPostgresAsyncGoalPersistenceAddonRejectsWrongForeignKey(t *testing.T) {
 		description TEXT,
 		is_current BOOLEAN NOT NULL DEFAULT FALSE
 	);
-	INSERT INTO DBSchemaVersion(version, description, is_current) VALUES ('1.17','test',TRUE);
+	INSERT INTO DBSchemaVersion(version, description, is_current) VALUES ('1.18','test',TRUE);
 	CREATE TABLE DatabaseWriterCompatibility (
 		lock_id INTEGER PRIMARY KEY,
 		writer_generation TEXT NOT NULL
 	);
 	INSERT INTO DatabaseWriterCompatibility(lock_id, writer_generation)
-		VALUES (1,'verified-ownership-v1.17');`); err != nil {
+		VALUES (1,'verified-ownership-v1.18');`); err != nil {
 		t.Fatalf("create temporary schema markers: %v", err)
 	}
 	if err := applyAsyncGoalPostgresScript(tx, addon, user); err != nil {

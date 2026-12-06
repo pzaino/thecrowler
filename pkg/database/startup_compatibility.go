@@ -9,9 +9,9 @@ import (
 
 const (
 	// RequiredSchemaVersion is the oldest (and only) database schema this writer understands.
-	RequiredSchemaVersion = "1.17"
+	RequiredSchemaVersion = "1.18"
 	// WriterGeneration changes whenever two writer implementations may not safely share a database.
-	WriterGeneration = "verified-ownership-v1.17"
+	WriterGeneration = "verified-ownership-v1.18"
 )
 
 var reservationColumns = map[string][]string{

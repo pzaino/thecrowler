@@ -70,7 +70,7 @@ func TestMCPMutationDeploymentSQLiteAppliesAndDisablesWithoutLosingHistory(t *te
 	}
 
 	handler := openSQLiteG3Handler(t, path)
-	if err := CheckSchemaVersion117(ctx, handler); err != nil {
+	if err := CheckBaseSchemaVersion(ctx, handler); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
 	if err := CheckStartupCompatibility(ctx, handler); err != nil {
@@ -203,7 +203,7 @@ func TestSQLiteRuntimeForeignKeysEnforcedOnPooledConnections(t *testing.T) {
 	}
 }
 
-func TestMCPMutationMigrationScriptsEmbeddedAt117(t *testing.T) {
+func TestMCPMutationMigrationScriptsEmbedded(t *testing.T) {
 	for _, backend := range []string{"postgres", "sqlite"} {
 		script, err := MCPMutationMigrationScript(backend)
 		if err != nil {
@@ -218,7 +218,7 @@ func TestMCPMutationMigrationScriptsEmbeddedAt117(t *testing.T) {
 			}
 		}
 	}
-	if RequiredSchemaVersion != "1.17" || WriterGeneration != "verified-ownership-v1.17" {
+	if RequiredSchemaVersion != "1.18" || WriterGeneration != "verified-ownership-v1.18" {
 		t.Fatalf("schema contract changed: version=%q generation=%q", RequiredSchemaVersion, WriterGeneration)
 	}
 }
@@ -245,8 +245,8 @@ func TestMCPMutationDeploymentRejectsWrongSchemaVersion(t *testing.T) {
 		t.Fatalf("close SQLite: %v", err)
 	}
 	handler := openSQLiteG3Handler(t, path)
-	if err := CheckSchemaVersion117(ctx, handler); err == nil ||
-		!strings.Contains(err.Error(), `required "1.17"`) {
+	if err := CheckBaseSchemaVersion(ctx, handler); err == nil ||
+		!strings.Contains(err.Error(), `required "1.18"`) {
 		t.Fatalf("wrong schema version error = %v", err)
 	}
 }

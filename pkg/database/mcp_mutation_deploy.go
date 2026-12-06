@@ -47,9 +47,9 @@ func CurrentSchemaVersion(ctx context.Context, db Handler) (string, error) {
 	return version, nil
 }
 
-// CheckSchemaVersion117 refuses to deploy the additive capability on a
-// database that is not already on the base schema 1.17 contract.
-func CheckSchemaVersion117(ctx context.Context, db Handler) error {
+// CheckBaseSchemaVersion refuses to deploy the additive capability on a
+// database that is not already on the current base schema contract.
+func CheckBaseSchemaVersion(ctx context.Context, db Handler) error {
 	version, err := CurrentSchemaVersion(ctx, db)
 	if err != nil {
 		return err

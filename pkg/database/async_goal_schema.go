@@ -12,7 +12,7 @@ var (
 	// ErrAsyncGoalPersistenceUnsupported means the database backend has no
 	// asynchronous goal persistence contract in this release.
 	ErrAsyncGoalPersistenceUnsupported = errors.New("asynchronous goal persistence is unsupported by this database backend")
-	// ErrAsyncGoalPersistenceSchemaUnavailable means schema 1.17 is present but
+	// ErrAsyncGoalPersistenceSchemaUnavailable means the current base schema is present but
 	// the additive asynchronous goal structures are missing or incompatible.
 	ErrAsyncGoalPersistenceSchemaUnavailable = errors.New("asynchronous goal persistence schema is unavailable")
 )
@@ -163,7 +163,7 @@ func CheckAsyncGoalPersistenceSchema(ctx context.Context, db *Handler) error {
 
 	version, err := CurrentSchemaVersion(ctx, *db)
 	if err != nil || version != RequiredSchemaVersion {
-		missing = append(missing, "schema version 1.17")
+		missing = append(missing, "schema version "+RequiredSchemaVersion)
 	}
 	var generation string
 	if err := (*db).QueryRowContext(ctx,

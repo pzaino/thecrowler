@@ -3,6 +3,49 @@ set -e
 
 export PGPASSWORD="$POSTGRES_PASSWORD"
 
+# Tuning modes:
+#   on / cluster  dedicated CROWler PostgreSQL container (default): apply the
+#                 seven historical cluster settings;
+#   local        apply only settings PostgreSQL accepts per database
+#                 (work_mem, maintenance_work_mem, effective_cache_size);
+#   off          do not tune the server at all (shared cluster).
+# An invalid value is a hard error rather than an accidental tuning request.
+CROWLER_DB_TUNING="$(printf '%s' "${CROWLER_DB_TUNING:-on}" | tr '[:upper:]' '[:lower:]')"
+case "$CROWLER_DB_TUNING" in
+    on|cluster) CROWLER_DB_TUNING="cluster" ;;
+    local) ;;
+    off) ;;
+    *)
+        echo "Invalid CROWLER_DB_TUNING='${CROWLER_DB_TUNING}': expected 'on', 'cluster', 'local' or 'off'" >&2
+        exit 2
+        ;;
+esac
+
+# Non-cluster modes still install the schema, role and grants, but they must
+# not reuse an administrative role. Reject ambiguous target identities before
+# psql can mutate anything. Dedicated mode keeps its historical permissive
+# inputs.
+if [ "$CROWLER_DB_TUNING" != "cluster" ]; then
+    case "${POSTGRES_DB:-}" in
+        ""|postgres|template0|template1)
+            echo "Non-cluster mode requires an explicit CROWler database name (POSTGRES_DB); got '${POSTGRES_DB:-}'" >&2
+            exit 2
+            ;;
+    esac
+    if ! [[ "${CROWLER_DB_USER:-}" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; then
+        echo "Non-cluster mode requires a safe, explicit runtime role name (CROWLER_DB_USER)" >&2
+        exit 2
+    fi
+    if [ "${CROWLER_DB_USER}" = "postgres" ] || [ "${CROWLER_DB_USER}" = "${POSTGRES_USER:-}" ]; then
+        echo "Non-cluster mode requires a runtime role distinct from the administrative POSTGRES_USER" >&2
+        exit 2
+    fi
+    if [ -z "${CROWLER_DB_PASSWORD:-}" ]; then
+        echo "Non-cluster mode requires CROWLER_DB_PASSWORD for the runtime role" >&2
+        exit 2
+    fi
+fi
+
 if [ -z "${CROWLER_DB_MAX_WAL_SIZE:-}" ]; then
     CROWLER_DB_MAX_WAL_SIZE="1GB"
 fi
@@ -32,6 +75,7 @@ PSQL_BASE_ARGS=(
      -v POSTGRES_DB="$POSTGRES_DB"
      -v CROWLER_DB_USER="$CROWLER_DB_USER"
      -v CROWLER_DB_PASSWORD="$CROWLER_DB_PASSWORD"
+     -v DB_TUNING="$CROWLER_DB_TUNING"
      -v DB_SHARED_BUFFERS="$CROWLER_DB_SHARED_BUFFERS"
      -v DB_WORK_MEM="$CROWLER_DB_WORK_MEM"
      -v DB_MAINTENANCE_WORK_MEM="$CROWLER_DB_MAINTENANCE_WORK_MEM"

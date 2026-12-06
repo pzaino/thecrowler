@@ -1,10 +1,10 @@
--- Optional CROWler 1.17 add-on: read docs/database-migrations.md before running.
--- Fenced crawl attempt tables. Apply AFTER the base 1.17 migration, and only when the
--- capability is absent.
+-- Optional CROWler 1.17 capability add-on: read docs/database-migrations.md
+-- before running. Fenced crawl attempt tables. Apply AFTER the base 1.17
+-- migration and on 1.17 or 1.18, only when the capability is absent.
 -- Single transaction; stop every CROWler writer and back up the file first.
 
 -- Additive fenced crawl-attempt ownership for development databases already
--- stamped 1.17. Manual and opt-in; not applied automatically at startup.
+-- stamped 1.17 or 1.18. Manual and opt-in; not applied automatically at startup.
 -- Run with: sqlite3 <database> < sqlite-source-crawl-attempt-v1.17.sqlite3
 --
 -- This upgrade keeps existing attempt and claim rows. It rebuilds the two
@@ -264,8 +264,8 @@ WHEN (
     OR (SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_source_crawl_claims_request') = 0
     OR (SELECT count(*) FROM SourceCrawlClaimPolicy WHERE policy_id=1 AND mode IN ('legacy','fenced')) = 0
     OR (SELECT count(*) FROM SchemaCapabilities WHERE capability='source-crawl-attempt-v1' AND checksum='f545b987f0d77fcaac8219deefb70a9c00a354cf90ceef3aca4d3949c830206e') = 0
-    OR (SELECT version FROM DBSchemaVersion WHERE is_current=1) IS NOT '1.17'
-    OR (SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1) IS NOT 'verified-ownership-v1.17'
+    OR COALESCE((SELECT version FROM DBSchemaVersion WHERE is_current=1), '') NOT IN ('1.17','1.18')
+    OR COALESCE((SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1), '') NOT IN ('verified-ownership-v1.17','verified-ownership-v1.18')
     OR EXISTS (SELECT 1 FROM pragma_foreign_key_check)
 )
 BEGIN

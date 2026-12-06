@@ -186,8 +186,9 @@ those belong to the future atomic dispatch claim.
 
 ## WP-04C2-B durable persistence and approval API tests
 
-Durable MCP mutation tests must apply the additive schema-1.17 migration to a
-disposable SQLite database, verify the capability marker/checksum and prove:
+Durable MCP mutation tests must apply the additive 1.17 capability to a current
+schema-1.18 disposable SQLite database, verify the capability marker/checksum
+and prove:
 fingerprint replay is immutable; a changed fingerprint for the same run/call is
 a conflict; per-run and pending-per-principal quotas are atomic; denial and
 expiry decrement counters; approval issuance/revocation/denial are durable and
@@ -334,13 +335,13 @@ Registration tests must cover:
   capability, insufficient trust, forbidden contract and wrong transport;
 - inventory and run source-scope mismatch, resource/source conflict and
   unrelated allowlists;
-- missing durable schema-1.17 capability with no in-memory fallback;
+- missing durable 1.17 MCP capability on a 1.18 base with no in-memory fallback;
 - tool-loop and goal registration using the database store;
 - proposal responses containing only IDs/fingerprints/expiry and list/detail
   responses exposing argument keys but not raw values.
 
 Live Docker acceptance must use a controlled MCP fixture with a mutation counter,
-a fake deterministic model and a disposable PostgreSQL 1.17 database. Assert
+a fake deterministic model and a disposable PostgreSQL 1.18 database. Assert
 one `approval_required` proposal, an inert approval/revocation, zero
 `MCPMutationDispatchAttempts`, an absent mutation counter and no remote mutation
 tool call.
@@ -384,7 +385,7 @@ creating a proposal, approval or dispatch attempt.
 ## WP-04C2J G3 schema deployment and SQLite foreign-key tests
 
 G3 tests must prove that the additive MCP capability can be applied to an
-existing schema-1.17 database without changing the schema version or writer
+existing schema-1.18 database without changing the schema version or writer
 generation, and that SQLite enforces declared foreign keys on every runtime
 connection.
 
@@ -396,7 +397,7 @@ connection.
 - Deployment tests must apply the embedded migration to a SQLite database,
   verify the capability marker/checksum and object probes, disable only the
   marker, and prove proposal/approval/audit row counts are unchanged.
-- Deployment tests must reject a non-1.17 schema and a missing backup directory.
+- Deployment tests must reject a non-1.18 schema and a missing backup directory.
 - A PostgreSQL integration test must apply the migration twice, verify
   privileges, insert history, disable the marker, verify history survives, and
   re-apply the capability on a disposable database.
@@ -404,8 +405,8 @@ connection.
   `-disable` against disposable PostgreSQL and SQLite databases, verify the
   backup files, and prove the container includes `dbDeploy`, the CGO SQLite
   driver and `pg_dump`.
-- The schema version must remain `1.17` and the writer generation must remain
-  `verified-ownership-v1.17` after every deployment and rollback step.
+- The schema version must remain `1.18` and the writer generation must remain
+  `verified-ownership-v1.18` after every deployment and rollback step.
 
 ## Refresh-content tests (WP-05B3C3B2F1, unified by WP-REL230-RC2)
 

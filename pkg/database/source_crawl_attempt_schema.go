@@ -35,7 +35,7 @@ var (
 	// ErrSourceCrawlAttemptUnsupported means the backend does not support the
 	// optional fenced attempt store.
 	ErrSourceCrawlAttemptUnsupported = errors.New("source crawl attempt persistence is unsupported by this database backend")
-	// ErrSourceCrawlAttemptSchemaUnavailable means schema 1.17 is present but
+	// ErrSourceCrawlAttemptSchemaUnavailable means the current base schema is present but
 	// the additive attempt objects or marker are missing/incompatible.
 	ErrSourceCrawlAttemptSchemaUnavailable = errors.New("source crawl attempt schema is unavailable")
 )
@@ -139,7 +139,7 @@ func CheckSourceCrawlAttemptSchema(ctx context.Context, db *Handler) error {
 
 	version, err := CurrentSchemaVersion(ctx, *db)
 	if err != nil || version != RequiredSchemaVersion {
-		missing = append(missing, "schema version 1.17")
+		missing = append(missing, "schema version "+RequiredSchemaVersion)
 	}
 	var generation string
 	if err := (*db).QueryRowContext(ctx,

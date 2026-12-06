@@ -8,7 +8,7 @@
 #      verifiably owns the listed source.
 #   2. Replace the source placeholder with a real, owned source ID.
 #   3. Keep mutation_policy.allowed_operations limited to request_source_crawl.
-#   4. Keep the database on schema 1.17 and enable API authentication.
+#   4. Keep the database on schema 1.18 and enable API authentication.
 #   5. Review the persisted proposal before approving it.
 format_version: v2
 agent_identity:

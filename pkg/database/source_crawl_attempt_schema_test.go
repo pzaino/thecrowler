@@ -65,21 +65,19 @@ func TestSourceCrawlAttemptCanonicalDDLConverges(t *testing.T) {
 	}
 }
 
-func TestSourceCrawlAttemptKeepsSchema117(t *testing.T) {
+func TestSourceCrawlAttemptCurrentSchema(t *testing.T) {
 	t.Parallel()
-	if RequiredSchemaVersion != "1.17" {
-		t.Fatalf("RequiredSchemaVersion = %q, want 1.17", RequiredSchemaVersion)
+	if RequiredSchemaVersion != "1.18" {
+		t.Fatalf("RequiredSchemaVersion = %q, want 1.18", RequiredSchemaVersion)
 	}
-	if WriterGeneration != "verified-ownership-v1.17" {
-		t.Fatalf("WriterGeneration = %q, want verified-ownership-v1.17", WriterGeneration)
+	if WriterGeneration != "verified-ownership-v1.18" {
+		t.Fatalf("WriterGeneration = %q, want verified-ownership-v1.18", WriterGeneration)
 	}
 	files := []string{
 		"postgresql-setup.pgsql", "sqlite-setup.sqlite3", "mysql-setup.mysql",
-		"db_migrations/postgresql-migration-v1.17.pgsql",
-		"db_migrations/sqlite-migration-v1.17.sqlite3",
-		"db_migrations/mysql-migration-v1.17.mysql",
-		"db_migrations/postgresql-source-crawl-attempt-v1.17.pgsql",
-		"db_migrations/sqlite-source-crawl-attempt-v1.17.sqlite3",
+		"db_migrations/postgresql-migration-v1.18.pgsql",
+		"db_migrations/sqlite-migration-v1.18.sqlite3",
+		"db_migrations/mysql-migration-v1.18.mysql",
 	}
 	for _, file := range files {
 		content, err := os.ReadFile(file)
@@ -87,9 +85,12 @@ func TestSourceCrawlAttemptKeepsSchema117(t *testing.T) {
 			t.Fatalf("read %s: %v", file, err)
 		}
 		text := string(content)
-		for _, forbidden := range []string{"'1.18'", "\"1.18\"", "'1.19'", "\"1.19\"", "'2.0'", "\"2.0\""} {
+		if !strings.Contains(text, "1.18") {
+			t.Errorf("%s does not advertise the current schema", file)
+		}
+		for _, forbidden := range []string{"'1.19'", "\"1.19\"", "'2.0'", "\"2.0\""} {
 			if strings.Contains(text, forbidden) {
-				t.Errorf("%s advertises schema version beyond 1.17: %s", file, forbidden)
+				t.Errorf("%s advertises schema version beyond 1.18: %s", file, forbidden)
 			}
 		}
 	}
@@ -107,7 +108,7 @@ func TestSourceCrawlAttemptKeepsSchema117(t *testing.T) {
 			t.Errorf("%s must not change schema or writer markers", file)
 		}
 	}
-	for _, file := range []string{"mysql-setup.mysql", "db_migrations/mysql-migration-v1.17.mysql"} {
+	for _, file := range []string{"mysql-setup.mysql", "db_migrations/mysql-migration-v1.18.mysql"} {
 		content, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
@@ -167,6 +168,13 @@ func TestSourceCrawlAttemptSQLiteFreshAndMigration(t *testing.T) {
 	if _, err := raw.Exec(string(migration)); err != nil {
 		t.Fatalf("apply SQLite v1.17 migration: %v", err)
 	}
+	release, err := os.ReadFile("db_migrations/sqlite-migration-v1.18.sqlite3")
+	if err != nil {
+		t.Fatalf("read SQLite v1.18 migration: %v", err)
+	}
+	if _, err := raw.Exec(string(release)); err != nil {
+		t.Fatalf("apply SQLite v1.18 migration: %v", err)
+	}
 	if err := CheckSourceCrawlAttemptSchema(ctx, &handler); err != nil {
 		t.Fatalf("attempt readiness after migration: %v", err)
 	}
@@ -177,7 +185,7 @@ func TestSourceCrawlAttemptSQLiteFreshAndMigration(t *testing.T) {
 	if err := raw.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
 		t.Fatalf("read writer generation: %v", err)
 	}
-	if version != "1.17" || generation != WriterGeneration {
+	if version != RequiredSchemaVersion || generation != WriterGeneration {
 		t.Fatalf("migration markers version=%q generation=%q", version, generation)
 	}
 }

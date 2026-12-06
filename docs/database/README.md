@@ -54,6 +54,6 @@ or query mechanics should remain behind the abstractions exposed by `pkg/databas
 - `docs/database/high_churn_hardening.md` — historical schema v1.16 hardening:
   bounded transactions (`transaction_timeout`), `ObjectAttributes` autovacuum
   tuning, and statement-level artifact cleanup triggers.
-- `docs/database/database_architecture.md` — current schema v1.17, durable crawl
+- `docs/database/database_architecture.md` — current schema v1.18, durable crawl
   approvals, verified source-ownership provenance, and Information Seed claim
   leases/fencing/retry metadata.
