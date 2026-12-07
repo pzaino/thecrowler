@@ -848,6 +848,7 @@ func performAddSourceContext(ctx context.Context, query string, qType int, db *c
 	}
 
 	var sourceID uint64
+	var sourceUID string
 	if authenticated {
 		access, err := sourceMutationAccessFromIdentity(identity)
 		if err != nil {
@@ -855,8 +856,8 @@ func performAddSourceContext(ctx context.Context, query string, qType int, db *c
 		}
 		// The authenticated path performs the insert-or-authorize decision and
 		// the source mutation in a single transaction. A caller-supplied usr_id
-		// is never used here.
-		sourceID, _, err = cdb.UpsertAuthenticatedSourceContext(
+		// is never used here. The returned UID is read from the committed row.
+		sourceID, sourceUID, _, err = cdb.UpsertAuthenticatedSourceWithIdentityContext(
 			ctx, db, &dbSource, params.Config, access.UserID, access.Username, access.Admin,
 		)
 		if err != nil {
@@ -865,26 +866,27 @@ func performAddSourceContext(ctx context.Context, query string, qType int, db *c
 	} else {
 		// Legacy unauthenticated deployments retain the historical behavior,
 		// including a request-supplied usr_id. Such ownership has no verified
-		// provenance and is not eligible for agent scheduling.
-		sourceID, err = cdb.CreateSourceContext(ctx, db, &dbSource, params.Config)
+		// provenance and is not eligible for agent scheduling. The UID comes
+		// from the persisted row, not from the request-derived input.
+		sourceID, sourceUID, err = cdb.CreateSourceWithIdentityContext(ctx, db, &dbSource, params.Config)
 		if err != nil {
 			return AddSourceResponse{Message: "Failed to add the source"}, err
 		}
 	}
 
-	if sourceID == 0 {
+	if sourceID == 0 || sourceUID == "" {
 		return AddSourceResponse{Message: "Failed to add the source"}, fmt.Errorf("source insert returned no persisted identity")
 	}
 	msg := fmt.Sprintf("Website inserted successfully with ID: %d", sourceID)
 	resp := AddSourceResponse{
 		Message:   msg,
 		SourceID:  sourceID,
-		SourceUID: dbSource.UID,
+		SourceUID: sourceUID,
 	}
 	if apiWSHub != nil {
 		apiWSHub.Broadcast("source.added", map[string]any{
 			"source_id":  sourceID,
-			"source_uid": dbSource.UID,
+			"source_uid": sourceUID,
 			"message":    msg,
 		})
 	}

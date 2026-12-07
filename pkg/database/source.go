@@ -71,19 +71,28 @@ func CreateSource(db *Handler, source *Source, config cfg.SourceConfig) (uint64,
 }
 
 // CreateSourceContext inserts a source using the caller's lifecycle context.
+// The returned numeric ID is the authoritative persisted row identity.
 func CreateSourceContext(ctx context.Context, db *Handler, source *Source, config cfg.SourceConfig) (uint64, error) {
+	sourceID, _, err := CreateSourceWithIdentityContext(ctx, db, source, config)
+	return sourceID, err
+}
+
+// CreateSourceWithIdentityContext inserts a source and returns both the
+// authoritative persisted numeric ID and 64-hex source UID. The source struct is
+// updated with the persisted UID only after the mutation succeeds.
+func CreateSourceWithIdentityContext(ctx context.Context, db *Handler, source *Source, config cfg.SourceConfig) (uint64, string, error) {
 	if db == nil || *db == nil {
-		return 0, fmt.Errorf("database handler is nil")
+		return 0, "", fmt.Errorf("database handler is nil")
 	}
 	if source == nil {
-		return 0, fmt.Errorf("source is nil")
+		return 0, "", fmt.Errorf("source is nil")
 	}
 
 	// A zero-value SourceConfig marshals to a non-empty object because several
 	// fields are intentionally not omitempty. Treat it as absent instead.
 	details, _, err := sourceConfigJSON(config)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	prepared := preparedSourceInsert{
@@ -101,16 +110,23 @@ func CreateSourceContext(ctx context.Context, db *Handler, source *Source, confi
 	prepared.UID = CalculateSourceUID(prepared.Name, prepared.URL)
 	source.UID = prepared.UID
 
+	var sourceID uint64
+	var persistedUID string
 	switch normalizeInformationSeedDBMS((*db).DBMS()) {
 	case DBPostgresStr:
-		return createSourcePostgres(ctx, db, prepared)
+		sourceID, persistedUID, err = createSourcePostgres(ctx, db, prepared)
 	case DBSQLiteStr:
-		return createSourceSQLite(ctx, db, prepared)
+		sourceID, persistedUID, err = createSourceSQLite(ctx, db, prepared)
 	case DBMySQLStr:
-		return createSourceMySQL(ctx, db, prepared)
+		sourceID, persistedUID, err = createSourceMySQL(ctx, db, prepared)
 	default:
-		return 0, fmt.Errorf("unsupported database type for source creation: %s", (*db).DBMS())
+		return 0, "", fmt.Errorf("unsupported database type for source creation: %s", (*db).DBMS())
 	}
+	if err != nil {
+		return 0, "", err
+	}
+	source.UID = persistedUID
+	return sourceID, persistedUID, nil
 }
 
 // CalculateSourceUID returns a stable SHA-256 identifier for a source.
@@ -189,8 +205,9 @@ func (source preparedSourceInsert) argsWithStatus() []interface{} {
 	return append(args, source.Status)
 }
 
-func createSourcePostgres(ctx context.Context, db *Handler, source preparedSourceInsert) (uint64, error) {
+func createSourcePostgres(ctx context.Context, db *Handler, source preparedSourceInsert) (uint64, string, error) {
 	var sourceID uint64
+	var sourceUID string
 
 	query := `
         INSERT INTO Sources
@@ -276,19 +293,20 @@ func createSourcePostgres(ctx context.Context, db *Handler, source preparedSourc
 			END,
 
             last_updated_at = NOW()
-        RETURNING source_id;
+        RETURNING source_id, source_uid;
     `
 
-	err := (*db).QueryRowContext(ctx, query, source.args()...).Scan(&sourceID)
+	err := (*db).QueryRowContext(ctx, query, source.args()...).Scan(&sourceID, &sourceUID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create PostgreSQL source: %w", err)
+		return 0, "", fmt.Errorf("failed to create PostgreSQL source: %w", err)
 	}
 
-	return sourceID, nil
+	return sourceID, sourceUID, nil
 }
 
-func createSourceSQLite(ctx context.Context, db *Handler, source preparedSourceInsert) (uint64, error) {
+func createSourceSQLite(ctx context.Context, db *Handler, source preparedSourceInsert) (uint64, string, error) {
 	var sourceID uint64
+	var sourceUID string
 
 	query := `
 		INSERT INTO Sources
@@ -354,17 +372,17 @@ func createSourceSQLite(ctx context.Context, db *Handler, source preparedSourceI
 				ELSE excluded.status
 			END,
 			last_updated_at = CURRENT_TIMESTAMP
-		RETURNING source_id`
+		RETURNING source_id, source_uid`
 
-	err := (*db).QueryRowContext(ctx, query, source.args()...).Scan(&sourceID)
+	err := (*db).QueryRowContext(ctx, query, source.args()...).Scan(&sourceID, &sourceUID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create SQLite source: %w", err)
+		return 0, "", fmt.Errorf("failed to create SQLite source: %w", err)
 	}
 
-	return sourceID, nil
+	return sourceID, sourceUID, nil
 }
 
-func createSourceMySQL(ctx context.Context, db *Handler, source preparedSourceInsert) (uint64, error) {
+func createSourceMySQL(ctx context.Context, db *Handler, source preparedSourceInsert) (uint64, string, error) {
 	query := `
 		INSERT INTO Sources
 			(url, name, priority, sub_priority, category_id, usr_id, restricted, flags, config, disabled, source_uid, status)
@@ -432,17 +450,21 @@ func createSourceMySQL(ctx context.Context, db *Handler, source preparedSourceIn
 
 	result, err := (*db).ExecContext(ctx, query, source.args()...)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create MySQL source: %w", err)
+		return 0, "", fmt.Errorf("failed to create MySQL source: %w", err)
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
-		return 0, fmt.Errorf("failed to retrieve MySQL source ID: %v", err)
+		return 0, "", fmt.Errorf("failed to retrieve MySQL source ID: %v", err)
 	}
 	if id < 0 {
-		return 0, fmt.Errorf("failed to retrieve MySQL source ID: negative ID %d", id)
+		return 0, "", fmt.Errorf("failed to retrieve MySQL source ID: negative ID %d", id)
 	}
-
-	return uint64(id), nil
+	var sourceUID string
+	if err := (*db).QueryRowContext(ctx,
+		`SELECT source_uid FROM Sources WHERE source_id = ?`, id).Scan(&sourceUID); err != nil {
+		return 0, "", fmt.Errorf("failed to read persisted MySQL source UID: %w", err)
+	}
+	return uint64(id), sourceUID, nil
 }
 
 // validateSourceConfig validates the SourceConfig struct.

@@ -54,15 +54,20 @@ func TestPostgresSetupTuningModes(t *testing.T) {
 		}
 	}
 
-	clusterStart := strings.Index(sqlText, `\if :db_tuning_cluster`)
+	tuningStart := strings.Index(sqlText, "DB Parameters tuning")
+	if tuningStart < 0 {
+		t.Fatal("SQL tuning section is missing")
+	}
+	tuningSection := sqlText[tuningStart:]
+	clusterStart := strings.Index(tuningSection, `\if :db_tuning_cluster`)
 	if clusterStart < 0 {
 		t.Fatal("SQL cluster tuning branch is missing")
 	}
-	clusterEnd := strings.Index(sqlText[clusterStart:], `\endif`)
+	clusterEnd := strings.Index(tuningSection[clusterStart:], `\endif`)
 	if clusterEnd < 0 {
 		t.Fatal("SQL cluster tuning branch has no endif")
 	}
-	clusterBlock := sqlText[clusterStart : clusterStart+clusterEnd]
+	clusterBlock := tuningSection[clusterStart : clusterStart+clusterEnd]
 	for _, want := range []string{
 		"ALTER SYSTEM SET shared_buffers",
 		"ALTER SYSTEM SET work_mem",
@@ -81,15 +86,15 @@ func TestPostgresSetupTuningModes(t *testing.T) {
 		t.Fatalf("unexpected ALTER SYSTEM count: %d", strings.Count(sqlText, "ALTER SYSTEM SET"))
 	}
 
-	localStart := strings.Index(sqlText, `\if :db_tuning_local`)
+	localStart := strings.Index(tuningSection, `\if :db_tuning_local`)
 	if localStart < 0 {
 		t.Fatal("SQL local tuning branch is missing")
 	}
-	localEnd := strings.Index(sqlText[localStart:], `\endif`)
+	localEnd := strings.Index(tuningSection[localStart:], `\endif`)
 	if localEnd < 0 {
 		t.Fatal("SQL local tuning branch has no endif")
 	}
-	localBlock := sqlText[localStart : localStart+localEnd]
+	localBlock := tuningSection[localStart : localStart+localEnd]
 	for _, want := range []string{
 		`ALTER DATABASE :"POSTGRES_DB" SET work_mem`,
 		`ALTER DATABASE :"POSTGRES_DB" SET maintenance_work_mem`,
@@ -117,6 +122,29 @@ func TestPostgresSetupTuningModes(t *testing.T) {
 	}
 	if !strings.Contains(sqlText, "invalid DB_TUNING value") || !strings.Contains(sqlText, "SELECT 1 / 0;") {
 		t.Fatal("SQL invalid-mode branch is missing its fail-closed guard")
+	}
+	for _, want := range []string{
+		"db_shared_target_ok",
+		"db_shared_role_not_session_user",
+		"db_shared_role_unprivileged",
+		"db_shared_role_no_admin_membership",
+		"db_shared_role_reusable",
+		"CROWLER_DB_REUSE_EXISTING_ROLE=yes",
+		"CREATE OR REPLACE FUNCTION pg_temp.manage_user(",
+		"shared_mode boolean",
+		"allow_existing boolean",
+		"rotate_password boolean",
+		"format('CREATE USER %I WITH ENCRYPTED PASSWORD %L'",
+		"format('ALTER USER %I WITH ENCRYPTED PASSWORD %L'",
+	} {
+		if !strings.Contains(sqlText, want) {
+			t.Fatalf("SQL shared-mode bootstrap contract is missing %q", want)
+		}
+	}
+	if !strings.Contains(shellText, "CROWLER_DB_REUSE_EXISTING_ROLE") ||
+		!strings.Contains(shellText, "CROWLER_DB_ROTATE_ROLE_PASSWORD") ||
+		!strings.Contains(shellText, "normalize_yes_no") {
+		t.Fatal("shell wrapper is missing the shared-role reuse/rotation contract")
 	}
 	for _, want := range []string{
 		"pg_advisory_lock(hashtext('thecrowler:postgresql-setup')::bigint)",

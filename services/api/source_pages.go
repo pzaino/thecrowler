@@ -53,6 +53,14 @@ type sourcePagesResponse struct {
 	Pagination sourcePagesPagination `json:"pagination"`
 }
 
+func parseSourcePagesSourceID(raw string) (uint64, error) {
+	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || value <= 0 {
+		return 0, errors.New("source_id must be a positive BIGINT")
+	}
+	return uint64(value), nil
+}
+
 func parseSourcePagesLimit(raw string) (int, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -90,15 +98,21 @@ func sourcePagesAuthorizationError(err error) int {
 }
 
 func sourcePagesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		handleErrorAndRespond(w, errors.New("method not allowed"), nil,
+			"Invalid source pages request", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
 	if !acquireDBAdmission(w, false) {
 		return
 	}
 	defer dbAdmission.Release()
 
 	query := r.URL.Query()
-	sourceID, err := strconv.ParseUint(strings.TrimSpace(query.Get("source_id")), 10, 64)
-	if err != nil || sourceID == 0 {
-		handleErrorAndRespond(w, errors.New("source_id is required"), nil,
+	sourceID, err := parseSourcePagesSourceID(query.Get("source_id"))
+	if err != nil {
+		handleErrorAndRespond(w, err, nil,
 			"Invalid source pages request", http.StatusBadRequest, http.StatusOK)
 		return
 	}
@@ -110,16 +124,6 @@ func sourcePagesHandler(w http.ResponseWriter, r *http.Request) {
 	offset, err := parseSourcePagesOffset(query.Get("offset"))
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Invalid source pages request", http.StatusBadRequest, http.StatusOK)
-		return
-	}
-
-	source, err := cdb.GetSourceByIDContext(r.Context(), &dbHandler, sourceID)
-	if err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, sql.ErrNoRows) {
-			code = http.StatusNotFound
-		}
-		handleErrorAndRespond(w, err, nil, "Source pages lookup failed", code, http.StatusOK)
 		return
 	}
 
@@ -145,6 +149,18 @@ func sourcePagesHandler(w http.ResponseWriter, r *http.Request) {
 				sourcePagesAuthorizationError(authErr), http.StatusOK)
 			return
 		}
+	}
+
+	// Resolve the source only after authorization so an authenticated caller
+	// cannot distinguish an existing-but-unauthorized source from a missing one.
+	source, err := cdb.GetSourceByIDContext(r.Context(), &dbHandler, sourceID)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, sql.ErrNoRows) {
+			code = http.StatusNotFound
+		}
+		handleErrorAndRespond(w, err, nil, "Source pages lookup failed", code, http.StatusOK)
+		return
 	}
 
 	rows, err := cdb.SearchPagesBySource(r.Context(), &dbHandler, sourceID, limit+1, offset)

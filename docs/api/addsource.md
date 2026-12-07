@@ -159,6 +159,12 @@ the identifier fields.
 }
 ```
 
+Both identifiers are read from the committed source row. If a duplicate URL
+belongs to the caller (or an administrator) and the existing non-empty name is
+preserved by the conflict policy, `source_uid` is the existing stored UID, not
+the UID that would have been calculated from the console's empty name. The
+`source.added` WebSocket broadcast carries the same persisted values.
+
 `source_id` is a PostgreSQL BIGINT. Clients using JavaScript numbers should
 treat values beyond 2^53-1 as strings or use a big-integer decoder.
 

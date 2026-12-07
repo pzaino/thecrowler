@@ -29,14 +29,8 @@ func supportsAuthenticatedSourceMutation(db Handler) bool {
 }
 
 // UpsertAuthenticatedSourceContext is the ownership-aware source-add path used
-// when API authentication is enabled. It performs the insert-or-authorize step
-// and the source mutation in one transaction, so a concurrent creator cannot
-// turn an authorized "new URL" decision into an unauthorized update of another
-// user's source.
-//
-// New sources are owned by principalUserID and receive verified provenance.
-// An existing source is updated only when the caller is its verified owner or
-// has an active administrative grant. Ownership is never transferred here.
+// when API authentication is enabled. It returns the authoritative persisted
+// numeric ID and whether a new row was inserted.
 func UpsertAuthenticatedSourceContext(
 	ctx context.Context,
 	db *Handler,
@@ -46,23 +40,45 @@ func UpsertAuthenticatedSourceContext(
 	principalUsername string,
 	admin bool,
 ) (uint64, bool, error) {
+	sourceID, _, inserted, err := UpsertAuthenticatedSourceWithIdentityContext(
+		ctx, db, source, config, principalUserID, principalUsername, admin,
+	)
+	return sourceID, inserted, err
+}
+
+// UpsertAuthenticatedSourceWithIdentityContext performs the insert-or-authorize
+// step and the source mutation in one transaction, returning both the
+// authoritative persisted numeric ID and 64-hex source UID.
+//
+// New sources are owned by principalUserID and receive verified provenance.
+// An existing source is updated only when the caller is its verified owner or
+// has an active administrative grant. Ownership is never transferred here.
+func UpsertAuthenticatedSourceWithIdentityContext(
+	ctx context.Context,
+	db *Handler,
+	source *Source,
+	config cfg.SourceConfig,
+	principalUserID uint64,
+	principalUsername string,
+	admin bool,
+) (uint64, string, bool, error) {
 	if db == nil || *db == nil {
-		return 0, false, fmt.Errorf("database handler is nil")
+		return 0, "", false, fmt.Errorf("database handler is nil")
 	}
 	if source == nil {
-		return 0, false, fmt.Errorf("source is nil")
+		return 0, "", false, fmt.Errorf("source is nil")
 	}
 	if principalUserID == 0 {
-		return 0, false, ErrSourceMutationForbidden
+		return 0, "", false, ErrSourceMutationForbidden
 	}
 	if !config.IsEmpty() {
 		if err := validateSourceConfig(config); err != nil {
-			return 0, false, fmt.Errorf("invalid source configuration: %v", err)
+			return 0, "", false, fmt.Errorf("invalid source configuration: %v", err)
 		}
 	}
 	configJSON, err := json.Marshal(config)
 	if err != nil {
-		return 0, false, fmt.Errorf("failed to marshal source configuration: %v", err)
+		return 0, "", false, fmt.Errorf("failed to marshal source configuration: %v", err)
 	}
 	prepared := preparedSourceInsert{
 		URL:         NormalizeSourceURL(source.URL),
@@ -77,114 +93,119 @@ func UpsertAuthenticatedSourceContext(
 		Disabled:    source.Disabled,
 	}
 	if prepared.URL == "" {
-		return 0, false, fmt.Errorf("source URL is required")
+		return 0, "", false, fmt.Errorf("source URL is required")
 	}
 	prepared.UID = CalculateSourceUID(prepared.Name, prepared.URL)
 	source.UID = prepared.UID
 
 	if !supportsAuthenticatedSourceMutation(*db) {
-		return 0, false, ErrAuthenticatedSourceUnsupported
+		return 0, "", false, ErrAuthenticatedSourceUnsupported
 	}
 
 	txCtx, cancel := TransactionContextForHandler(ctx, db)
 	defer cancel()
 	tx, err := (*db).BeginTx(txCtx, nil)
 	if err != nil {
-		return 0, false, NormalizeTransactionError(txCtx, err)
+		return 0, "", false, NormalizeTransactionError(txCtx, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	inserted, err := insertAuthenticatedSourceRow(txCtx, tx, *db, prepared)
+	sourceID, sourceUID, inserted, err := insertAuthenticatedSourceRow(txCtx, tx, *db, prepared)
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	if inserted {
 		// The insert may have completed before a concurrent disable. Lock the
 		// account before recording provenance; a disable which committed first
 		// aborts this transaction, while a later disable waits for this commit.
 		if err := lockActiveUserTx(txCtx, tx, *db, principalUserID); err != nil {
-			return 0, false, err
-		}
-		sourceID, err := sourceIDByURLTx(txCtx, tx, *db, prepared.URL)
-		if err != nil {
-			return 0, false, err
+			return 0, "", false, err
 		}
 		if err := insertAuthenticatedSourceOwnership(txCtx, tx, *db, sourceID, principalUserID, principalUsername); err != nil {
-			return 0, false, err
+			return 0, "", false, err
 		}
 		if err := tx.Commit(); err != nil {
-			return 0, false, NormalizeTransactionError(txCtx, err)
+			return 0, "", false, NormalizeTransactionError(txCtx, err)
 		}
-		return sourceID, true, nil
+		source.UID = sourceUID
+		return sourceID, sourceUID, true, nil
 	}
 
 	owner, err := lockSourceOwnerByURLTx(txCtx, tx, *db, prepared.URL, true)
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	if !owner.Found {
 		// The conflicting insert disappeared between the insert attempt and the
 		// lock. Fail closed rather than retrying indefinitely.
-		return 0, false, ErrAuthenticatedSourceConflict
+		return 0, "", false, ErrAuthenticatedSourceConflict
 	}
 	if owner.Deleted {
-		return 0, false, ErrSourceMutationDeleted
+		return 0, "", false, ErrSourceMutationDeleted
 	}
 	// The source row is locked now; recheck account state and current grants
 	// under that lock before deciding whether this upsert may update it.
 	if owner.UserID == principalUserID && owner.Verified {
 		if err := lockActiveUserTx(txCtx, tx, *db, principalUserID); err != nil {
-			return 0, false, err
+			return 0, "", false, err
 		}
 	} else if admin {
 		if err := lockUserAuthorizationTx(txCtx, tx, *db, principalUserID, true); err != nil {
-			return 0, false, err
+			return 0, "", false, err
 		}
 	} else {
 		if err := lockActiveUserTx(txCtx, tx, *db, principalUserID); err != nil {
-			return 0, false, err
+			return 0, "", false, err
 		}
 		if owner.UserID == 0 || !owner.Verified {
-			return 0, false, ErrSourceMutationUnverified
+			return 0, "", false, ErrSourceMutationUnverified
 		}
 		if owner.UserID != principalUserID {
-			return 0, false, ErrAuthenticatedSourceConflict
+			return 0, "", false, ErrAuthenticatedSourceConflict
 		}
 	}
 
 	if err := updateAuthenticatedSourceRow(txCtx, tx, *db, prepared, owner.SourceID, owner.UserID); err != nil {
-		return 0, false, err
+		return 0, "", false, err
+	}
+	sourceID, sourceUID, err = sourceIdentityByIDTx(txCtx, tx, *db, owner.SourceID)
+	if err != nil {
+		return 0, "", false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, false, NormalizeTransactionError(txCtx, err)
+		return 0, "", false, NormalizeTransactionError(txCtx, err)
 	}
-	return owner.SourceID, false, nil
+	source.UID = sourceUID
+	return sourceID, sourceUID, false, nil
 }
 
-func insertAuthenticatedSourceRow(ctx context.Context, tx *sql.Tx, db Handler, source preparedSourceInsert) (bool, error) {
+func insertAuthenticatedSourceRow(ctx context.Context, tx *sql.Tx, db Handler, source preparedSourceInsert) (uint64, string, bool, error) {
 	p := func(n int) string { return sourceOwnershipPlaceholder(db, n) }
 	query := `INSERT INTO Sources
 		(url, name, priority, sub_priority, category_id, usr_id, restricted, flags, config, disabled, source_uid, status)
 		VALUES (` + p(1) + `, ` + p(2) + `, ` + p(3) + `, ` + p(4) + `, ` + p(5) + `, ` + p(6) + `, ` + p(7) + `, ` + p(8) + `, ` + p(9) + `, ` + p(10) + `, ` + p(11) + `, 'new')
-		ON CONFLICT (url) DO NOTHING`
-	result, err := tx.ExecContext(ctx, query, source.args()...)
-	if err != nil {
-		return false, fmt.Errorf("insert authenticated source: %w", err)
+		ON CONFLICT (url) DO NOTHING
+		RETURNING source_id, source_uid`
+	var sourceID uint64
+	var sourceUID string
+	err := tx.QueryRowContext(ctx, query, source.args()...).Scan(&sourceID, &sourceUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
 	}
-	rows, err := result.RowsAffected()
 	if err != nil {
-		return false, err
+		return 0, "", false, fmt.Errorf("insert authenticated source: %w", err)
 	}
-	return rows > 0, nil
+	return sourceID, sourceUID, true, nil
 }
 
-func sourceIDByURLTx(ctx context.Context, tx *sql.Tx, db Handler, sourceURL string) (uint64, error) {
-	query := `SELECT source_id FROM Sources WHERE url = ` + sourceOwnershipPlaceholder(db, 1)
-	var sourceID uint64
-	if err := tx.QueryRowContext(ctx, query, sourceURL).Scan(&sourceID); err != nil {
-		return 0, fmt.Errorf("read inserted source ID: %w", err)
+func sourceIdentityByIDTx(ctx context.Context, tx *sql.Tx, db Handler, sourceID uint64) (uint64, string, error) {
+	query := `SELECT source_id, COALESCE(source_uid, '') FROM Sources WHERE source_id = ` + sourceOwnershipPlaceholder(db, 1)
+	var id uint64
+	var sourceUID string
+	if err := tx.QueryRowContext(ctx, query, sourceID).Scan(&id, &sourceUID); err != nil {
+		return 0, "", fmt.Errorf("read persisted source identity: %w", err)
 	}
-	return sourceID, nil
+	return id, sourceUID, nil
 }
 
 func insertAuthenticatedSourceOwnership(ctx context.Context, tx *sql.Tx, db Handler, sourceID, userID uint64, username string) error {

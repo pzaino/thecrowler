@@ -21,6 +21,24 @@ case "$CROWLER_DB_TUNING" in
         ;;
 esac
 
+# Existing shared roles are not proof of CROWler ownership. By default a
+# shared-mode install refuses an existing role that is not already the owner of
+# the CROWler schema. Reuse and rotation are explicit operator decisions.
+normalize_yes_no() {
+    local name="$1" value="$2"
+    value="$(printf '%s' "${value:-no}" | tr '[:upper:]' '[:lower:]')"
+    case "$value" in
+        yes) printf 'true' ;;
+        no) printf 'false' ;;
+        *)
+            echo "Invalid ${name}='${value}': expected 'yes' or 'no'" >&2
+            exit 2
+            ;;
+    esac
+}
+CROWLER_DB_REUSE_EXISTING_ROLE="$(normalize_yes_no CROWLER_DB_REUSE_EXISTING_ROLE "${CROWLER_DB_REUSE_EXISTING_ROLE:-no}")"
+CROWLER_DB_ROTATE_ROLE_PASSWORD="$(normalize_yes_no CROWLER_DB_ROTATE_ROLE_PASSWORD "${CROWLER_DB_ROTATE_ROLE_PASSWORD:-no}")"
+
 # Non-cluster modes still install the schema, role and grants, but they must
 # not reuse an administrative role. Reject ambiguous target identities before
 # psql can mutate anything. Dedicated mode keeps its historical permissive
@@ -76,6 +94,8 @@ PSQL_BASE_ARGS=(
      -v CROWLER_DB_USER="$CROWLER_DB_USER"
      -v CROWLER_DB_PASSWORD="$CROWLER_DB_PASSWORD"
      -v DB_TUNING="$CROWLER_DB_TUNING"
+     -v DB_REUSE_EXISTING_ROLE="$CROWLER_DB_REUSE_EXISTING_ROLE"
+     -v DB_ROTATE_ROLE_PASSWORD="$CROWLER_DB_ROTATE_ROLE_PASSWORD"
      -v DB_SHARED_BUFFERS="$CROWLER_DB_SHARED_BUFFERS"
      -v DB_WORK_MEM="$CROWLER_DB_WORK_MEM"
      -v DB_MAINTENANCE_WORK_MEM="$CROWLER_DB_MAINTENANCE_WORK_MEM"

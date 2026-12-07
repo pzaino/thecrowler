@@ -110,3 +110,86 @@ func TestPerformAddSourceAuthenticatedStructuredIdentity(t *testing.T) {
 		t.Fatalf("owner = %d, want authenticated principal 7", owner)
 	}
 }
+
+func TestPerformAddSourceReturnsPersistedUIDForExistingNamedSource(t *testing.T) {
+	oldAuth := config.API.Auth
+	config.API.Auth = cfg.AuthConfig{Enabled: false}
+	t.Cleanup(func() { config.API.Auth = oldAuth })
+
+	handler, cleanup := setupSourceAPITestDB(t)
+	t.Cleanup(cleanup)
+	sourceURL := "https://example.test/existing-named-source"
+
+	existing := &cdb.Source{URL: sourceURL, Name: "Existing Named Source", Restricted: 1}
+	existingID, err := cdb.CreateSourceContext(context.Background(), &handler, existing, cfg.SourceConfig{})
+	if err != nil {
+		t.Fatalf("create existing named source: %v", err)
+	}
+	persistedUID := existing.UID
+	if persistedUID == "" {
+		t.Fatal("existing source has no persisted UID")
+	}
+	inputDerivedUID := cdb.CalculateSourceUID("", cdb.NormalizeSourceURL(sourceURL))
+	if persistedUID == inputDerivedUID {
+		t.Fatal("test fixture did not distinguish the persisted UID from the console-empty-name UID")
+	}
+
+	body, err := json.Marshal(addSourceRequest{URL: sourceURL, Restricted: 1})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	response, err := performAddSourceContext(context.Background(), string(body), postQuery, &handler)
+	if err != nil {
+		t.Fatalf("performAddSourceContext: %v", err)
+	}
+	if response.SourceID != existingID {
+		t.Fatalf("source_id = %d, want persisted existing ID %d", response.SourceID, existingID)
+	}
+	if response.SourceUID != persistedUID {
+		t.Fatalf("source_uid = %q, want persisted existing UID %q", response.SourceUID, persistedUID)
+	}
+	if response.SourceUID == inputDerivedUID {
+		t.Fatal("source_uid was derived from the empty console name instead of the persisted row")
+	}
+
+	db := handler.(*sourceAPITestHandler).db
+	if _, err := db.Exec(`UPDATE Sources SET status='processing' WHERE source_id = ?`, existingID); err != nil {
+		t.Fatalf("mark source processing: %v", err)
+	}
+	response, err = performAddSourceContext(context.Background(), string(body), postQuery, &handler)
+	if err != nil {
+		t.Fatalf("performAddSourceContext for processing source: %v", err)
+	}
+	if response.SourceID != existingID || response.SourceUID != persistedUID {
+		t.Fatalf("processing source identity = (%d,%q), want (%d,%q)",
+			response.SourceID, response.SourceUID, existingID, persistedUID)
+	}
+}
+
+func TestPerformAddSourceAuthenticatedReturnsPersistedUIDForExistingNamedSource(t *testing.T) {
+	handler := setupSourceOwnershipTest(t)
+	sourceURL := "https://example.test/authenticated-existing-named-source"
+
+	ctx := auth.ContextWithIdentity(context.Background(),
+		sourceOwnershipIdentity(7, "owner-1", "user"))
+	existing := &cdb.Source{URL: sourceURL, Name: "Authenticated Existing Source", Restricted: 1}
+	existingID, _, err := cdb.UpsertAuthenticatedSourceContext(
+		ctx, &handler, existing, cfg.SourceConfig{}, 7, "owner-1", false,
+	)
+	if err != nil {
+		t.Fatalf("create existing authenticated source: %v", err)
+	}
+	persistedUID := existing.UID
+	body, err := json.Marshal(addSourceRequest{URL: sourceURL, Restricted: 1})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	response, err := performAddSourceContext(ctx, string(body), postQuery, &handler)
+	if err != nil {
+		t.Fatalf("performAddSourceContext: %v", err)
+	}
+	if response.SourceID != existingID || response.SourceUID != persistedUID {
+		t.Fatalf("authenticated identity = (%d,%q), want (%d,%q)",
+			response.SourceID, response.SourceUID, existingID, persistedUID)
+	}
+}

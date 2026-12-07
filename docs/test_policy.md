@@ -103,6 +103,30 @@ match the local PostgreSQL container (`127.0.0.1:5432`, database `SitesIndex`,
 user/password `postgres`, and disabled SSL). The database must have been
 initialized with `pkg/database/postgresql-setup.pgsql`.
 
+Shared-bootstrap regression tests create disposable databases and roles. They
+must prove that dedicated tuning is preserved by default and with `cluster`,
+that `local` changes only the three database-scoped settings, that `off` changes
+nothing, that an arbitrary existing shared role is refused without a password
+change, that an owned role is reused without rotation, and that explicit
+`CROWLER_DB_ROTATE_ROLE_PASSWORD=yes` is required to rotate credentials. They
+also cover same-database concurrency and cross-database role collisions without
+partial schemas:
+
+```bash
+THECROWLER_POSTGRES_INTEGRATION=1 \
+POSTGRES_USER=postgres POSTGRES_PASSWORD=... \
+go test -tags=integration ./pkg/database \
+  -run '^TestPostgres(SharedBootstrap|DedicatedBootstrap)' -count=1 -v
+```
+
+Source-identity and page-result integration tests must use a real PostgreSQL
+database and actual API handlers. A console resubmission of an existing named
+source must report the stored UID, not a UID derived from the console's empty
+name. Page results must tolerate SQL NULL, JSON null, scalar, object and mixed
+historical `details.links`/`details.detected_tech` shapes without failing, and
+must expose only the documented string links and object/array technology
+observations.
+
 
 ## MCP and goal-evidence tests
 

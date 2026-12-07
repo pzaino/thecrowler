@@ -35,6 +35,19 @@ four historical settings (`shared_buffers`, `autovacuum_work_mem`,
 cannot be applied per database. Any value other than `on`, `cluster`, `local`
 or `off` is rejected before `psql` runs.
 
+**CROWLER_DB_REUSE_EXISTING_ROLE** (default value: `no`) - Shared modes
+(`local` and `off`) only. When the runtime role already exists but does not yet
+own the CROWler schema, refuse it by default rather than changing its password
+or grants. Set this to `yes` only for a pre-provisioned, dedicated role whose
+credentials you do not want the bootstrap to rotate. A role that already owns
+the CROWler schema in the target database is reused automatically. Values are
+`yes` or `no`; anything else is rejected before `psql` runs.
+
+**CROWLER_DB_ROTATE_ROLE_PASSWORD** (default value: `no`) - Shared modes only.
+Explicitly authorise the bootstrap to change an existing runtime role's
+password. Without this option, shared mode never rotates an existing role's
+credentials. Dedicated mode keeps its historical password-management behaviour.
+
 **DOCKER_CROWLER_API_PORT** (default value: 8081) - The port the API will
 listen on.
 

@@ -322,10 +322,13 @@ func TestAsyncGoalPersistenceCanonicalDDLConverges(t *testing.T) {
 		"db_migrations/sqlite-migration-v1.17.sqlite3",
 		"db_migrations/sqlite-agent-goal-v1.17.sqlite3",
 	}
+	normalizeRole := func(block string) string {
+		return strings.ReplaceAll(block, `:"CROWLER_DB_USER"`, `:CROWLER_DB_USER`)
+	}
 	for _, files := range [][]string{postgresFiles, sqliteFiles} {
-		want := asyncGoalDDLBlock(t, files[0])
+		want := normalizeRole(asyncGoalDDLBlock(t, files[0]))
 		for _, file := range files[1:] {
-			if got := asyncGoalDDLBlock(t, file); got != want {
+			if got := normalizeRole(asyncGoalDDLBlock(t, file)); got != want {
 				t.Errorf("%s goal DDL differs from %s", file, files[0])
 			}
 		}

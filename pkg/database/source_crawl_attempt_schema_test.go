@@ -55,10 +55,13 @@ func TestSourceCrawlAttemptCanonicalDDLConverges(t *testing.T) {
 		"db_migrations/sqlite-migration-v1.17.sqlite3",
 		"db_migrations/sqlite-source-crawl-attempt-v1.17.sqlite3",
 	}
+	normalizeRole := func(block string) string {
+		return strings.ReplaceAll(block, `:"CROWLER_DB_USER"`, `:CROWLER_DB_USER`)
+	}
 	for _, files := range [][]string{postgresFiles, sqliteFiles} {
-		want := sourceCrawlAttemptDDLBlock(t, files[0])
+		want := normalizeRole(sourceCrawlAttemptDDLBlock(t, files[0]))
 		for _, file := range files[1:] {
-			if got := sourceCrawlAttemptDDLBlock(t, file); got != want {
+			if got := normalizeRole(sourceCrawlAttemptDDLBlock(t, file)); got != want {
 				t.Errorf("%s attempt DDL differs from %s", file, files[0])
 			}
 		}

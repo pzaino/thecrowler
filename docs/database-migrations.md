@@ -150,9 +150,28 @@ historical dedicated default. Pass `-v DB_TUNING=local` or
 `local` and `off` require an explicit database name and a safe, distinct
 runtime role. The wrapper rejects `postgres`, `template0`, `template1`, an empty
 password, an unsafe role spelling, or a runtime role equal to the
-administrative `POSTGRES_USER`. The runtime role must be dedicated to CROWler;
-running setup manages its password. Do not reuse a role shared with another
-application.
+administrative `POSTGRES_USER`. The SQL also checks the actual connected database
+against `POSTGRES_DB`, the current session identity, and the runtime role's
+attributes and memberships. A direct `psql -f postgresql-setup.pgsql` invocation
+cannot bypass those shared-mode checks by changing `--dbname` or supplying a
+different psql variable.
+
+An existing shared role is not accepted merely because it exists. By default the
+bootstrap refuses it unless the role already owns the CROWler schema
+(`Sources`/`DBSchemaVersion`) in the target database. This makes an ordinary
+rerun of an installed CROWler database work without rotating credentials. For a
+pre-provisioned dedicated role that does not yet own the schema, set
+`CROWLER_DB_REUSE_EXISTING_ROLE=yes`; that reuses the role and changes no
+password, grant or role attribute beyond the CROWler database's own
+grants/ownership. Set `CROWLER_DB_ROTATE_ROLE_PASSWORD=yes` only when you
+explicitly want the bootstrap to rotate the existing role's password. Shared
+mode never rotates an existing role's password implicitly.
+
+The role's `search_path` default is database-scoped in shared mode
+(`ALTER ROLE ... IN DATABASE ... SET search_path`). Dedicated mode keeps the
+historical global role default. The bootstrap never changes a role that is not
+the selected runtime role, and it does not revoke unrelated database
+permissions.
 
 The bootstrap is a clean-install script, not a general migration runner. It
 takes an advisory lock, then refuses to continue when the target contains:
@@ -162,10 +181,13 @@ takes an advisory lock, then refuses to continue when the target contains:
 - a `DBSchemaVersion` table without a current marker;
 - CROWler objects without any schema marker (partial state).
 
-An existing current `1.18` database is replayed idempotently. Concurrent
-installers serialize on the advisory lock and converge on the same schema.
-The lock is session-scoped and is released automatically if setup exits or
-fails.
+An existing current `1.18` database is replayed idempotently. Installers in the
+same database serialize on the session advisory lock and converge on the same
+schema; the lock is released automatically if setup exits or fails. The lock is
+database-scoped, not a cluster-wide role-provisioning lock. If two installers in
+different databases race to create the same role, PostgreSQL role uniqueness
+allows one create and rejects the other clearly; the bootstrap does not rotate
+the winner's credentials.
 
 The Docker entrypoint only runs on a new data directory. For an existing shared
 volume, run the same command (or an equivalent one-shot setup job) explicitly
@@ -643,8 +665,8 @@ Verified on disposable instances for this release:
 
 | Engine / client | What was verified |
 | --- | --- |
-| PostgreSQL 17 + `psql` 17 | CLI upgrade from a simulated 1.16 database; repeat run; wrong prerequisite; missing role; lock-timeout failure and rollback; 1.17 to 1.18 marker gate |
-| PostgreSQL 17 + a raw-SQL driver on one connection | the shipped `gui-crowler` file and a prepared custom copy executed as one batch; identical schema, markers, trigger count and function digest; reapply is idempotent |
+| PostgreSQL 17 + `psql` 17 | CLI upgrade from a genuine historical 1.16 setup; repeat run; wrong prerequisite; missing role; lock-timeout failure and rollback; 1.17 to 1.18 marker gate; v1.17 refuses a newer 1.18 database |
+| PostgreSQL 17 + dedicated/shared bootstrap tests | default and `cluster` tuning preserved; `local` applies only the three database-scoped settings; `off` changes nothing; shared role reuse/rotation/refusal, same-database concurrency and cross-database role collision |
 | PostgreSQL 17 + shipped GUI file + `SET lock_timeout` in the batch | a deliberately held conflicting lock aborted the batch with `55P03` and the whole transaction rolled back |
 | SQLite 3.54 + `sqlite3` CLI | CLI migration, 1.17 to 1.18 marker gate, busy/locked behaviour, `.backup` integrity, runtime convergence of the claim columns |
 | MySQL 8.0 + `mysql` client | migration SQL only, on a minimal compatible schema: delimiter path, per-routine path, idempotency, partial-application behaviour, and the 1.17 to 1.18 marker gate |

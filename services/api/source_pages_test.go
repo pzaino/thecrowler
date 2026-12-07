@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	agentpkg "github.com/pzaino/thecrowler/pkg/agent"
@@ -78,5 +79,40 @@ func TestSourcePagesResponseShape(t *testing.T) {
 	items, ok := decoded["items"].([]interface{})
 	if !ok || len(items) != 0 {
 		t.Fatalf("items = %#v, want empty array", decoded["items"])
+	}
+}
+
+func TestParseSourcePagesSourceID(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    uint64
+		wantErr bool
+	}{
+		{"1", 1, false},
+		{"9223372036854775807", 9223372036854775807, false},
+		{"9223372036854775808", 0, true},
+		{"18446744073709551615", 0, true},
+		{"0", 0, true},
+		{"-1", 0, true},
+		{"", 0, true},
+		{"abc", 0, true},
+	} {
+		got, err := parseSourcePagesSourceID(tc.raw)
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Fatalf("parseSourcePagesSourceID(%q) = (%d, %v), want (%d, err=%v)",
+				tc.raw, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
+func TestSourcePagesHandlerRejectsNonGet(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/v1/console/source/pages?source_id=1", nil)
+	recorder := httptest.NewRecorder()
+	sourcePagesHandler(recorder, request)
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusMethodNotAllowed)
+	}
+	if allow := recorder.Header().Get("Allow"); allow != http.MethodGet {
+		t.Fatalf("Allow = %q, want %q", allow, http.MethodGet)
 	}
 }

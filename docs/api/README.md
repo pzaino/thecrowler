@@ -112,10 +112,26 @@ snapshot. A recrawl can change the page set while a caller paginates. The
 endpoint uses the Postgres search path; SQLite deployments do not expose the
 typed search-function routes.
 
+The route accepts `GET` only; other methods return `405 Method Not Allowed` with
+`Allow: GET`. `source_id` is parsed as a positive signed PostgreSQL BIGINT, so
+values above `9223372036854775807` are rejected with `400` rather than reaching
+the database. `limit` defaults to 100 and is capped at 500; `offset` must be
+non-negative.
+
+Links and technologies are bounded per page: at most 500 distinct string links
+and 128 distinct technology observations. The response does not claim that a
+truncated collection was complete. A stored `links` value that is SQL NULL,
+JSON null, a scalar or an object is treated as an empty collection; only string
+elements of an array are exposed. Non-array/non-object `detected_tech` shapes
+are omitted. These rules protect the endpoint from malformed historical data
+without rewriting or migrating stored WebObject details.
+
 When `api.auth.enabled` is true, the caller must own the source with verified
-ownership or hold `admin`/`superadmin`. Authentication-disabled deployments keep
-the legacy trusted-console behaviour. Protect the console routes with network
-policy and authentication.
+ownership or hold `admin`/`superadmin`. Authorization is checked before the
+source is loaded, so an authenticated caller cannot use the endpoint to
+distinguish an existing-but-unauthorized source from a missing one.
+Authentication-disabled deployments keep the legacy trusted-console behaviour.
+Protect the console routes with network policy and authentication.
 
 Source mutations (`add`, `update`, `remove`, `vacuum`) use the authenticated
 principal when `api.auth.enabled` is true. The authenticated local

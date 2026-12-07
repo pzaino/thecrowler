@@ -243,27 +243,33 @@ func SearchPagesBySource(ctx context.Context, db *Handler, sourceID uint64, limi
 		JOIN SourceSearchIndex ssi ON ssi.index_id = si.index_id
 		JOIN Sources s ON s.source_id = ssi.source_id
 		LEFT JOIN LATERAL (
-			SELECT jsonb_agg(link_value) AS value
+			SELECT jsonb_agg(link_value ORDER BY link_value) AS value
 			FROM (
-				SELECT DISTINCT link_value
+				SELECT DISTINCT link_element #>> '{}' AS link_value
 				FROM WebObjectsIndex woi
 				JOIN WebObjects wo ON wo.object_id = woi.object_id
-				CROSS JOIN LATERAL jsonb_array_elements_text(
-					COALESCE(wo.details->'links', '[]'::jsonb)
-				) AS link_value
+				CROSS JOIN LATERAL jsonb_array_elements(
+					CASE
+						WHEN jsonb_typeof(wo.details->'links') = 'array'
+						THEN wo.details->'links'
+						ELSE '[]'::jsonb
+					END
+				) AS link_element
 				WHERE woi.index_id = si.index_id
+				  AND jsonb_typeof(link_element) = 'string'
 				ORDER BY link_value
 				LIMIT 500
 			) bounded_links
 		) links ON true
 		LEFT JOIN LATERAL (
-			SELECT jsonb_agg(value) AS value
+			SELECT jsonb_agg(value ORDER BY value) AS value
 			FROM (
 				SELECT DISTINCT wo.details->'detected_tech' AS value
 				FROM WebObjectsIndex woi
 				JOIN WebObjects wo ON wo.object_id = woi.object_id
 				WHERE woi.index_id = si.index_id
 				  AND wo.details ? 'detected_tech'
+				  AND jsonb_typeof(wo.details->'detected_tech') IN ('object', 'array')
 				  AND wo.details->'detected_tech' <> '{}'::jsonb
 				ORDER BY value
 				LIMIT 128
