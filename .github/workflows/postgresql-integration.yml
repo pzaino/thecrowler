@@ -240,6 +240,8 @@ jobs:
             TestPostgresSharedBootstrapReusesOwnedRole \
             TestPostgresSharedBootstrapRotatesOnlyWhenExplicit \
             TestPostgresSharedBootstrapRejectsWrongTargetDirectPSQL \
+            TestPostgresSharedBootstrapRejectsAdministrativeTargetDirectPSQL \
+            TestPostgresSharedBootstrapRejectsAdministrativeMembership \
             TestPostgresSharedBootstrapLocalTuning \
             TestPostgresDedicatedBootstrapKeepsTuning \
             TestPostgresSharedBootstrapConcurrentSameDatabase \

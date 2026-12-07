@@ -96,7 +96,6 @@ func UpsertAuthenticatedSourceWithIdentityContext(
 		return 0, "", false, fmt.Errorf("source URL is required")
 	}
 	prepared.UID = CalculateSourceUID(prepared.Name, prepared.URL)
-	source.UID = prepared.UID
 
 	if !supportsAuthenticatedSourceMutation(*db) {
 		return 0, "", false, ErrAuthenticatedSourceUnsupported

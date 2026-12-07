@@ -108,7 +108,6 @@ func CreateSourceWithIdentityContext(ctx context.Context, db *Handler, source *S
 		Disabled:    source.Disabled,
 	}
 	prepared.UID = CalculateSourceUID(prepared.Name, prepared.URL)
-	source.UID = prepared.UID
 
 	var sourceID uint64
 	var persistedUID string

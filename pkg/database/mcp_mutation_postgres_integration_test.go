@@ -125,7 +125,7 @@ func newMCPPostgresDisposableDB(t *testing.T, target *url.URL) (*sql.DB, *sql.DB
 
 func applyMCPMutationPostgresSQL(t *testing.T, db *sql.DB, script, user string) {
 	t.Helper()
-	scriptText := strings.ReplaceAll(script, ":CROWLER_DB_USER", pq.QuoteIdentifier(user))
+	scriptText := renderPostgresRoleToken(script, user)
 	for _, statement := range splitPostgresSQLStatements(scriptText) {
 		upper := strings.ToUpper(statement)
 		if upper == "BEGIN" || upper == "COMMIT" ||

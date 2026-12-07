@@ -125,6 +125,7 @@ func TestPostgresSetupTuningModes(t *testing.T) {
 	}
 	for _, want := range []string{
 		"db_shared_target_ok",
+		"must not be an administrative database",
 		"db_shared_role_not_session_user",
 		"db_shared_role_unprivileged",
 		"db_shared_role_no_admin_membership",

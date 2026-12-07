@@ -50,7 +50,7 @@ SELECT NOT :'db_tuning_cluster'::boolean AS db_shared_mode \gset
 -- shell wrapper performs the same checks, but direct psql callers must not be
 -- able to bypass them.
 \if :db_shared_mode
-SELECT current_database() = :'POSTGRES_DB' AS db_shared_target_ok,
+SELECT (current_database() = :'POSTGRES_DB' AND current_database() NOT IN ('postgres', 'template0', 'template1')) AS db_shared_target_ok,
        current_user <> :'CROWLER_DB_USER' AS db_shared_role_not_session_user,
        NOT COALESCE((
            SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls
@@ -81,7 +81,7 @@ SELECT current_database() = :'POSTGRES_DB' AS db_shared_target_ok,
 
 \if :db_shared_target_ok
 \else
-\echo 'CROWler database setup: shared mode target database does not match POSTGRES_DB'
+\echo 'CROWler database setup: shared mode target must match POSTGRES_DB and must not be an administrative database'
 SELECT 1 / 0;
 \q
 \endif

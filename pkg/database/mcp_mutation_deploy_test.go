@@ -250,3 +250,71 @@ func TestMCPMutationDeploymentRejectsWrongSchemaVersion(t *testing.T) {
 		t.Fatalf("wrong schema version error = %v", err)
 	}
 }
+
+func TestRenderPostgresRoleTokenForms(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		script string
+		role   string
+		want   string
+	}{
+		{
+			name:   "legacy",
+			script: `ALTER TABLE x OWNER TO :CROWLER_DB_USER;`,
+			role:   "crowler",
+			want:   `ALTER TABLE x OWNER TO "crowler";`,
+		},
+		{
+			name:   "quoted",
+			script: `ALTER TABLE x OWNER TO :"CROWLER_DB_USER";`,
+			role:   "crowler",
+			want:   `ALTER TABLE x OWNER TO "crowler";`,
+		},
+		{
+			name:   "mixed",
+			script: `ALTER TABLE a OWNER TO :CROWLER_DB_USER; ALTER TABLE b OWNER TO :"CROWLER_DB_USER";`,
+			role:   "crowler",
+			want:   `ALTER TABLE a OWNER TO "crowler"; ALTER TABLE b OWNER TO "crowler";`,
+		},
+		{
+			name:   "reserved word",
+			script: `GRANT SELECT ON x TO :CROWLER_DB_USER;`,
+			role:   "select",
+			want:   `GRANT SELECT ON x TO "select";`,
+		},
+		{
+			name:   "mixed case",
+			script: `GRANT SELECT ON x TO :"CROWLER_DB_USER";`,
+			role:   "CrowlerUser",
+			want:   `GRANT SELECT ON x TO "CrowlerUser";`,
+		},
+		{
+			name:   "embedded quote",
+			script: `GRANT SELECT ON x TO :CROWLER_DB_USER;`,
+			role:   `crow"ler`,
+			want:   `GRANT SELECT ON x TO "crow""ler";`,
+		},
+		{
+			name:   "no token",
+			script: `SELECT 1;`,
+			role:   "crowler",
+			want:   `SELECT 1;`,
+		},
+		{
+			name:   "literal password token untouched",
+			script: `SELECT :'CROWLER_DB_PASSWORD', :CROWLER_DB_USER;`,
+			role:   "crowler",
+			want:   `SELECT :'CROWLER_DB_PASSWORD', "crowler";`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := renderPostgresRoleToken(tc.script, tc.role)
+			if got != tc.want {
+				t.Fatalf("renderPostgresRoleToken() = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, `CROWLER_DB_USER`) {
+				t.Fatalf("rendered SQL still contains a role placeholder: %q", got)
+			}
+		})
+	}
+}

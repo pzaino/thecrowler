@@ -79,8 +79,20 @@ func ApplyMCPMutationMigration(ctx context.Context, db Handler, dbUser string) e
 	}
 }
 
+// renderPostgresRoleToken renders the trusted repository role placeholder for
+// driver-side SQL execution. The canonical bootstrap uses psql's quoted
+// identifier form, while older embedded migrations use the legacy unquoted
+// form. Both must become the same safely quoted identifier exactly once.
+func renderPostgresRoleToken(script, dbUser string) string {
+	quoted := pq.QuoteIdentifier(dbUser)
+	return strings.NewReplacer(
+		`:"CROWLER_DB_USER"`, quoted,
+		`:CROWLER_DB_USER`, quoted,
+	).Replace(script)
+}
+
 func applyMCPPostgresMigration(ctx context.Context, db Handler, dbUser string) error {
-	script := strings.ReplaceAll(mcpPostgresMigration, ":CROWLER_DB_USER", pq.QuoteIdentifier(dbUser))
+	script := renderPostgresRoleToken(mcpPostgresMigration, dbUser)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return NormalizeTransactionError(ctx, err)

@@ -169,9 +169,13 @@ func TestAuthenticatedSourceMutationUnsupportedBackend(t *testing.T) {
 	}
 	defer db.Close()
 	handler := Handler(&SQLiteHandler{db: db, dbms: DBMySQLStr})
+	source := &Source{URL: "https://unsupported.example/", UID: "caller-preset"}
 	if _, _, err := UpsertAuthenticatedSourceContext(context.Background(), &handler,
-		&Source{URL: "https://unsupported.example/"}, cfg.SourceConfig{}, 7, "owner", false); !errors.Is(err, ErrAuthenticatedSourceUnsupported) {
+		source, cfg.SourceConfig{}, 7, "owner", false); !errors.Is(err, ErrAuthenticatedSourceUnsupported) {
 		t.Fatalf("unsupported authenticated upsert error = %v", err)
+	}
+	if source.UID != "caller-preset" {
+		t.Fatalf("failed authenticated upsert published an uncommitted UID: %q", source.UID)
 	}
 	if _, err := VerifySourceOwnershipContext(context.Background(), &handler, SourceOwnershipVerification{
 		SourceID: 1, UserID: 7, VerifiedByUserID: 9,

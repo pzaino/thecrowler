@@ -336,7 +336,7 @@ func TestPostgresSharedBootstrapRejectsWrongTargetDirectPSQL(t *testing.T) {
 	if err == nil {
 		t.Fatalf("direct psql accepted a mismatched target database: %s", output)
 	}
-	if !strings.Contains(string(output), "target database does not match") {
+	if !strings.Contains(string(output), "target must match POSTGRES_DB") {
 		t.Fatalf("unexpected direct psql failure: %s", output)
 	}
 	target := openSharedBootstrapDB(t, databaseName)
@@ -563,5 +563,85 @@ func TestPostgresSharedBootstrapConcurrentRoleCollision(t *testing.T) {
 		if tables != 0 && tables < 70 {
 			t.Fatalf("target %s has a partial schema: %d tables", name, tables)
 		}
+	}
+}
+
+func TestPostgresSharedBootstrapRejectsAdministrativeTargetDirectPSQL(t *testing.T) {
+	if _, err := exec.LookPath("psql"); err != nil {
+		t.Skip("psql is not available")
+	}
+	suffix := sharedBootstrapSuffix()
+	role := "crowler_shared_admin_target_role_" + suffix
+	createSharedBootstrapRole(t, openSharedBootstrapDB(t, envOrDefault("DOCKER_POSTGRES_DB_NAME", "SitesIndex")), role, "unused-password")
+	admin := openSharedBootstrapDB(t, envOrDefault("DOCKER_POSTGRES_DB_NAME", "SitesIndex"))
+	t.Cleanup(func() { dropSharedBootstrapRole(t, admin, role) })
+
+	args := []string{
+		"-h", envOrDefault("DOCKER_POSTGRES_DB_HOST", "127.0.0.1"),
+		"-p", envOrDefault("DOCKER_POSTGRES_DB_PORT", "5432"),
+		"-U", os.Getenv("POSTGRES_USER"),
+		"-d", "postgres",
+		"-v", "ON_ERROR_STOP=1",
+		"-v", "POSTGRES_DB=postgres",
+		"-v", "CROWLER_DB_USER=" + role,
+		"-v", "CROWLER_DB_PASSWORD=unused-password",
+		"-v", "DB_TUNING=off",
+		"-v", "DB_SHARED_BUFFERS=128MB",
+		"-v", "DB_WORK_MEM=4MB",
+		"-v", "DB_MAINTENANCE_WORK_MEM=64MB",
+		"-v", "DB_EFFECTIVE_CACHE_SIZE=1GB",
+		"-v", "DB_AUTOVACUUM_WORK_MEM=-1",
+		"-v", "DB_MAX_WAL_SIZE=1GB",
+		"-v", "DB_MAX_CONNECTIONS=100",
+		"-f", "postgresql-setup.pgsql",
+	}
+	cmd := exec.Command("psql", args...)
+	cmd.Env = append(os.Environ(), "PGPASSWORD="+os.Getenv("POSTGRES_PASSWORD"))
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("direct psql accepted the administrative postgres target: %s", output)
+	}
+	if !strings.Contains(string(output), "must not be an administrative database") {
+		t.Fatalf("unexpected administrative-target failure: %s", output)
+	}
+}
+
+func TestPostgresSharedBootstrapRejectsAdministrativeMembership(t *testing.T) {
+	admin := openSharedBootstrapDB(t, envOrDefault("DOCKER_POSTGRES_DB_NAME", "SitesIndex"))
+	suffix := sharedBootstrapSuffix()
+	databaseName := "crowler_shared_member_" + suffix
+	parentRole := "crowler_shared_admin_parent_" + suffix
+	role := "crowler_shared_member_role_" + suffix
+	createSharedBootstrapDatabase(t, admin, databaseName)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := admin.ExecContext(ctx, `CREATE ROLE `+pq.QuoteIdentifier(parentRole)+` CREATEROLE`); err != nil {
+		t.Fatalf("create administrative parent role: %v", err)
+	}
+	if _, err := admin.ExecContext(ctx, `CREATE ROLE `+pq.QuoteIdentifier(role)+` LOGIN PASSWORD 'member-password'`); err != nil {
+		t.Fatalf("create member role: %v", err)
+	}
+	if _, err := admin.ExecContext(ctx, `GRANT `+pq.QuoteIdentifier(parentRole)+` TO `+pq.QuoteIdentifier(role)); err != nil {
+		t.Fatalf("grant administrative membership: %v", err)
+	}
+	t.Cleanup(func() {
+		dropSharedBootstrapDatabase(t, admin, databaseName)
+		dropSharedBootstrapRole(t, admin, role)
+		dropSharedBootstrapRole(t, admin, parentRole)
+	})
+	output, err := runSharedBootstrap(t, setupEnvironment(t, databaseName, role, "member-password", "off", nil))
+	if err == nil {
+		t.Fatalf("shared bootstrap accepted a role with administrative membership: %s", output)
+	}
+	if !strings.Contains(output, "member of an administrative role") {
+		t.Fatalf("unexpected membership rejection: %s", output)
+	}
+	target := openSharedBootstrapDB(t, databaseName)
+	var tables int
+	if err := target.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname='public'`).Scan(&tables); err != nil {
+		t.Fatalf("count target tables: %v", err)
+	}
+	if tables != 0 {
+		t.Fatalf("membership refusal created %d public tables", tables)
 	}
 }

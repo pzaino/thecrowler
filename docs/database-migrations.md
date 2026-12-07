@@ -151,7 +151,8 @@ historical dedicated default. Pass `-v DB_TUNING=local` or
 runtime role. The wrapper rejects `postgres`, `template0`, `template1`, an empty
 password, an unsafe role spelling, or a runtime role equal to the
 administrative `POSTGRES_USER`. The SQL also checks the actual connected database
-against `POSTGRES_DB`, the current session identity, and the runtime role's
+against `POSTGRES_DB` and rejects the administrative `postgres`, `template0` and
+`template1` names, the current session identity, and the runtime role's
 attributes and memberships. A direct `psql -f postgresql-setup.pgsql` invocation
 cannot bypass those shared-mode checks by changing `--dbname` or supplying a
 different psql variable.

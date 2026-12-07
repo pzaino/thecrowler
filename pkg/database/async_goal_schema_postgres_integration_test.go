@@ -21,7 +21,7 @@ type asyncGoalSQLExecer interface {
 }
 
 func applyAsyncGoalPostgresScript(execer asyncGoalSQLExecer, script, user string) error {
-	script = strings.ReplaceAll(script, ":CROWLER_DB_USER", pq.QuoteIdentifier(user))
+	script = renderPostgresRoleToken(script, user)
 	for _, statement := range splitPostgresSQLStatements(script) {
 		upper := strings.ToUpper(statement)
 		if upper == "BEGIN" || upper == "COMMIT" ||
