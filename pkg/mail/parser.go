@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"mime"
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jhillyerd/enmime/v2"
@@ -57,7 +59,7 @@ func NewParser(options ...ParserOption) Parser {
 	parser := &mimeParser{
 		parser: enmime.NewParser(
 			enmime.SkipMalformedParts(true),
-			enmime.SetReadPartErrorPolicy(enmime.AllowCorruptTextPartErrorPolicy),
+			enmime.SetReadPartErrorPolicy(mailReadPartErrorPolicy),
 		),
 		maxPartBytes:            defaultMaxPartBytes,
 		maxEmbeddedMessageDepth: DefaultSourceConfig().Crawl.Limits.MaxEmbeddedMessageDepth,
@@ -68,6 +70,90 @@ func NewParser(options ...ParserOption) Parser {
 		}
 	}
 	return parser
+}
+
+const (
+	base64CleanerPrefix        = "unexpected "
+	base64CleanerSuffix        = " in base64 stream"
+	maxBase64CleanerErrorDepth = 8
+)
+
+// mailReadPartErrorPolicy preserves the parser's existing recovery behaviour
+// while accepting the Base64Cleaner diagnostics introduced as a distinct error
+// path by Enmime v2.5.0.
+//
+// The cleaner removes invalid characters before decoding and assigns the
+// decoded Part.Content before Enmime invokes this policy. Accepting its
+// diagnostic therefore retains the already-decoded part and lets Enmime attach
+// the malformed_base64 warning. The built-in policy is still used for genuine
+// base64.CorruptInputError values on text/plain and text/html parts; this
+// callback never broadens that policy to binary or unrelated text parts.
+//
+// Enmime exposes no typed cleaner error, so the cleaner path is identified by
+// its complete diagnostic shape. That is a compatibility heuristic, not a typed
+// provenance guarantee, and is deliberately tied to the inspected Enmime
+// v2.5.0 wording. I/O, cancellation and unrelated errors are rejected so the
+// policy cannot turn a partial read or transport failure into success.
+func mailReadPartErrorPolicy(part *enmime.Part, err error) bool {
+	if part == nil || err == nil || nonRecoverablePartReadError(err) {
+		return false
+	}
+	if enmime.AllowCorruptTextPartErrorPolicy(part, err) {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
+		return false
+	}
+	return isBase64CleanerError(err)
+}
+
+func nonRecoverablePartReadError(err error) bool {
+	for _, target := range []error{
+		io.EOF,
+		io.ErrUnexpectedEOF,
+		io.ErrNoProgress,
+		io.ErrShortBuffer,
+		io.ErrShortWrite,
+		io.ErrClosedPipe,
+		context.Canceled,
+		context.DeadlineExceeded,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBase64CleanerError(err error) bool {
+	for depth := 0; err != nil && depth < maxBase64CleanerErrorDepth; depth++ {
+		if isBase64CleanerDiagnostic(err.Error()) {
+			return true
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
+}
+
+func isBase64CleanerDiagnostic(message string) bool {
+	if len(message) < len(base64CleanerPrefix)+len(base64CleanerSuffix) ||
+		!strings.HasPrefix(message, base64CleanerPrefix) ||
+		!strings.HasSuffix(message, base64CleanerSuffix) {
+		return false
+	}
+	literal := message[len(base64CleanerPrefix) : len(message)-len(base64CleanerSuffix)]
+	if len(literal) < 3 || literal[0] != '\'' || literal[len(literal)-1] != '\'' {
+		return false
+	}
+	value, err := strconv.Unquote(literal)
+	if err != nil {
+		return false
+	}
+	runes := []rune(value)
+	if len(runes) != 1 || runes[0] > 0xff {
+		return false
+	}
+	return strconv.QuoteRune(runes[0]) == literal
 }
 
 type mimeParser struct {

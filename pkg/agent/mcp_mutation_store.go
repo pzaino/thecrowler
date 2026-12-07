@@ -34,7 +34,7 @@ func (s *DatabaseMCPMutationProposalStore) now() time.Time {
 }
 
 // NewDatabaseMCPMutationProposalStore verifies the additive schema-1.17
-// capability before returning a store. A database that advertises 1.17 but
+// capability before returning a store. A database that advertises the current base schema but
 // lacks the capability fails closed.
 func NewDatabaseMCPMutationProposalStore(db *cdb.Handler) (*DatabaseMCPMutationProposalStore, error) {
 	if db == nil || *db == nil {

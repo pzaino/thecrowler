@@ -11,7 +11,7 @@ http(s)://<crowler-api-ip>:8080/v1/source/add
 The GET request should be in the following format:
 
 ```http
-GET /v1/source/add?url=https://example.com&category_id=1&usr_id=1&status=string&restricted=1&disabled=false&flags=0&config={"format_version":"1.0.0","source_name":"Example","custom":{"crawler":{"browsing_mode":"recursive","max_depth":2,"max_links":15}}}
+GET /v1/source/add?q=https://example.com
 ```
 
 Given that the above may be a bit hard to handle in a GET request, the CROWler also accepts POST requests to the same end-point.
@@ -24,7 +24,7 @@ The POST request should be in the following format:
   "category_id": "uint64",                          // (optional) This is the category_id (a reference to the categories table)
   "usr_id": "uint64",                               // (ignored when API authentication is enabled; the authenticated user owns the source)
   "status": "string",                               // (optional) This field can be used to specify an initial status for the source, normally it's not used
-  "restricted": "int",                              // (optional) This field contains: (default value is "1")
+  "restricted": "int",                              // (optional) See the GET/POST default note below.
                                                     //  0 - When we want to specify that the CROWler should only crawl the specific source and no other related and found links
                                                     //  1 - When we want to specify that the CROWler should crawl the source and all the discovered sub-links (aka http://example.com/* for a source that is http://example.com)
                                                     //  2 - When we want to specify that the CROWler should crawl the source and all the discovered links within the source domain (aka http://*.example.com/* for a source that is http://example.com)
@@ -46,6 +46,17 @@ The POST request should be in the following format:
   }
 }
 ```
+
+## Final-document scope
+
+`config.crawling_config.enforce_final_url_scope` is an optional, source-only
+boolean, default `false`. When `true`, the URL the browser actually reached
+after navigation, redirects, alternative links or click/right-click must still
+satisfy the source's `restricted` level, `url_patterns` and `unwanted_urls`
+before the page is collected or indexed. This is acceptance, not request
+interception: the browser may already have requested the final URL. The
+default preserves the historical redirect behaviour. See
+[Sources](../sources.md#enforce_final_url_scope) for the full contract.
 
 ## Per-source browser proxy and sticky sessions
 
@@ -133,7 +144,37 @@ Upon success (or failure) insertion the CROWler will return a status JSON docume
 }
 ```
 
-(or equivalent for the failed case)
+On success the response is additive and backward compatible. `message` is
+unchanged for existing clients; `source_id` is the canonical persisted numeric
+row identity and `source_uid` is the stable 64-hex source identifier derived
+from the persisted name and normalized URL. Both identifiers are returned only
+after the mutation commits. Error responses keep the existing shape and omit
+the identifier fields.
+
+```json
+{
+  "message": "Website inserted successfully with ID: 42",
+  "source_id": 42,
+  "source_uid": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+```
+
+Both identifiers are read from the committed source row. If a duplicate URL
+belongs to the caller (or an administrator) and the existing non-empty name is
+preserved by the conflict policy, `source_uid` is the existing stored UID, not
+the UID that would have been calculated from the console's empty name. The
+`source.added` WebSocket broadcast carries the same persisted values.
+
+`source_id` is a PostgreSQL BIGINT. Clients using JavaScript numbers should
+treat values beyond 2^53-1 as strings or use a big-integer decoder.
+
+GET and POST do not currently share the same `restricted` default: a GET-only
+request uses `restricted=2`, while a POST body that omits `restricted` (or
+supplies a value outside 0..4) currently stores `0`; the CLI defaults to `1`.
+Set `restricted` explicitly in integration code. The GET form uses the standard
+`q` query parameter for the source URL; it does not accept a `url` parameter.
+This documentation records the existing behaviour and does not change those
+defaults.
 
 The returned JSON document is returned also with an HTTP Status:
 

@@ -790,11 +790,11 @@ func nullStringString(value sql.NullString) string {
 	return value.String
 }
 
-func performAddSource(query string, qType int, db *cdb.Handler) (ConsoleResponse, error) {
+func performAddSource(query string, qType int, db *cdb.Handler) (AddSourceResponse, error) {
 	return performAddSourceContext(context.Background(), query, qType, db)
 }
 
-func performAddSourceContext(ctx context.Context, query string, qType int, db *cdb.Handler) (ConsoleResponse, error) {
+func performAddSourceContext(ctx context.Context, query string, qType int, db *cdb.Handler) (AddSourceResponse, error) {
 	var params addSourceRequest
 
 	if qType == getQuery {
@@ -812,24 +812,24 @@ func performAddSourceContext(ctx context.Context, query string, qType int, db *c
 	} else {
 		// extract AddSource parameters from JSON
 		if err := extractAddSourceParams(query, &params); err != nil {
-			return ConsoleResponse{Message: "Invalid source request"}, err
+			return AddSourceResponse{Message: "Invalid source request"}, err
 		}
 
 		params.URL = cdb.NormalizeSourceURL(params.URL)
 		if params.URL == "" {
-			return ConsoleResponse{Message: "Invalid URL"}, fmt.Errorf("invalid URL")
+			return AddSourceResponse{Message: "Invalid URL"}, fmt.Errorf("invalid URL")
 		}
 	}
 
 	identity, authenticated, err := resolveSourceMutationIdentity(ctx, *db)
 	if err != nil {
-		return ConsoleResponse{Message: "Source mutation is not authorized"}, err
+		return AddSourceResponse{Message: "Source mutation is not authorized"}, err
 	}
 
 	// Validate & reformat config (same as your logic)
 	if !params.Config.IsEmpty() {
 		if err := validateAndReformatConfig(&params.Config); err != nil {
-			return ConsoleResponse{Message: "Invalid config"}, err
+			return AddSourceResponse{Message: "Invalid config"}, err
 		}
 	}
 
@@ -848,34 +848,47 @@ func performAddSourceContext(ctx context.Context, query string, qType int, db *c
 	}
 
 	var sourceID uint64
+	var sourceUID string
 	if authenticated {
 		access, err := sourceMutationAccessFromIdentity(identity)
 		if err != nil {
-			return ConsoleResponse{Message: "Source mutation is not authorized"}, err
+			return AddSourceResponse{Message: "Source mutation is not authorized"}, err
 		}
 		// The authenticated path performs the insert-or-authorize decision and
 		// the source mutation in a single transaction. A caller-supplied usr_id
-		// is never used here.
-		sourceID, _, err = cdb.UpsertAuthenticatedSourceContext(
+		// is never used here. The returned UID is read from the committed row.
+		sourceID, sourceUID, _, err = cdb.UpsertAuthenticatedSourceWithIdentityContext(
 			ctx, db, &dbSource, params.Config, access.UserID, access.Username, access.Admin,
 		)
 		if err != nil {
-			return ConsoleResponse{Message: "Failed to add the source"}, sourceMutationError(err)
+			return AddSourceResponse{Message: "Failed to add the source"}, sourceMutationError(err)
 		}
 	} else {
 		// Legacy unauthenticated deployments retain the historical behavior,
 		// including a request-supplied usr_id. Such ownership has no verified
-		// provenance and is not eligible for agent scheduling.
-		sourceID, err = cdb.CreateSourceContext(ctx, db, &dbSource, params.Config)
+		// provenance and is not eligible for agent scheduling. The UID comes
+		// from the persisted row, not from the request-derived input.
+		sourceID, sourceUID, err = cdb.CreateSourceWithIdentityContext(ctx, db, &dbSource, params.Config)
 		if err != nil {
-			return ConsoleResponse{Message: "Failed to add the source"}, err
+			return AddSourceResponse{Message: "Failed to add the source"}, err
 		}
 	}
 
+	if sourceID == 0 || sourceUID == "" {
+		return AddSourceResponse{Message: "Failed to add the source"}, fmt.Errorf("source insert returned no persisted identity")
+	}
 	msg := fmt.Sprintf("Website inserted successfully with ID: %d", sourceID)
-	resp := ConsoleResponse{Message: msg}
+	resp := AddSourceResponse{
+		Message:   msg,
+		SourceID:  sourceID,
+		SourceUID: sourceUID,
+	}
 	if apiWSHub != nil {
-		apiWSHub.Broadcast("source.added", map[string]any{"source_id": sourceID, "message": msg})
+		apiWSHub.Broadcast("source.added", map[string]any{
+			"source_id":  sourceID,
+			"source_uid": sourceUID,
+			"message":    msg,
+		})
 	}
 	return resp, nil
 }

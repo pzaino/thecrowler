@@ -746,6 +746,7 @@ func initAPIv1() {
 
 	if config.API.EnableConsole {
 		addSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(addSourceHandler)
+		sourcePagesHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(sourcePagesHandler)
 		removeSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(removeSourceHandler)
 		updateSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(updateSourceHandler)
 		vacuumSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(vacuumSourceHandler)
@@ -839,7 +840,12 @@ func initAPIv1() {
 		// Source management endpoints
 
 		http.Handle("/v1/source/add", addSourceHandlerWithMiddlewares)
-		cmn.RegisterAPIRoute("/v1/source/add", []string{"GET", "POST"}, "Add source endpoint (console)", tagsNone, true, false, 201, addSourceRequest{}, StdAPIBasicQuery{}, nil)
+		cmn.RegisterAPIRoute("/v1/source/add", []string{"GET", "POST"}, "Add source endpoint (console)", tagsNone, true, false, 201, addSourceRequest{}, StdAPIBasicQuery{}, AddSourceResponse{})
+
+		http.Handle("/v1/console/source/pages", sourcePagesHandlerWithMiddlewares)
+		cmn.RegisterAPIRoute("/v1/console/source/pages", []string{"GET"},
+			"Bounded source-wide current page results (console)", tagsNone,
+			true, false, 200, nil, sourcePagesQuery{}, sourcePagesResponse{})
 
 		http.Handle("/v1/source/remove", removeSourceHandlerWithMiddlewares)
 		cmn.RegisterAPIRoute("/v1/source/remove", []string{"GET"}, "Remove source endpoint (console)", tagsNone, true, false, 204, true, StdAPIBasicQuery{}, nil)

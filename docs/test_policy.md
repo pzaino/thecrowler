@@ -103,6 +103,30 @@ match the local PostgreSQL container (`127.0.0.1:5432`, database `SitesIndex`,
 user/password `postgres`, and disabled SSL). The database must have been
 initialized with `pkg/database/postgresql-setup.pgsql`.
 
+Shared-bootstrap regression tests create disposable databases and roles. They
+must prove that dedicated tuning is preserved by default and with `cluster`,
+that `local` changes only the three database-scoped settings, that `off` changes
+nothing, that an arbitrary existing shared role is refused without a password
+change, that an owned role is reused without rotation, and that explicit
+`CROWLER_DB_ROTATE_ROLE_PASSWORD=yes` is required to rotate credentials. They
+also cover same-database concurrency and cross-database role collisions without
+partial schemas:
+
+```bash
+THECROWLER_POSTGRES_INTEGRATION=1 \
+POSTGRES_USER=postgres POSTGRES_PASSWORD=... \
+go test -tags=integration ./pkg/database \
+  -run '^TestPostgres(SharedBootstrap|DedicatedBootstrap)' -count=1 -v
+```
+
+Source-identity and page-result integration tests must use a real PostgreSQL
+database and actual API handlers. A console resubmission of an existing named
+source must report the stored UID, not a UID derived from the console's empty
+name. Page results must tolerate SQL NULL, JSON null, scalar, object and mixed
+historical `details.links`/`details.detected_tech` shapes without failing, and
+must expose only the documented string links and object/array technology
+observations.
+
 
 ## MCP and goal-evidence tests
 
@@ -186,8 +210,9 @@ those belong to the future atomic dispatch claim.
 
 ## WP-04C2-B durable persistence and approval API tests
 
-Durable MCP mutation tests must apply the additive schema-1.17 migration to a
-disposable SQLite database, verify the capability marker/checksum and prove:
+Durable MCP mutation tests must apply the additive 1.17 capability to a current
+schema-1.18 disposable SQLite database, verify the capability marker/checksum
+and prove:
 fingerprint replay is immutable; a changed fingerprint for the same run/call is
 a conflict; per-run and pending-per-principal quotas are atomic; denial and
 expiry decrement counters; approval issuance/revocation/denial are durable and
@@ -334,13 +359,13 @@ Registration tests must cover:
   capability, insufficient trust, forbidden contract and wrong transport;
 - inventory and run source-scope mismatch, resource/source conflict and
   unrelated allowlists;
-- missing durable schema-1.17 capability with no in-memory fallback;
+- missing durable 1.17 MCP capability on a 1.18 base with no in-memory fallback;
 - tool-loop and goal registration using the database store;
 - proposal responses containing only IDs/fingerprints/expiry and list/detail
   responses exposing argument keys but not raw values.
 
 Live Docker acceptance must use a controlled MCP fixture with a mutation counter,
-a fake deterministic model and a disposable PostgreSQL 1.17 database. Assert
+a fake deterministic model and a disposable PostgreSQL 1.18 database. Assert
 one `approval_required` proposal, an inert approval/revocation, zero
 `MCPMutationDispatchAttempts`, an absent mutation counter and no remote mutation
 tool call.
@@ -384,7 +409,7 @@ creating a proposal, approval or dispatch attempt.
 ## WP-04C2J G3 schema deployment and SQLite foreign-key tests
 
 G3 tests must prove that the additive MCP capability can be applied to an
-existing schema-1.17 database without changing the schema version or writer
+existing schema-1.18 database without changing the schema version or writer
 generation, and that SQLite enforces declared foreign keys on every runtime
 connection.
 
@@ -396,7 +421,7 @@ connection.
 - Deployment tests must apply the embedded migration to a SQLite database,
   verify the capability marker/checksum and object probes, disable only the
   marker, and prove proposal/approval/audit row counts are unchanged.
-- Deployment tests must reject a non-1.17 schema and a missing backup directory.
+- Deployment tests must reject a non-1.18 schema and a missing backup directory.
 - A PostgreSQL integration test must apply the migration twice, verify
   privileges, insert history, disable the marker, verify history survives, and
   re-apply the capability on a disposable database.
@@ -404,8 +429,8 @@ connection.
   `-disable` against disposable PostgreSQL and SQLite databases, verify the
   backup files, and prove the container includes `dbDeploy`, the CGO SQLite
   driver and `pg_dump`.
-- The schema version must remain `1.17` and the writer generation must remain
-  `verified-ownership-v1.17` after every deployment and rollback step.
+- The schema version must remain `1.18` and the writer generation must remain
+  `verified-ownership-v1.18` after every deployment and rollback step.
 
 ## Refresh-content tests (WP-05B3C3B2F1, unified by WP-REL230-RC2)
 
@@ -587,3 +612,35 @@ Required coverage:
 
 Do not weaken the MCP Streamable HTTP rule while testing source redirects: MCP
 endpoints never follow redirects and that behaviour must stay covered.
+
+## Final-URL scope tests
+
+`crawling_config.enforce_final_url_scope` is an opt-in, source-only acceptance
+check. The default must remain disabled so existing deployments keep their
+historical redirect behaviour. Required coverage:
+
+- **Level 1 host boundary.** A lookalike host (`example.test.other.test`) and
+  a userinfo authority (`example.test@other.test`) are external; same-host
+  path/subtree behaviour is unchanged.
+- **Strict type and round trip.** Omitted is `nil`/disabled; `true` and `false`
+  are preserved through the API and stored-document decoder; `null`, strings,
+  numbers, arrays and objects are rejected.
+- **Disabled behaviour.** A cross-origin redirect is still accepted and indexed
+  exactly as before when the opt-in is absent or `false`.
+- **Enabled level 0.** A standards-equivalent source spelling (default port,
+  origin-root slash, fragment) is accepted; a child path or another host is
+  refused.
+- **Enabled levels 1–3.** A final document outside the numeric scope is
+  refused; an in-scope same-host page is accepted.
+- **Enabled level 4.** `url_patterns` and `unwanted_urls` govern the final URL;
+  an anchored positive host pattern rejects a lookalike or another host.
+- **Browser paths.** Cover a cross-origin redirect, a same-origin path redirect,
+  a configured alternative link, a right-click `<base>` destination and an
+  Action Rules navigation. The refusal happens before collection/indexing but
+  after the browser request; tests must assert both the refusal and the observed
+  request count.
+- **Positive control.** A same-host navigation with the opt-in enabled must
+  still succeed, and the opt-out cross-origin case must still be accepted.
+- **Real browser.** The opt-in integration test must use controlled `.test`
+  fixtures and an explicitly enabled Selenium endpoint. A skipped run is not a
+  release pass.

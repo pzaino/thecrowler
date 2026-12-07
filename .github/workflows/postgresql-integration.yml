@@ -86,6 +86,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The historical migration fixture is read from a pinned repository
+          # commit. A shallow checkout cannot prove that chain.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -183,7 +187,7 @@ jobs:
 
           test "$runtime_user" = "$CROWLER_DB_USER"
 
-      - name: Verify repeatable v1.17 migration
+      - name: Verify repeatable v1.18 migration
         run: |
           PGPASSWORD="$POSTGRES_PASSWORD" \
           psql \
@@ -193,7 +197,7 @@ jobs:
             --port 5432 \
             --username "$POSTGRES_USER" \
             --dbname "$POSTGRES_DB" \
-            --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
+            --file pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
 
           current_version="$(
             PGPASSWORD="$POSTGRES_PASSWORD" \
@@ -207,7 +211,7 @@ jobs:
               --command "SELECT version FROM DBSchemaVersion WHERE is_current"
           )"
 
-          test "$current_version" = "1.17"
+          test "$current_version" = "1.18"
 
           writer_generation="$(
             PGPASSWORD="$POSTGRES_PASSWORD" \
@@ -221,10 +225,52 @@ jobs:
               --command "SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1"
           )"
 
-          test "$writer_generation" = "verified-ownership-v1.17"
+          test "$writer_generation" = "verified-ownership-v1.18"
 
-      - name: Verify v1.17 crawl-approval migration
+      - name: Verify bootstrap tuning and shared identity safety
         run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -tags=integration ./pkg/database \
+            -run '^TestPostgres(SharedBootstrap|DedicatedBootstrap)' \
+            -count=1 -v 2>&1 | tee "$log"
+          for test in \
+            TestPostgresSharedBootstrapRejectsArbitraryRole \
+            TestPostgresSharedBootstrapReusesOwnedRole \
+            TestPostgresSharedBootstrapRotatesOnlyWhenExplicit \
+            TestPostgresSharedBootstrapRejectsWrongTargetDirectPSQL \
+            TestPostgresSharedBootstrapRejectsAdministrativeTargetDirectPSQL \
+            TestPostgresSharedBootstrapRejectsAdministrativeMembership \
+            TestPostgresSharedBootstrapLocalTuning \
+            TestPostgresDedicatedBootstrapKeepsTuning \
+            TestPostgresSharedBootstrapConcurrentSameDatabase \
+            TestPostgresSharedBootstrapConcurrentRoleCollision; do
+            grep -F -- "=== RUN   ${test}" "$log"
+            grep -F -- "--- PASS: ${test}" "$log"
+          done
+          if grep -Fq -- '--- SKIP' "$log"; then
+            echo "bootstrap tuning or shared identity test was skipped" >&2
+            exit 1
+          fi
+
+      - name: Verify historical v1.16 -> v1.17 -> v1.18 migration chain
+        run: |
+          set -euo pipefail
+          historical_commit="ab19c3141f2e23c730fe88dd90a0591599fa640b"
+          if [ "$(git cat-file -t "$historical_commit")" != "commit" ]; then
+            echo "historical migration fixture commit is unavailable" >&2
+            exit 1
+          fi
+          historical_setup="$RUNNER_TEMP/postgresql-setup-v1.16.pgsql"
+          git show "$historical_commit:pkg/database/postgresql-setup.pgsql" > "$historical_setup"
+          grep -Fq "CROWler DB schema version 1.16" "$historical_setup"
+          grep -Fq "reservation-v1.15" "$historical_setup"
+          if grep -Fq "DB_TUNING" "$historical_setup"; then
+            echo "historical 1.16 fixture unexpectedly contains the later tuning switch" >&2
+            exit 1
+          fi
+
           PGPASSWORD="$POSTGRES_PASSWORD" \
           psql \
             -v ON_ERROR_STOP=1 \
@@ -232,13 +278,13 @@ jobs:
             --port 5432 \
             --username "$POSTGRES_USER" \
             --dbname "$POSTGRES_DB" \
-            --command "DROP DATABASE IF EXISTS crowler_v117 WITH (FORCE)" \
-            --command "CREATE DATABASE crowler_v117"
+            --command "DROP DATABASE IF EXISTS crowler_v116 WITH (FORCE)" \
+            --command "CREATE DATABASE crowler_v116"
 
           PGPASSWORD="$POSTGRES_PASSWORD" \
           psql \
             -v ON_ERROR_STOP=1 \
-            -v POSTGRES_DB=crowler_v117 \
+            -v POSTGRES_DB=crowler_v116 \
             -v CROWLER_DB_USER="$CROWLER_DB_USER" \
             -v CROWLER_DB_PASSWORD="$CROWLER_DB_PASSWORD" \
             -v DB_SHARED_BUFFERS="$CROWLER_DB_SHARED_BUFFERS" \
@@ -251,72 +297,64 @@ jobs:
             --host 127.0.0.1 \
             --port 5432 \
             --username "$POSTGRES_USER" \
-            --dbname crowler_v117 \
-            --file pkg/database/postgresql-setup.pgsql
+            --dbname crowler_v116 \
+            --file "$historical_setup"
 
-          # Simulate an existing v1.16 deployment that predates v1.17.
-          PGPASSWORD="$POSTGRES_PASSWORD" \
-          psql \
-            -v ON_ERROR_STOP=1 \
-            --host 127.0.0.1 \
-            --port 5432 \
-            --username "$POSTGRES_USER" \
-            --dbname crowler_v117 \
-            --command "DROP TABLE IF EXISTS CrawlApprovals" \
-            --command "DROP TABLE IF EXISTS SourceOwnership" \
-            --command "UPDATE DBSchemaVersion SET is_current = (version = '1.16')" \
-            --command "UPDATE DatabaseWriterCompatibility SET writer_generation = 'reservation-v1.15' WHERE lock_id = 1"
-
-          PGPASSWORD="$POSTGRES_PASSWORD" \
-          psql \
-            -v ON_ERROR_STOP=1 \
-            -v CROWLER_DB_USER="$CROWLER_DB_USER" \
-            --host 127.0.0.1 \
-            --port 5432 \
-            --username "$POSTGRES_USER" \
-            --dbname crowler_v117 \
-            --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
-
-          current_version="$(
+          historical_version="$(
             PGPASSWORD="$POSTGRES_PASSWORD" \
-            psql \
-              -v ON_ERROR_STOP=1 \
-              -At \
-              --host 127.0.0.1 \
-              --port 5432 \
-              --username "$POSTGRES_USER" \
-              --dbname crowler_v117 \
+            psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
               --command "SELECT version FROM DBSchemaVersion WHERE is_current"
           )"
-          test "$current_version" = "1.17"
-
-          table_name="$(
+          historical_generation="$(
             PGPASSWORD="$POSTGRES_PASSWORD" \
-            psql \
-              -v ON_ERROR_STOP=1 \
-              -At \
-              --host 127.0.0.1 \
-              --port 5432 \
-              --username "$POSTGRES_USER" \
-              --dbname crowler_v117 \
-              --command "SELECT to_regclass('public.crawlapprovals'), to_regclass('public.sourceownership')"
-          )"
-          test "$table_name" = "crawlapprovals|sourceownership"
-
-          writer_generation="$(
-            PGPASSWORD="$POSTGRES_PASSWORD" \
-            psql \
-              -v ON_ERROR_STOP=1 \
-              -At \
-              --host 127.0.0.1 \
-              --port 5432 \
-              --username "$POSTGRES_USER" \
-              --dbname crowler_v117 \
+            psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
               --command "SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1"
           )"
-          test "$writer_generation" = "verified-ownership-v1.17"
+          test "$historical_version" = "1.16"
+          test "$historical_generation" = "reservation-v1.15"
 
-          # Re-running the migration must converge and preserve history.
+          historical_absent="$(
+            PGPASSWORD="$POSTGRES_PASSWORD" \
+            psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT to_regclass('public.crawlapprovals'), to_regclass('public.sourceownership')"
+          )"
+          test "$historical_absent" = "|"
+
+          PGPASSWORD="$POSTGRES_PASSWORD" \
+          psql \
+            -v ON_ERROR_STOP=1 \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username "$POSTGRES_USER" \
+            --dbname crowler_v116 \
+            --command "INSERT INTO Sources(source_uid, url, name, status, disabled, usr_id)
+                       VALUES ('historical-v116-uid', 'https://historical-v116.example/', 'historical source', 'new', FALSE, 7)"
+
+          # 1.18 must refuse a genuine 1.16 database and leave both markers
+          # untouched.
+          if PGPASSWORD="$POSTGRES_PASSWORD" \
+             psql -v ON_ERROR_STOP=1 \
+               --host 127.0.0.1 --port 5432 \
+               --username "$POSTGRES_USER" --dbname crowler_v116 \
+               --file pkg/database/db_migrations/postgresql-migration-v1.18.pgsql \
+               > "$RUNNER_TEMP/v118-on-v116.log" 2>&1; then
+            echo "v1.18 accepted a 1.16 database" >&2
+            exit 1
+          fi
+          grep -Fq "v1.18 requires schema version 1.17" "$RUNNER_TEMP/v118-on-v116.log"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT version FROM DBSchemaVersion WHERE is_current"
+          )" = "1.16"
+
           PGPASSWORD="$POSTGRES_PASSWORD" \
           psql \
             -v ON_ERROR_STOP=1 \
@@ -324,15 +362,108 @@ jobs:
             --host 127.0.0.1 \
             --port 5432 \
             --username "$POSTGRES_USER" \
-            --dbname crowler_v117 \
+            --dbname crowler_v116 \
             --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
 
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT version FROM DBSchemaVersion WHERE is_current"
+          )" = "1.17"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1"
+          )" = "verified-ownership-v1.17"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT to_regclass('public.crawlapprovals'), to_regclass('public.sourceownership')"
+          )" = "crawlapprovals|sourceownership"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT count(*) FROM Sources WHERE url = 'https://historical-v116.example/'"
+          )" = "1"
+
+          # A supported repeat must converge without losing the historical row.
+          PGPASSWORD="$POSTGRES_PASSWORD" \
+          psql \
+            -v ON_ERROR_STOP=1 \
+            -v CROWLER_DB_USER="$CROWLER_DB_USER" \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username "$POSTGRES_USER" \
+            --dbname crowler_v116 \
+            --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
+
+          PGPASSWORD="$POSTGRES_PASSWORD" \
+          psql \
+            -v ON_ERROR_STOP=1 \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username "$POSTGRES_USER" \
+            --dbname crowler_v116 \
+            --file pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
+
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT version FROM DBSchemaVersion WHERE is_current"
+          )" = "1.18"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1"
+          )" = "verified-ownership-v1.18"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT count(*) FROM Sources WHERE url = 'https://historical-v116.example/'"
+          )" = "1"
+
+          # A repeat of the release gate is idempotent.
+          PGPASSWORD="$POSTGRES_PASSWORD" \
+          psql \
+            -v ON_ERROR_STOP=1 \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username "$POSTGRES_USER" \
+            --dbname crowler_v116 \
+            --file pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
+
+          # The historical 1.17 file must not be usable to downgrade a 1.18
+          # database; the guard checks the current marker.
+          if PGPASSWORD="$POSTGRES_PASSWORD" \
+             psql -v ON_ERROR_STOP=1 \
+               -v CROWLER_DB_USER="$CROWLER_DB_USER" \
+               --host 127.0.0.1 --port 5432 \
+               --username "$POSTGRES_USER" --dbname crowler_v116 \
+               --file pkg/database/db_migrations/postgresql-migration-v1.17.pgsql \
+               > "$RUNNER_TEMP/v117-on-v118.log" 2>&1; then
+            echo "v1.17 accepted a 1.18 database" >&2
+            exit 1
+          fi
+          grep -Fq "v1.17 requires schema version 1.16" "$RUNNER_TEMP/v117-on-v118.log"
+          test "$(
+            PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -At \
+              --host 127.0.0.1 --port 5432 \
+              --username "$POSTGRES_USER" --dbname crowler_v116 \
+              --command "SELECT version FROM DBSchemaVersion WHERE is_current"
+          )" = "1.18"
 
           # Exercise the real runtime compatibility check and API handlers
-          # against the migrated database, not only SQL queries.
-          THECROWLER_POSTGRES_INTEGRATION=1 DOCKER_POSTGRES_DB_NAME=crowler_v117 \
-          go test -tags=integration ./pkg/database -run TestPostgresV117RuntimeCompatibility -count=1
-          THECROWLER_POSTGRES_INTEGRATION=1 DOCKER_POSTGRES_DB_NAME=crowler_v117 \
+          # against the upgraded historical database, not only SQL queries.
+          THECROWLER_POSTGRES_INTEGRATION=1 DOCKER_POSTGRES_DB_NAME=crowler_v116 \
+          go test -tags=integration ./pkg/database -run TestPostgresCurrentRuntimeCompatibility -count=1
+          THECROWLER_POSTGRES_INTEGRATION=1 DOCKER_POSTGRES_DB_NAME=crowler_v116 \
           go test -tags=integration ./services/api \
             -run 'TestPostgresAuthenticatedSourceCreateAndUpdate|TestPostgresAdministrativeOwnershipVerification' \
             -count=1
@@ -344,7 +475,7 @@ jobs:
             --port 5432 \
             --username "$POSTGRES_USER" \
             --dbname "$POSTGRES_DB" \
-            --command "DROP DATABASE crowler_v117 WITH (FORCE)"
+            --command "DROP DATABASE crowler_v116 WITH (FORCE)"
 
       - name: Run fenced source-crawl attempt PostgreSQL integration
         timeout-minutes: 10

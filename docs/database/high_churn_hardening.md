@@ -186,8 +186,8 @@ support); MySQL/MariaDB previously had no cleanup triggers and are unchanged.
 
 ## Schema version 1.16 and upgrade procedure
 
-> Schema 1.17 is the current runtime contract. This section documents the
-> historical 1.16 hardening; use migrations through v1.17 and the current
+> Schema 1.18 is the current runtime contract. This section documents the
+> historical 1.16 hardening; use migrations through v1.18 and the current
 > runtime constants for deployments.
 
 - At the time of this hardening, `RequiredSchemaVersion` was `1.16`; writers
@@ -214,7 +214,7 @@ The integration suite includes `TestPostgresStatementLevelArtifactCleanup`
 (bulk/single deletes, unrelated-row preservation, rollback restoration,
 statement-level `pg_trigger` shape, version stamp) and
 `TestPostgresCurrentVersionUniquenessAndCardinalityPermissions`.
-Static contracts live in `schema_sql_test.go`. Current CI applies the v1.17
+Static contracts live in `schema_sql_test.go`. Current CI applies the v1.18
 migration twice (fresh + repeat), verifies the runtime compatibility contract,
 and then runs the integration suite. The v1.16/v1.17 migrations remain the
 historical record of autovacuum, cleanup-trigger, ownership and approval

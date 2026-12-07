@@ -68,6 +68,7 @@ func TestInitAPIv1RegistersSearchConsoleAndDocsRoutes(t *testing.T) {
 		"/v1/search/objects_attribute",
 		"/v1/search/objects_attributes",
 		"/v1/source/add",
+		"/v1/console/source/pages",
 		"/v1/source/remove",
 		"/v1/source/update",
 		"/v1/source/vacuum",

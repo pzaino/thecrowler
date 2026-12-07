@@ -514,11 +514,12 @@ The additive scripts are:
 - `pkg/database/db_migrations/sqlite-mcp-mutation-v1.17.sqlite3`
 
 The same DDL is present in the clean-install PostgreSQL and SQLite setup
-scripts. `RequiredSchemaVersion` remains `1.17` and the writer generation
-is `verified-ownership-v1.17`.
+scripts. The current base contract is `RequiredSchemaVersion = "1.18"` with
+`WriterGeneration = "verified-ownership-v1.18"`; the MCP capability remains an
+additive 1.17 capability on that base.
 
-A database that advertises 1.17 but lacks the capability fails closed when a
-durable MCP mutation store or route is used. The global startup compatibility
+A database that advertises the current base schema but lacks the capability
+fails closed when a durable MCP mutation store or route is used. The global startup compatibility
 check is unchanged so read-only deployments can still start; the mutation
 routes return `503` until the capability is present. There is no automatic
 runtime DDL application.

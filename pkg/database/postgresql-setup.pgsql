@@ -8,6 +8,218 @@
 --\set CROWLER_DB_USER 'your_username'
 --\set CROWLER_DB_PASSWORD 'your_password'
 
+-- Tuning modes:
+--   on / cluster  apply the historical dedicated-cluster settings (default);
+--   local         apply only the settings PostgreSQL allows per database;
+--   off           apply no tuning at all (shared cluster).
+-- The shell wrapper exposes CROWLER_DB_TUNING. The conditional defaults to
+-- "on", so a direct psql invocation that omits the variable keeps the
+-- historical dedicated-container behaviour.
+\if :{?DB_TUNING}
+\else
+\set DB_TUNING on
+\endif
+
+SELECT lower(:'DB_TUNING') IN ('on', 'cluster') AS db_tuning_cluster,
+       lower(:'DB_TUNING') = 'local'           AS db_tuning_local,
+       lower(:'DB_TUNING') = 'off'             AS db_tuning_off,
+       lower(:'DB_TUNING') IN ('on', 'cluster', 'local', 'off') AS db_tuning_valid
+\gset
+
+\if :db_tuning_valid
+\else
+\echo 'CROWler database setup: invalid DB_TUNING value (expected on, cluster, local or off)'
+SELECT 1 / 0;
+\q
+\endif
+
+SELECT NOT :'db_tuning_cluster'::boolean AS db_shared_mode \gset
+
+\if :{?DB_REUSE_EXISTING_ROLE}
+\else
+\set DB_REUSE_EXISTING_ROLE false
+\endif
+
+\if :{?DB_ROTATE_ROLE_PASSWORD}
+\else
+\set DB_ROTATE_ROLE_PASSWORD false
+\endif
+
+-- Shared mode is an explicit opt-in. Validate the actual connection target and
+-- runtime role before any schema, role, grant or configuration mutation. The
+-- shell wrapper performs the same checks, but direct psql callers must not be
+-- able to bypass them.
+\if :db_shared_mode
+SELECT (current_database() = :'POSTGRES_DB' AND current_database() NOT IN ('postgres', 'template0', 'template1')) AS db_shared_target_ok,
+       current_user <> :'CROWLER_DB_USER' AS db_shared_role_not_session_user,
+       NOT COALESCE((
+           SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls
+           FROM pg_roles WHERE rolname = :'CROWLER_DB_USER'
+       ), FALSE) AS db_shared_role_unprivileged,
+       NOT EXISTS (
+           SELECT 1
+           FROM pg_auth_members m
+           JOIN pg_roles member_role ON member_role.oid = m.member
+           JOIN pg_roles granted_role ON granted_role.oid = m.roleid
+           WHERE member_role.rolname = :'CROWLER_DB_USER'
+             AND (granted_role.rolsuper OR granted_role.rolcreaterole)
+       ) AS db_shared_role_no_admin_membership,
+       (
+           NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'CROWLER_DB_USER')
+           OR EXISTS (
+               SELECT 1
+               FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = 'public'
+                 AND c.relname IN ('sources', 'dbschemaversion')
+                 AND pg_get_userbyid(c.relowner) = :'CROWLER_DB_USER'
+           )
+           OR :'DB_REUSE_EXISTING_ROLE'::boolean
+           OR :'DB_ROTATE_ROLE_PASSWORD'::boolean
+       ) AS db_shared_role_reusable
+\gset
+
+\if :db_shared_target_ok
+\else
+\echo 'CROWler database setup: shared mode target must match POSTGRES_DB and must not be an administrative database'
+SELECT 1 / 0;
+\q
+\endif
+
+\if :db_shared_role_not_session_user
+\else
+\echo 'CROWler database setup: shared mode requires an administrative setup session distinct from the CROWler runtime role'
+SELECT 1 / 0;
+\q
+\endif
+
+\if :db_shared_role_unprivileged
+\else
+\echo 'CROWler database setup: shared mode refuses a superuser, CREATEROLE, CREATEDB, replication or BYPASSRLS runtime role'
+SELECT 1 / 0;
+\q
+\endif
+
+\if :db_shared_role_no_admin_membership
+\else
+\echo 'CROWler database setup: shared mode refuses a runtime role that is a member of an administrative role'
+SELECT 1 / 0;
+\q
+\endif
+
+\if :db_shared_role_reusable
+\else
+\echo 'CROWler database setup: shared mode refuses an existing role that is not the CROWler owner; set CROWLER_DB_REUSE_EXISTING_ROLE=yes to reuse a pre-provisioned role'
+SELECT 1 / 0;
+\q
+\endif
+\endif
+
+-- Serialize concurrent installers on the same database. A session advisory
+-- lock is released automatically if this psql session exits or the
+-- setup fails, so a crashed run cannot leave a permanent lock behind.
+SELECT pg_advisory_lock(hashtext('thecrowler:postgresql-setup')::bigint);
+
+CREATE OR REPLACE FUNCTION pg_temp.manage_user(
+    crowler_db_user text,
+    crowler_db_password text,
+    shared_mode boolean,
+    allow_existing boolean,
+    rotate_password boolean
+)
+RETURNS void AS
+$$
+DECLARE
+    role_exists boolean;
+    owns_crowler_objects boolean;
+BEGIN
+    SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = crowler_db_user)
+      INTO role_exists;
+
+    IF NOT role_exists THEN
+        -- Use identifier quoting so reserved words, case and spaces cannot
+        -- change the role that is created.
+        EXECUTE format('CREATE USER %I WITH ENCRYPTED PASSWORD %L',
+                       crowler_db_user, crowler_db_password);
+        RETURN;
+    END IF;
+
+    IF NOT shared_mode THEN
+        -- Historical dedicated-container behaviour: an existing runtime role
+        -- is managed by the bootstrap, including its password.
+        EXECUTE format('ALTER USER %I WITH ENCRYPTED PASSWORD %L',
+                       crowler_db_user, crowler_db_password);
+        RETURN;
+    END IF;
+
+    IF rotate_password THEN
+        EXECUTE format('ALTER USER %I WITH ENCRYPTED PASSWORD %L',
+                       crowler_db_user, crowler_db_password);
+        RETURN;
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname IN ('sources', 'dbschemaversion')
+          AND pg_get_userbyid(c.relowner) = crowler_db_user
+    ) INTO owns_crowler_objects;
+
+    IF allow_existing OR owns_crowler_objects THEN
+        -- Reuse a pre-provisioned dedicated role without changing its
+        -- credentials. The caller explicitly selected shared mode.
+        RETURN;
+    END IF;
+
+    RAISE EXCEPTION
+        'shared mode refuses existing role % because it is not the CROWler owner; set CROWLER_DB_REUSE_EXISTING_ROLE=yes to reuse a pre-provisioned role',
+        crowler_db_user;
+END;
+$$ LANGUAGE plpgsql;
+
+-- This file is the clean-install bootstrap, not a general migration runner.
+-- Refuse partial, older and newer CROWler databases before creating anything.
+-- An existing current (1.18) schema may be replayed idempotently.
+DO $$
+DECLARE
+    current_version text;
+BEGIN
+    IF to_regclass('public.dbschemaversion') IS NOT NULL THEN
+        SELECT version INTO current_version
+        FROM dbschemaversion
+        WHERE is_current
+        LIMIT 1;
+
+        IF current_version IS NULL THEN
+            RAISE EXCEPTION
+                'CROWler bootstrap refused: DBSchemaVersion exists but has no current marker; run the supported migration/repair procedure';
+        END IF;
+        IF current_version <> '1.18' THEN
+            RAISE EXCEPTION
+                'CROWler bootstrap refused: database schema is %, expected 1.18. Stop the old writers and apply the supported migrations; do not replay the clean-install bootstrap.',
+                current_version;
+        END IF;
+    ELSIF to_regclass('public.sources') IS NOT NULL THEN
+        RAISE EXCEPTION
+            'CROWler bootstrap refused: partial CROWler objects exist without a DBSchemaVersion marker; run the supported repair/migration procedure';
+    END IF;
+END $$;
+
+\if :db_shared_mode
+-- Shared mode must not run schema DDL before the runtime role is known to be
+-- safe to create or reuse. pg_temp keeps this helper out of the persistent
+-- schema even when the role policy rejects the install.
+SELECT pg_temp.manage_user(
+    :'CROWLER_DB_USER',
+    :'CROWLER_DB_PASSWORD',
+    :'db_shared_mode'::boolean,
+    :'DB_REUSE_EXISTING_ROLE'::boolean,
+    :'DB_ROTATE_ROLE_PASSWORD'::boolean
+);
+\endif
+
 --------------------------------------------------------------------------------
 -- Helper functions
 
@@ -127,14 +339,14 @@ CREATE TABLE IF NOT EXISTS DBSchemaVersion (
 DO $$
 BEGIN
     IF NOT EXISTS (
-        SELECT 1 FROM DBSchemaVersion WHERE version = '1.17'
+        SELECT 1 FROM DBSchemaVersion WHERE version = '1.18'
     ) THEN
         INSERT INTO DBSchemaVersion (version, description)
-        VALUES ('1.17', 'CROWler DB schema version 1.17');
+        VALUES ('1.18', 'CROWler DB schema version 1.18');
     END IF;
 END
 $$;
-UPDATE DBSchemaVersion SET is_current = (version = '1.17');
+UPDATE DBSchemaVersion SET is_current = (version = '1.18');
 CREATE UNIQUE INDEX IF NOT EXISTS uq_dbschemaversion_one_current
     ON DBSchemaVersion (is_current) WHERE is_current = TRUE;
 ----------------------------------------------------------------
@@ -2457,7 +2669,7 @@ CREATE TABLE IF NOT EXISTS TimeSeriesDimensionSlots (
 CREATE TABLE IF NOT EXISTS DatabaseWriterCompatibility (
     lock_id INTEGER PRIMARY KEY CHECK(lock_id = 1), writer_generation TEXT NOT NULL
 );
-INSERT INTO DatabaseWriterCompatibility(lock_id,writer_generation) VALUES (1,'verified-ownership-v1.17')
+INSERT INTO DatabaseWriterCompatibility(lock_id,writer_generation) VALUES (1,'verified-ownership-v1.18')
 ON CONFLICT (lock_id) DO UPDATE SET writer_generation=EXCLUDED.writer_generation;
 
 CREATE TABLE IF NOT EXISTS TimeSeriesAggregates (
@@ -3966,98 +4178,108 @@ END;
 $$
 LANGUAGE plpgsql;
 
--- Creates a new user
-CREATE OR REPLACE FUNCTION manage_user(crowler_db_user text, crowler_db_password text)
-RETURNS void AS
-$$
-BEGIN
-   -- Check if the user already exists
-   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = crowler_db_user) THEN
-      -- If the user exists, alter the user and change the password
-      EXECUTE 'ALTER USER ' || crowler_db_user || ' WITH ENCRYPTED PASSWORD ' || quote_literal(crowler_db_password);
-   ELSE
-      -- If the user does not exist, create the user
-      EXECUTE 'CREATE USER ' || crowler_db_user || ' WITH ENCRYPTED PASSWORD ' || quote_literal(crowler_db_password);
-   END IF;
-END;
-$$ LANGUAGE plpgsql;
-
-SELECT manage_user(:'CROWLER_DB_USER', :'CROWLER_DB_PASSWORD');
+-- Dedicated mode keeps its historical role-management order.
+\if :db_tuning_cluster
+-- Dedicated mode preserves the historical order: schema first, then role
+-- password management. Shared mode provisions or validates the role before
+-- schema DDL so a role collision cannot leave a partial schema.
+SELECT pg_temp.manage_user(
+    :'CROWLER_DB_USER',
+    :'CROWLER_DB_PASSWORD',
+    :'db_shared_mode'::boolean,
+    :'DB_REUSE_EXISTING_ROLE'::boolean,
+    :'DB_ROTATE_ROLE_PASSWORD'::boolean
+);
+\endif
 
 -- Grants permissions to the user on the :"POSTGRES_DB" database
-GRANT CONNECT ON DATABASE :"POSTGRES_DB" TO :CROWLER_DB_USER;
-GRANT USAGE ON SCHEMA public TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :CROWLER_DB_USER;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO :CROWLER_DB_USER;
-ALTER ROLE :CROWLER_DB_USER SET search_path TO public;
-ALTER TABLE searchindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE keywordindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sourceownerindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sourceinformationseedindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE informationseed OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sourcesearchindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE webobjectsindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE metatagsindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE netinfoindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE httpinfoindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE netinfo OWNER TO :CROWLER_DB_USER;
-ALTER TABLE httpinfo OWNER TO :CROWLER_DB_USER;
-ALTER TABLE webobjects OWNER TO :CROWLER_DB_USER;
-ALTER TABLE metatags OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sources OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sourceownership OWNER TO :CROWLER_DB_USER;
-ALTER TABLE crawlapprovals OWNER TO :CROWLER_DB_USER;
-ALTER TABLE crawlproposals OWNER TO :CROWLER_DB_USER;
-ALTER TABLE owners OWNER TO :CROWLER_DB_USER;
-ALTER TABLE screenshots OWNER TO :CROWLER_DB_USER;
-ALTER TABLE keywords OWNER TO :CROWLER_DB_USER;
-ALTER TABLE events OWNER TO :CROWLER_DB_USER;
-ALTER TABLE categories OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sessions OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sourcesessionindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE sourcecategoryindex OWNER TO :CROWLER_DB_USER;
-ALTER TABLE ownerrelationships OWNER TO :CROWLER_DB_USER;
-ALTER TABLE dbschemaversion OWNER TO :CROWLER_DB_USER;
-ALTER TABLE status OWNER TO :CROWLER_DB_USER;
-ALTER TABLE memory OWNER TO :CROWLER_DB_USER;
-ALTER TABLE objectattributes OWNER TO :CROWLER_DB_USER;
-ALTER TABLE entities OWNER TO :CROWLER_DB_USER;
-ALTER TABLE entitymemberships OWNER TO :CROWLER_DB_USER;
-ALTER TABLE correlationrules OWNER TO :CROWLER_DB_USER;
-ALTER TABLE objectcorrelations OWNER TO :CROWLER_DB_USER;
-ALTER TABLE eventschedules OWNER TO :CROWLER_DB_USER;
-ALTER TABLE timeseriesmetrics OWNER TO :CROWLER_DB_USER;
-ALTER TABLE timeseriesobservations OWNER TO :CROWLER_DB_USER;
-ALTER TABLE timeseriesaggregates OWNER TO :CROWLER_DB_USER;
-ALTER TABLE entityobservationbackfillcheckpoints OWNER TO :CROWLER_DB_USER;
-ALTER TABLE emailmailboxstate OWNER TO :CROWLER_DB_USER;
-ALTER TABLE emailmessagestate OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesMetrics OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesObservations OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesActiveSeries OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesActiveDimensionValues OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesSeriesSlots OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesDimensionSlots OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesCardinalityTokens OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesObservationSeries OWNER TO :CROWLER_DB_USER;
-ALTER TABLE TimeSeriesObservationDimensions OWNER TO :CROWLER_DB_USER;
+GRANT CONNECT ON DATABASE :"POSTGRES_DB" TO :"CROWLER_DB_USER";
+GRANT USAGE ON SCHEMA public TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"CROWLER_DB_USER";
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO :"CROWLER_DB_USER";
+\if :db_tuning_cluster
+ALTER ROLE :"CROWLER_DB_USER" SET search_path TO public;
+\else
+ALTER ROLE :"CROWLER_DB_USER" IN DATABASE :"POSTGRES_DB" SET search_path TO public;
+\endif
+ALTER TABLE searchindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE keywordindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sourceownerindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sourceinformationseedindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE informationseed OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sourcesearchindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE webobjectsindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE metatagsindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE netinfoindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE httpinfoindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE netinfo OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE httpinfo OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE webobjects OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE metatags OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sources OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sourceownership OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE crawlapprovals OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE crawlproposals OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE owners OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE screenshots OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE keywords OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE events OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE categories OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sessions OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sourcesessionindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE sourcecategoryindex OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE ownerrelationships OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE dbschemaversion OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE status OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE memory OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE objectattributes OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE entities OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE entitymemberships OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE correlationrules OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE objectcorrelations OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE eventschedules OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE timeseriesmetrics OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE timeseriesobservations OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE timeseriesaggregates OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE entityobservationbackfillcheckpoints OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE emailmailboxstate OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE emailmessagestate OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesMetrics OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesObservations OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesActiveSeries OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesActiveDimensionValues OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesSeriesSlots OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesDimensionSlots OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesCardinalityTokens OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesObservationSeries OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE TimeSeriesObservationDimensions OWNER TO :"CROWLER_DB_USER";
 
 -- Grants permissions to the user on the :"POSTGRES_DB" database
 SELECT grant_sequence_permissions('public', :'CROWLER_DB_USER');
 
 -- Grant permissions to the user on the pg_notify table
-GRANT USAGE ON SCHEMA public TO :CROWLER_DB_USER;
---GRANT SELECT ON pg_notify TO :CROWLER_DB_USER;
+GRANT USAGE ON SCHEMA public TO :"CROWLER_DB_USER";
+--GRANT SELECT ON pg_notify TO :"CROWLER_DB_USER";
 -- Ensure the user can execute the notify function
-GRANT EXECUTE ON FUNCTION notify_new_event() TO :CROWLER_DB_USER;
+GRANT EXECUTE ON FUNCTION notify_new_event() TO :"CROWLER_DB_USER";
 
 -- Grant permissions on the schema and events table
-GRANT USAGE ON SCHEMA public TO :CROWLER_DB_USER;
-GRANT INSERT, SELECT ON events TO :CROWLER_DB_USER;
+GRANT USAGE ON SCHEMA public TO :"CROWLER_DB_USER";
+GRANT INSERT, SELECT ON events TO :"CROWLER_DB_USER";
 
 --------------------------------------------------------------------------------
 -- DB Parameters tuning
+-- Three explicit modes:
+--   on / cluster: apply all seven historical dedicated-cluster settings and
+--                 reload the server configuration;
+--   local:        apply only the settings PostgreSQL accepts per database.
+--                 shared_buffers, autovacuum_work_mem, max_wal_size and
+--                 max_connections have postmaster/sighup scope and cannot be
+--                 set for one database, so they are left untouched;
+--   off:          skip every tuning statement (shared cluster).
+-- Schema, roles and grants are installed in all modes.
 
+\if :db_tuning_cluster
 ALTER SYSTEM SET shared_buffers = :'DB_SHARED_BUFFERS';
 ALTER SYSTEM SET work_mem = :'DB_WORK_MEM';
 ALTER SYSTEM SET maintenance_work_mem = :'DB_MAINTENANCE_WORK_MEM';
@@ -4067,6 +4289,18 @@ ALTER SYSTEM SET max_wal_size = :'DB_MAX_WAL_SIZE';
 ALTER SYSTEM SET max_connections = :'DB_MAX_CONNECTIONS';
 
 SELECT pg_reload_conf();
+\endif
+
+\if :db_tuning_local
+ALTER DATABASE :"POSTGRES_DB" SET work_mem = :'DB_WORK_MEM';
+ALTER DATABASE :"POSTGRES_DB" SET maintenance_work_mem = :'DB_MAINTENANCE_WORK_MEM';
+ALTER DATABASE :"POSTGRES_DB" SET effective_cache_size = :'DB_EFFECTIVE_CACHE_SIZE';
+\echo 'CROWler database setup: database-local tuning applied (work_mem, maintenance_work_mem, effective_cache_size)'
+\endif
+
+\if :db_tuning_off
+\echo 'CROWler database setup: database tuning skipped (DB_TUNING=off)'
+\endif
 
 --------------------------------------------------------------------------------
 -- BEGIN SOURCE CRAWL ATTEMPT (schema 1.17)
@@ -4192,7 +4426,7 @@ END;
 $$ LANGUAGE plpgsql;
 ALTER FUNCTION set_source_crawl_claim_mode(TEXT) OWNER TO CURRENT_USER;
 REVOKE ALL ON FUNCTION set_source_crawl_claim_mode(TEXT) FROM PUBLIC;
-REVOKE ALL ON FUNCTION set_source_crawl_claim_mode(TEXT) FROM :CROWLER_DB_USER;
+REVOKE ALL ON FUNCTION set_source_crawl_claim_mode(TEXT) FROM :"CROWLER_DB_USER";
 
 
 INSERT INTO SchemaCapabilities (capability, applied_at, applied_by, checksum, details)
@@ -4205,11 +4439,11 @@ ON CONFLICT (capability) DO UPDATE
         checksum = EXCLUDED.checksum,
         details = EXCLUDED.details;
 -- END SOURCE CRAWL ATTEMPT (schema 1.17)
-GRANT SELECT, INSERT, UPDATE ON SourceCrawlAttempts TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON SourceCrawlClaims TO :CROWLER_DB_USER;
-GRANT SELECT ON SourceCrawlClaimPolicy TO :CROWLER_DB_USER;
-REVOKE INSERT, UPDATE, DELETE ON SourceCrawlClaimPolicy FROM :CROWLER_DB_USER;
-REVOKE DELETE ON SourceCrawlAttempts, SourceCrawlClaims FROM :CROWLER_DB_USER;
+GRANT SELECT, INSERT, UPDATE ON SourceCrawlAttempts TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON SourceCrawlClaims TO :"CROWLER_DB_USER";
+GRANT SELECT ON SourceCrawlClaimPolicy TO :"CROWLER_DB_USER";
+REVOKE INSERT, UPDATE, DELETE ON SourceCrawlClaimPolicy FROM :"CROWLER_DB_USER";
+REVOKE DELETE ON SourceCrawlAttempts, SourceCrawlClaims FROM :"CROWLER_DB_USER";
 
 
 -- WP-04C2-B additive MCP mutation persistence capability (schema 1.17).
@@ -4800,38 +5034,38 @@ CREATE TABLE IF NOT EXISTS SchemaCapabilities (
         CHECK (checksum ~ '^[0-9a-f]{64}$')
 );
 
-ALTER TABLE MCPMutationProposals OWNER TO :CROWLER_DB_USER;
-ALTER TABLE MCPMutationApprovals OWNER TO :CROWLER_DB_USER;
-ALTER TABLE MCPMutationDispatchAttempts OWNER TO :CROWLER_DB_USER;
-ALTER TABLE MCPMutationAudit OWNER TO :CROWLER_DB_USER;
-ALTER TABLE MCPMutationRunQuota OWNER TO :CROWLER_DB_USER;
-ALTER TABLE MCPMutationPrincipalQuota OWNER TO :CROWLER_DB_USER;
-ALTER TABLE SchemaCapabilities OWNER TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON MCPMutationProposals TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON MCPMutationApprovals TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON MCPMutationDispatchAttempts TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON MCPMutationAudit TO :CROWLER_DB_USER;
-GRANT USAGE, SELECT ON SEQUENCE MCPMutationAudit_event_id_seq TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON MCPMutationRunQuota TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON MCPMutationPrincipalQuota TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON SchemaCapabilities TO :CROWLER_DB_USER;
+ALTER TABLE MCPMutationProposals OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE MCPMutationApprovals OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE MCPMutationDispatchAttempts OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE MCPMutationAudit OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE MCPMutationRunQuota OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE MCPMutationPrincipalQuota OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE SchemaCapabilities OWNER TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON MCPMutationProposals TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON MCPMutationApprovals TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON MCPMutationDispatchAttempts TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON MCPMutationAudit TO :"CROWLER_DB_USER";
+GRANT USAGE, SELECT ON SEQUENCE MCPMutationAudit_event_id_seq TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON MCPMutationRunQuota TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON MCPMutationPrincipalQuota TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON SchemaCapabilities TO :"CROWLER_DB_USER";
 
-ALTER TABLE AgentGoalRuns OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunTools OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunSources OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunWork OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunEvidence OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunVerificationEvidence OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunAuditRefs OWNER TO :CROWLER_DB_USER;
-ALTER TABLE AgentGoalRunTransitions OWNER TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE ON AgentGoalRuns TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON AgentGoalRunTools TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON AgentGoalRunSources TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT, UPDATE, DELETE ON AgentGoalRunWork TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON AgentGoalRunEvidence TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON AgentGoalRunVerificationEvidence TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON AgentGoalRunAuditRefs TO :CROWLER_DB_USER;
-GRANT SELECT, INSERT ON AgentGoalRunTransitions TO :CROWLER_DB_USER;
+ALTER TABLE AgentGoalRuns OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunTools OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunSources OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunWork OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunEvidence OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunVerificationEvidence OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunAuditRefs OWNER TO :"CROWLER_DB_USER";
+ALTER TABLE AgentGoalRunTransitions OWNER TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE ON AgentGoalRuns TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON AgentGoalRunTools TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON AgentGoalRunSources TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT, UPDATE, DELETE ON AgentGoalRunWork TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON AgentGoalRunEvidence TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON AgentGoalRunVerificationEvidence TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON AgentGoalRunAuditRefs TO :"CROWLER_DB_USER";
+GRANT SELECT, INSERT ON AgentGoalRunTransitions TO :"CROWLER_DB_USER";
 
 INSERT INTO SchemaCapabilities (capability, applied_at, applied_by, checksum, details)
 VALUES ('mcp-mutation-authorization-v1', CURRENT_TIMESTAMP, 'migration',
@@ -4842,3 +5076,5 @@ ON CONFLICT (capability) DO UPDATE
         applied_by = EXCLUDED.applied_by,
         checksum = EXCLUDED.checksum,
         details = EXCLUDED.details;
+
+SELECT pg_advisory_unlock(hashtext('thecrowler:postgresql-setup')::bigint);

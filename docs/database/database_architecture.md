@@ -108,10 +108,12 @@ all. The v1.17 migration files create
 `SourceOwnership` on every backend and `CrawlApprovals` on PostgreSQL/SQLite,
 then advance both `DBSchemaVersion` and `DatabaseWriterCompatibility`.
 
-`RequiredSchemaVersion` is `1.17` and `WriterGeneration` is
-`verified-ownership-v1.17`. The upgrade procedure is: stop every old writer,
-apply migrations through v1.17, verify the current version and writer generation,
-then start only v1.17-compatible services. The v1.17 migration is additive: it
+`RequiredSchemaVersion` is `1.18` and `WriterGeneration` is
+`verified-ownership-v1.18`. The 1.18 migration is a release marker: it adds no
+table, column or index and verifies the complete 1.17 contract before advancing
+both markers. The upgrade procedure is: stop every old writer, apply migrations
+through v1.18, verify the current version and writer generation, then start only
+v1.18-compatible services. The v1.17 migration is additive: it
 creates verified ownership/approval tables, adds Information Seed
 claim/lease/retry columns and indexes, and installs the fenced claim function.
 It does not bulk-verify historical `usr_id` values.
@@ -141,7 +143,7 @@ returns no rows so old workers cannot create an unfenced claim.
 
 The optional objects are absent from MySQL. They are not required by ordinary
 startup and are not applied automatically. Operators apply the same-version
-development addon manually or use a fresh v1.17 install/v1.16 -> v1.17
+development addon manually or use a fresh v1.18 install or the v1.16 -> v1.17 migration
 migration. The capability marker is `source-crawl-attempt-v1`; no crawler or
 agent caller uses the claim API in this phase.
 
@@ -502,7 +504,7 @@ The backfill deliberately does **not** update `TimeSeriesAggregates`. Its result
 
 `TimeSeriesMetrics`, `TimeSeriesObservations`, `TimeSeriesAggregates`, `TimeSeriesAggregationRuns`, and `EntityObservationBackfillCheckpoints` implement the v1 analytical projection for PostgreSQL, MySQL and SQLite schemas (MySQL is reference-only in 2.3.0). Search and discovery tables remain authoritative; aggregate rows can be rebuilt from retained observations, and entity backfill updates raw scope before explicit reaggregation.
 
-Scheduled retention is opt-in in 2.3.1 and remains inside schema 1.17. Raw deletion uses the metric's selected time basis and the same transactional cardinality accounting as insertion. The existing `TimeSeriesAggregationRuns` table also stores per-metric `timeseries-retention:v1:<metric_id>` watermarks after the first physical raw deletion; an explicit aggregate rebuild that starts before a watermark is refused or omitted so aggregates are never replaced from incomplete history.
+Scheduled retention is opt-in in 2.3.1 and remains inside schema 1.17; the 2.3.2 release gate advances the markers to 1.18 without changing these objects. Raw deletion uses the metric's selected time basis and the same transactional cardinality accounting as insertion. The existing `TimeSeriesAggregationRuns` table also stores per-metric `timeseries-retention:v1:<metric_id>` watermarks after the first physical raw deletion; an explicit aggregate rebuild that starts before a watermark is refused or omitted so aggregates are never replaced from incomplete history.
 
 PostgreSQL cardinality admission does not lock `TimeSeriesMetrics`. Existing
 series use lock-free active-accounting lookups; a potentially new series or

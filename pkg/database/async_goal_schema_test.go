@@ -151,7 +151,7 @@ func TestAsyncGoalPersistenceSQLiteAddonPreservesData(t *testing.T) {
 	if err := raw.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
 		t.Fatalf("read SQLite writer generation: %v", err)
 	}
-	if version != "1.17" || generation != WriterGeneration {
+	if version != RequiredSchemaVersion || generation != WriterGeneration {
 		t.Fatalf("addon changed markers version=%q generation=%q", version, generation)
 	}
 	if _, err := raw.Exec(`DROP TABLE AgentGoalRunTools;
@@ -192,6 +192,13 @@ func TestAsyncGoalPersistenceSQLiteMigrationConverges(t *testing.T) {
 	if _, err := raw.Exec(string(migration)); err != nil {
 		t.Fatalf("apply SQLite v1.17 migration: %v", err)
 	}
+	release, err := os.ReadFile("db_migrations/sqlite-migration-v1.18.sqlite3")
+	if err != nil {
+		t.Fatalf("read SQLite v1.18 migration: %v", err)
+	}
+	if _, err := raw.Exec(string(release)); err != nil {
+		t.Fatalf("apply SQLite v1.18 migration: %v", err)
+	}
 	var version, generation string
 	if err := raw.QueryRow(`SELECT version FROM DBSchemaVersion WHERE is_current=1`).Scan(&version); err != nil {
 		t.Fatalf("read migrated schema version: %v", err)
@@ -199,7 +206,7 @@ func TestAsyncGoalPersistenceSQLiteMigrationConverges(t *testing.T) {
 	if err := raw.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
 		t.Fatalf("read migrated writer generation: %v", err)
 	}
-	if version != "1.17" || generation != WriterGeneration {
+	if version != RequiredSchemaVersion || generation != WriterGeneration {
 		t.Fatalf("migration markers version=%q generation=%q", version, generation)
 	}
 	if err := CheckAsyncGoalPersistenceSchema(ctx, &handler); err != nil {
@@ -315,32 +322,33 @@ func TestAsyncGoalPersistenceCanonicalDDLConverges(t *testing.T) {
 		"db_migrations/sqlite-migration-v1.17.sqlite3",
 		"db_migrations/sqlite-agent-goal-v1.17.sqlite3",
 	}
+	normalizeRole := func(block string) string {
+		return strings.ReplaceAll(block, `:"CROWLER_DB_USER"`, `:CROWLER_DB_USER`)
+	}
 	for _, files := range [][]string{postgresFiles, sqliteFiles} {
-		want := asyncGoalDDLBlock(t, files[0])
+		want := normalizeRole(asyncGoalDDLBlock(t, files[0]))
 		for _, file := range files[1:] {
-			if got := asyncGoalDDLBlock(t, file); got != want {
+			if got := normalizeRole(asyncGoalDDLBlock(t, file)); got != want {
 				t.Errorf("%s goal DDL differs from %s", file, files[0])
 			}
 		}
 	}
 }
 
-func TestAsyncGoalPersistenceKeepsSchema117(t *testing.T) {
+func TestAsyncGoalPersistenceCurrentSchema(t *testing.T) {
 	t.Parallel()
 
-	if RequiredSchemaVersion != "1.17" {
-		t.Fatalf("RequiredSchemaVersion = %q, want 1.17", RequiredSchemaVersion)
+	if RequiredSchemaVersion != "1.18" {
+		t.Fatalf("RequiredSchemaVersion = %q, want 1.18", RequiredSchemaVersion)
 	}
-	if WriterGeneration != "verified-ownership-v1.17" {
-		t.Fatalf("WriterGeneration = %q, want verified-ownership-v1.17", WriterGeneration)
+	if WriterGeneration != "verified-ownership-v1.18" {
+		t.Fatalf("WriterGeneration = %q, want verified-ownership-v1.18", WriterGeneration)
 	}
 	files := []string{
 		"postgresql-setup.pgsql", "sqlite-setup.sqlite3", "mysql-setup.mysql",
-		"db_migrations/postgresql-migration-v1.17.pgsql",
-		"db_migrations/sqlite-migration-v1.17.sqlite3",
-		"db_migrations/mysql-migration-v1.17.mysql",
-		"db_migrations/postgresql-agent-goal-v1.17.pgsql",
-		"db_migrations/sqlite-agent-goal-v1.17.sqlite3",
+		"db_migrations/postgresql-migration-v1.18.pgsql",
+		"db_migrations/sqlite-migration-v1.18.sqlite3",
+		"db_migrations/mysql-migration-v1.18.mysql",
 	}
 	for _, file := range files {
 		content, err := os.ReadFile(file)
@@ -348,23 +356,35 @@ func TestAsyncGoalPersistenceKeepsSchema117(t *testing.T) {
 			t.Fatalf("read %s: %v", file, err)
 		}
 		text := string(content)
-		for _, forbidden := range []string{"'1.18'", "\"1.18\"", "'1.19'", "\"1.19\"", "'2.0'", "\"2.0\""} {
+		if !strings.Contains(text, "1.18") {
+			t.Errorf("%s does not advertise the current schema", file)
+		}
+		for _, forbidden := range []string{"'1.19'", "\"1.19\"", "'2.0'", "\"2.0\""} {
 			if strings.Contains(text, forbidden) {
-				t.Errorf("%s advertises schema version beyond 1.17: %s", file, forbidden)
+				t.Errorf("%s advertises schema version beyond 1.18: %s", file, forbidden)
 			}
 		}
 	}
-	mysqlFiles := []string{"mysql-setup.mysql", "db_migrations/mysql-migration-v1.17.mysql"}
-	for _, file := range mysqlFiles {
+	for _, file := range []string{
+		"db_migrations/postgresql-agent-goal-v1.17.pgsql",
+		"db_migrations/sqlite-agent-goal-v1.17.sqlite3",
+	} {
 		content, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
 		text := string(content)
-		if !strings.Contains(text, "1.17") {
-			t.Errorf("%s no longer advertises schema 1.17", file)
+		if strings.Contains(text, "UPDATE DBSchemaVersion") ||
+			strings.Contains(text, "UPDATE DatabaseWriterCompatibility") {
+			t.Errorf("%s must not change schema or writer markers", file)
 		}
-		if strings.Contains(text, "AgentGoalRun") {
+	}
+	for _, file := range []string{"mysql-setup.mysql", "db_migrations/mysql-migration-v1.18.mysql"} {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if strings.Contains(string(content), "AgentGoalRun") {
 			t.Errorf("%s unexpectedly advertises asynchronous goal persistence", file)
 		}
 	}
@@ -389,9 +409,9 @@ func TestAsyncGoalPersistenceMySQLIsUnsupported(t *testing.T) {
 func TestAsyncGoalPersistenceReadinessDoesNotAffectStartup(t *testing.T) {
 	t.Parallel()
 
-	handler := startupFixture(t, "1.17", true, WriterGeneration)
+	handler := startupFixture(t, RequiredSchemaVersion, true, WriterGeneration)
 	if err := CheckStartupCompatibility(context.Background(), handler); err != nil {
-		t.Fatalf("ordinary 1.17 startup rejected: %v", err)
+		t.Fatalf("ordinary current-schema startup rejected: %v", err)
 	}
 	if err := CheckAsyncGoalPersistenceSchema(context.Background(), &handler); !errors.Is(err, ErrAsyncGoalPersistenceSchemaUnavailable) {
 		t.Fatalf("goal readiness error = %v, want unavailable", err)

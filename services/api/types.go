@@ -36,6 +36,17 @@ type ConsoleResponse struct {
 	Message string `json:"message" yaml:"message"`
 }
 
+// AddSourceResponse is the additive success shape for /v1/source/add.
+// Message remains unchanged for old clients; source_id and source_uid are
+// returned only after the source mutation committed. source_uid is the stable
+// 64-hex identifier derived from the persisted source name and URL; source_id
+// is the canonical BIGINT row identity.
+type AddSourceResponse struct {
+	Message   string `json:"message" yaml:"message"`
+	SourceID  uint64 `json:"source_id,omitempty" yaml:"source_id,omitempty"`
+	SourceUID string `json:"source_uid,omitempty" yaml:"source_uid,omitempty"`
+}
+
 // InformationSeedConfigProvidersResponse represents configured information-seed provider names.
 type InformationSeedConfigProvidersResponse struct {
 	Message   string   `json:"message"`

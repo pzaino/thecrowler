@@ -1,0 +1,70 @@
+-- ============================================================================
+-- CROWler schema migration: 1.17 -> 1.18 (MySQL / MariaDB)
+-- ============================================================================
+-- Target: schema 1.18, writer generation verified-ownership-v1.18.
+-- Source: an existing 1.17 database, or 1.18 for a repeatable re-run.
+-- Prerequisite: every earlier MySQL migration, in order (1.08, 1.09, 1.11,
+-- 1.13, 1.14, 1.15, 1.16, 1.17). This file alone does not upgrade an older
+-- database.
+--
+-- RUNTIME SUPPORT: NOT AVAILABLE in 2.3.x. pkg/database.NewHandler() rejects
+-- database.type "mysql", and the MySQL handler is commented out in this source
+-- tree for licensing reasons. This script is shipped for reference and future
+-- work: do not deploy 2.3.x on MySQL or MariaDB.
+--
+-- 1.18 is the 2.3.2 release schema gate. No table, column or index is added;
+-- the existing 1.17 objects are unchanged.
+--
+-- MySQL commits DDL implicitly and has no transactional migration rollback.
+-- Back up first. The guard procedure fails before the marker update when the
+-- database is not a complete 1.17 schema.
+--
+-- GUI: many raw-SQL panels do not understand DELIMITER. Use a script runner
+-- that does, or execute the CREATE PROCEDURE and CALL statements as separate
+-- single statements without the DELIMITER lines.
+--
+-- Postchecks:
+--   SELECT version FROM DBSchemaVersion WHERE is_current = 1;              -- 1.18
+--   SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1;
+--                                                               -- verified-ownership-v1.18
+-- ============================================================================
+
+DELIMITER //
+
+DROP PROCEDURE IF EXISTS check_crowler_v118_schema//
+CREATE PROCEDURE check_crowler_v118_schema()
+BEGIN
+    DECLARE current_version VARCHAR(16);
+    DECLARE ownership_table INT DEFAULT 0;
+
+    SELECT version INTO current_version
+    FROM DBSchemaVersion
+    WHERE is_current = 1
+    LIMIT 1;
+
+    SELECT COUNT(*) INTO ownership_table
+    FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+      AND lower(table_name) = 'sourceownership';
+
+    IF current_version IS NULL
+       OR current_version NOT IN ('1.17', '1.18')
+       OR ownership_table = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'v1.18 requires a complete 1.17 schema';
+    END IF;
+END//
+
+DELIMITER ;
+
+CALL check_crowler_v118_schema();
+DROP PROCEDURE IF EXISTS check_crowler_v118_schema;
+
+UPDATE DBSchemaVersion SET is_current = FALSE;
+INSERT INTO DBSchemaVersion(version, description, is_current)
+VALUES ('1.18', 'CROWler 2.3.2 integration release schema', TRUE)
+ON DUPLICATE KEY UPDATE description = VALUES(description), is_current = TRUE;
+
+INSERT INTO DatabaseWriterCompatibility(lock_id, writer_generation)
+VALUES (1, 'verified-ownership-v1.18')
+ON DUPLICATE KEY UPDATE writer_generation = VALUES(writer_generation);

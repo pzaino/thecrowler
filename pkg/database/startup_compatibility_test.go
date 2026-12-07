@@ -61,35 +61,35 @@ func startupFixtureWithForeignKeys(t *testing.T, version string, complete bool, 
 	return &SQLiteHandler{db: db, dbms: DBSQLiteStr}
 }
 
-func TestStartupCompatibilityRejectsV116(t *testing.T) {
-	err := CheckStartupCompatibility(context.Background(), startupFixture(t, "1.16", true, WriterGeneration))
-	if err == nil || !strings.Contains(err.Error(), "required schema=1.17") || !strings.Contains(err.Error(), "detected schema=1.16") || !strings.Contains(err.Error(), "stop all old writers") {
+func TestStartupCompatibilityRejectsOldSchema(t *testing.T) {
+	err := CheckStartupCompatibility(context.Background(), startupFixture(t, "1.17", true, WriterGeneration))
+	if err == nil || !strings.Contains(err.Error(), "required schema="+RequiredSchemaVersion) || !strings.Contains(err.Error(), "detected schema=1.17") || !strings.Contains(err.Error(), "stop all old writers") {
 		t.Fatalf("unexpected diagnostic: %v", err)
 	}
 }
 
-func TestStartupCompatibilityRejectsFalselyLabeledIncompleteV117(t *testing.T) {
-	err := CheckStartupCompatibility(context.Background(), startupFixture(t, "1.17", false, WriterGeneration))
+func TestStartupCompatibilityRejectsFalselyLabeledIncompleteCurrentSchema(t *testing.T) {
+	err := CheckStartupCompatibility(context.Background(), startupFixture(t, RequiredSchemaVersion, false, WriterGeneration))
 	if err == nil || !strings.Contains(err.Error(), "idx_ts_observation_dimensions_identity") {
 		t.Fatalf("unexpected diagnostic: %v", err)
 	}
 }
 
-func TestStartupCompatibilityAcceptsValidV117(t *testing.T) {
-	if err := CheckStartupCompatibility(context.Background(), startupFixture(t, "1.17", true, WriterGeneration)); err != nil {
+func TestStartupCompatibilityAcceptsValidCurrentSchema(t *testing.T) {
+	if err := CheckStartupCompatibility(context.Background(), startupFixture(t, RequiredSchemaVersion, true, WriterGeneration)); err != nil {
 		t.Fatalf("valid schema rejected: %v", err)
 	}
 }
 
 func TestStartupCompatibilityRejectsIncompatibleActiveWriterGeneration(t *testing.T) {
-	err := CheckStartupCompatibility(context.Background(), startupFixture(t, "1.17", true, "reservation-v1.14"))
+	err := CheckStartupCompatibility(context.Background(), startupFixture(t, RequiredSchemaVersion, true, "reservation-v1.14"))
 	if err == nil || !strings.Contains(err.Error(), `incompatible active writer generation "reservation-v1.14"`) {
 		t.Fatalf("unexpected diagnostic: %v", err)
 	}
 }
 
 func TestStartupCompatibilityRejectsDisabledSQLiteForeignKeys(t *testing.T) {
-	err := CheckStartupCompatibility(context.Background(), startupFixtureWithForeignKeys(t, "1.17", true, WriterGeneration, false))
+	err := CheckStartupCompatibility(context.Background(), startupFixtureWithForeignKeys(t, RequiredSchemaVersion, true, WriterGeneration, false))
 	if err == nil || !strings.Contains(err.Error(), "foreign_keys is disabled") {
 		t.Fatalf("disabled foreign_keys diagnostic: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestStartupCompatibilityRejectsSQLiteForeignKeyViolations(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw.SetMaxOpenConns(1)
-	for _, statement := range startupFixtureStatements("1.17", true, WriterGeneration) {
+	for _, statement := range startupFixtureStatements(RequiredSchemaVersion, true, WriterGeneration) {
 		if _, err := raw.Exec(statement); err != nil {
 			_ = raw.Close()
 			t.Fatalf("fixture statement %q: %v", statement, err)

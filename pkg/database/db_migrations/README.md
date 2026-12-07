@@ -16,11 +16,12 @@ The PostgreSQL v1.17 directory also ships
 `postgresql-migration-v1.17.gui-crowler.sql`, the mechanical GUI copy for the
 standard `crowler` role. It is regenerated from the canonical migration and
 guarded by `TestPostgresV117GUICrowlerArtifactMatchesCanonical`; do not edit it
-by hand.
+by hand. The v1.18 file has no `:CROWLER_DB_USER` token and therefore needs no
+GUI copy: submit it directly as one script on one connection.
 
-## Engine support in 2.3.0
+## Engine support in 2.3.2
 
-| Engine | 2.3.0 runtime | Migration SQL | Notes |
+| Engine | 2.3.2 runtime | Migration SQL | Notes |
 | --- | --- | --- | --- |
 | PostgreSQL | **supported (primary)** | `postgresql-migration-*.pgsql` | release target |
 | SQLite | **supported** | `sqlite-migration-*.sqlite3` | the runtime repairs the Information Seed claim columns after the SQL runs |
@@ -43,30 +44,38 @@ perform the operations in that engine's script:
   `CROWLER_DB_USER` must already exist; the migration does not create roles.
 - SQLite: write access to the database file, with no other writer active.
 - MySQL/MariaDB: DDL and routine privileges, if the scripts are used outside a
-  supported 2.3.0 runtime.
+  supported 2.3.x runtime.
 
 ## Version chain and markers
 
-Apply the files that exist, in version order. PostgreSQL ships 1.08 through 1.17.
+Apply the files that exist, in version order. PostgreSQL ships 1.08 through 1.18.
 SQLite and MySQL/MariaDB ship no 1.10 or 1.12 file; do not skip an existing file
 to compensate.
 
-A script only applies the change for the version it names. Running the v1.17 file
+A script only applies the change for the version it names. Running the v1.18 file
 alone does not upgrade an older database.
 
-The v1.17 migration finishes with:
+The v1.18 migration finishes with:
 
-- `DBSchemaVersion.version = '1.17'`;
-- `DatabaseWriterCompatibility.writer_generation = 'verified-ownership-v1.17'`.
+- `DBSchemaVersion.version = '1.18'`;
+- `DatabaseWriterCompatibility.writer_generation = 'verified-ownership-v1.18'`.
 
-The writer generation is part of the upgrade. A 1.16 database used
-`reservation-v1.15`; v1.17 writes `verified-ownership-v1.17`. Re-running v1.17 is
-idempotent, but it does not preserve the pre-1.17 writer marker. Stop every old
-writer before applying it, then start only v1.17-compatible services.
+It is a release gate: it verifies the complete 1.17 ownership and approval
+objects, then advances both markers. It adds no table, column, index, trigger or
+function. The 2.3.2 integration changes use 1.17 objects. Re-running v1.18 is
+idempotent. Stop every old writer before applying it, then start only
+v1.18-compatible services.
 
-Later sections describe the 1.17 contents and the optional add-ons.
+The v1.17 migration historically finished with `1.17` and
+`verified-ownership-v1.17`; an existing 1.16 database must apply v1.17 before
+v1.18. The writer generation is part of the upgrade. A 1.16 database used
+`reservation-v1.15`; v1.17 writes `verified-ownership-v1.17` and v1.18 writes
+`verified-ownership-v1.18`.
 
-Current schema target: **1.17**. The v1.17 migration adds verified source
+Later sections describe the 1.17 contents and the optional add-ons. The add-ons
+remain usable on a 1.18 database and do not change either marker.
+
+Current schema target: **1.18**. The v1.17 migration adds verified source
 ownership, durable approvals, and Information Seed claim fencing, lease
 heartbeats, explicit retry metadata and a bounded terminal exhausted state. The
 PostgreSQL migration is transactional and safe to re-run. SQLite uses runtime
@@ -79,8 +88,9 @@ tables (`AgentGoalRuns`, `AgentGoalRunTools`, `AgentGoalRunSources`,
 `AgentGoalRunWork`, `AgentGoalRunEvidence`,
 `AgentGoalRunVerificationEvidence`, `AgentGoalRunAuditRefs` and
 `AgentGoalRunTransitions`). A fresh install and the v1.16 -> v1.17 migration
-create them. The database release stays **1.17** and the writer generation stays
-**`verified-ownership-v1.17`**.
+create them. The 1.17 baseline introduced them; the 2.3.2 release gate advances
+the markers to **1.18** and **`verified-ownership-v1.18`** without changing
+their shape.
 
 Development databases already stamped 1.17 from an earlier in-development
 baseline can add the missing goal objects with:
@@ -146,12 +156,12 @@ protocol and is not a supported cutover operation. The runtime role cannot
 execute the operator function or update the policy table directly.
 
 The claim API remains internal and opt-in. Ordinary startup does not require the
-optional attempt objects. MySQL has no attempt tables, and the 2.3.0 runtime
+optional attempt objects. MySQL has no attempt tables, and the 2.3.x runtime
 does not enable MySQL at all (see the engine support matrix above).
 
-The MySQL scripts still stamp 1.17, but the 2.3.0 runtime cannot start on
-MySQL/MariaDB. Asynchronous goal persistence is also unsupported there; the
-MySQL scripts contain no goal tables.
+The MySQL scripts stamp 1.18 after the release gate, but the 2.3.x runtime
+cannot start on MySQL/MariaDB. Asynchronous goal persistence is also unsupported
+there; the MySQL scripts contain no goal tables.
 
 The migration files are source artifacts. They are not approval to apply DDL to
 a persistent, shared, staging or production database. Take a backup, rehearse on
@@ -161,17 +171,17 @@ WP-05B3C3A changes no schema object. The replay fix uses the existing attempt
 and policy columns. The authenticated crawler handoff and fenced terminal-result
 protocol is design-only; if a future implementation needs a durable request
 fingerprint, an empty-batch acknowledgement or a terminal-receipt ledger, that
-must be an additive migration or same-version addon approved separately. Keep
-`RequiredSchemaVersion='1.17'` and
-`WriterGeneration='verified-ownership-v1.17'`.
+must be an additive migration or same-version addon approved separately. The
+current contract is `RequiredSchemaVersion='1.18'` and
+`WriterGeneration='verified-ownership-v1.18'`.
 
 WP-05B3C3B1 adds no DDL. Its authority, clock and replay corrections use the
 existing 1.17 objects. An optional canonical receipt digest, persisted
 `ExpectedState`, original unbound class, request fingerprint or empty-batch
 acknowledgement is a separately requested additive 1.17 extension and is **not
-approved or implemented**. Keep `RequiredSchemaVersion='1.17'`,
-`WriterGeneration='verified-ownership-v1.17'` and the current
-`source-crawl-attempt-v1` checksum.
+approved or implemented**. The current contract is
+`RequiredSchemaVersion='1.18'`, `WriterGeneration='verified-ownership-v1.18'`
+and the current `source-crawl-attempt-v1` checksum.
 
 WP-05B3C3B1R adds no DDL. Its source-status, duplicate current/history field,
 per-source claim-clock and replay-structure corrections use existing 1.17

@@ -67,7 +67,10 @@ BEGIN;
 LOCK TABLE DBSchemaVersion IN EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM DBSchemaVersion WHERE version IN ('1.16', '1.17')) THEN
+  IF NOT EXISTS (
+      SELECT 1 FROM DBSchemaVersion
+      WHERE is_current AND version IN ('1.16', '1.17')
+  ) THEN
     RAISE EXCEPTION 'v1.17 requires schema version 1.16 (or 1.17 for a repeat run)';
   END IF;
 END $$;

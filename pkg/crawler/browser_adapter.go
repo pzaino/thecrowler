@@ -37,6 +37,15 @@ func cleanUpBrowser(wd vdi.WebDriver) error {
 }
 
 func setupBrowser(wd vdi.WebDriver, ctx *ProcessContext) error {
+	return setupBrowserForPurpose(wd, ctx, urlPurposePage)
+}
+
+// setupBrowserForPurpose performs the same browser preparation for ordinary
+// pages and for the robots.txt policy resource. The purpose only suppresses
+// the optional same-origin warm-up navigation: a policy resource must never
+// request the target before the policy is known, and the warm-up itself must
+// be admitted by the acquired policy.
+func setupBrowserForPurpose(wd vdi.WebDriver, ctx *ProcessContext, purpose urlLoadPurpose) error {
 	if wd == nil {
 		return errors.New("WebDriver is nil, cannot setup browser")
 	}
@@ -74,7 +83,7 @@ func setupBrowser(wd vdi.WebDriver, ctx *ProcessContext) error {
 		cmn.DebugMsg(cmn.DbgLvlError, "blocking URLs: %v", err)
 	}
 
-	if ctx.config.Crawler.ForceSFSSameOrigin {
+	if ctx.config.Crawler.ForceSFSSameOrigin && purpose != urlPurposeRobotsPolicy {
 		// We need to ensure that sec-fetch-site is set to same-origin before we get our URL
 		srcConfig := ctx.srcCfg["crawling_config"]
 		srcConfigMap, ok := srcConfig.(map[string]interface{})
@@ -85,6 +94,18 @@ func setupBrowser(wd vdi.WebDriver, ctx *ProcessContext) error {
 			homeURL, ok := homeURLInf.(string)
 			if !ok {
 				cmn.DebugMsg(cmn.DbgLvlError, "homeURLInf is not a string: %v", homeURLInf)
+			} else if !ctx.finalURLAllowed(homeURL, homeURL) {
+				// The warm-up is an ordinary navigation to the configured
+				// site. When final-URL scope enforcement is enabled it must
+				// not request an out-of-scope target.
+				cmn.DebugMsg(cmn.DbgLvlDebug2,
+					"skipping same-origin warm-up for %s: outside source scope", homeURL)
+			} else if allowed, reason := ctx.robotsDecision(homeURL); !allowed {
+				// The warm-up is an ordinary navigation to the configured
+				// site. When robots checking is enabled it must not request a
+				// target before the acquired policy permits it.
+				cmn.DebugMsg(cmn.DbgLvlDebug2,
+					"skipping same-origin warm-up for %s: %s", homeURL, reason)
 			} else {
 				_ = wd.Get(homeURL)
 			}

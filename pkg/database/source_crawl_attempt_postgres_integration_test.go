@@ -508,7 +508,7 @@ func TestPostgresSourceCrawlAttemptAddonRepeatable(t *testing.T) {
 	if err := adminDB.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
 		t.Fatalf("read PostgreSQL writer generation: %v", err)
 	}
-	if version != "1.17" || generation != WriterGeneration {
+	if version != RequiredSchemaVersion || generation != WriterGeneration {
 		t.Fatalf("PostgreSQL addon changed markers version=%q generation=%q", version, generation)
 	}
 }
@@ -517,7 +517,7 @@ func TestPostgresSourceCrawlAttemptMySQLAndLegacyStartupCompatibility(t *testing
 	if SourceCrawlAttemptSupported(DBMySQLStr) {
 		t.Fatal("MySQL must not advertise fenced attempt persistence")
 	}
-	if !strings.Contains(RequiredSchemaVersion, "1.17") {
+	if !strings.Contains(RequiredSchemaVersion, "1.18") {
 		t.Fatalf("schema version = %q", RequiredSchemaVersion)
 	}
 }

@@ -767,7 +767,7 @@ CREATE TABLE IF NOT EXISTS HTTPInfoIndex (
 
 UPDATE DBSchemaVersion SET is_current = 0;
 INSERT INTO DBSchemaVersion (version, description, is_current)
-VALUES ('1.17', 'CROWler DB schema version 1.17', 1)
+VALUES ('1.18', 'CROWler DB schema version 1.18', 1)
 ON CONFLICT(version) DO UPDATE SET description=excluded.description,is_current=1;
 
 --------------------------------------------------------------------------------
@@ -1055,7 +1055,7 @@ INSERT OR IGNORE INTO TimeSeriesCardinalityMaintenanceLock(lock_id) VALUES (1);
 CREATE TABLE IF NOT EXISTS DatabaseWriterCompatibility (
     lock_id INTEGER NOT NULL PRIMARY KEY CHECK(lock_id = 1), writer_generation TEXT NOT NULL
 );
-INSERT INTO DatabaseWriterCompatibility(lock_id,writer_generation) VALUES(1,'verified-ownership-v1.17')
+INSERT INTO DatabaseWriterCompatibility(lock_id,writer_generation) VALUES(1,'verified-ownership-v1.18')
 ON CONFLICT(lock_id) DO UPDATE SET writer_generation=excluded.writer_generation;
 
 CREATE TABLE IF NOT EXISTS TimeSeriesAggregates (

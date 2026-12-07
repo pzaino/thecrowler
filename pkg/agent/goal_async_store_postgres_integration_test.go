@@ -120,13 +120,13 @@ func applyGoalAsyncPostgresSchema(t *testing.T, db *sql.DB) {
 		description TEXT,
 		is_current BOOLEAN NOT NULL DEFAULT FALSE
 	);
-	INSERT INTO DBSchemaVersion(version, description, is_current) VALUES ('1.17', 'test', TRUE);
+	INSERT INTO DBSchemaVersion(version, description, is_current) VALUES ('1.18', 'test', TRUE);
 	CREATE TABLE DatabaseWriterCompatibility (
 		lock_id INTEGER PRIMARY KEY,
 		writer_generation TEXT NOT NULL
 	);
 	INSERT INTO DatabaseWriterCompatibility(lock_id, writer_generation)
-		VALUES (1, 'verified-ownership-v1.17');`); err != nil {
+		VALUES (1, 'verified-ownership-v1.18');`); err != nil {
 		t.Fatalf("create disposable schema markers: %v", err)
 	}
 	setup, err := os.ReadFile("../database/postgresql-setup.pgsql")

@@ -53,6 +53,7 @@ type ProcessContext struct {
 	newLinks             []LinkItem                // The new links found during the crawling process
 	source               *cdb.Source               // The source to crawl
 	srcCfg               map[string]interface{}    // Will store the source Config in an Unmarshaled format
+	enforceFinalURLScope bool                      // Source opted into final-document scope acceptance
 	compiledUURLs        map[string]*regexp.Regexp // Compiled regex patterns for unwanted URLs
 	wg                   sync.WaitGroup            // WaitGroup to wait for all page workers to finish
 	wgNetInfo            sync.WaitGroup            // WaitGroup to wait for network info to finish
@@ -102,6 +103,16 @@ type ProcessContext struct {
 	// effectiveVDI is the single per-crawl VDI/profile/proxy decision. It is
 	// computed once in CrawlWebsite and consumed by the source-start boundary.
 	effectiveVDI *cfg.EffectiveVDISelection
+
+	// robotsPolicies is the source-local Robots Exclusion Protocol table,
+	// keyed by normalized HTTP(S) origin. Policies are immutable once
+	// published, so workers only need the read lock. robotsFetched is the
+	// scratch result of the current policy navigation; robotsFetch is a test
+	// seam and is nil in production.
+	robotsMu       sync.RWMutex
+	robotsPolicies map[string]*robotsPolicy
+	robotsFetched  robotsFetchOutcome
+	robotsFetch    func(*ProcessContext, string, string) (robotsFetchOutcome, error)
 }
 
 type performanceLogStore struct {
@@ -303,6 +314,14 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 
 	// Extract crawling_config section if present
 	crawlingConfig, _ := ctx.srcCfg["crawling_config"].(map[string]interface{})
+
+	// The final-URL scope opt-in is source-only. The typed decoder enforces
+	// the strict boolean contract before this loader runs; a non-boolean value
+	// here is left disabled rather than enabling a policy by accident.
+	ctx.enforceFinalURLScope = false
+	if value, ok := crawlingConfig["enforce_final_url_scope"].(bool); ok {
+		ctx.enforceFinalURLScope = value
+	}
 
 	// Process unwanted_urls patterns
 	if unwantedURLs, ok := crawlingConfig["unwanted_urls"]; ok {

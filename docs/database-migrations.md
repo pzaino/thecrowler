@@ -1,12 +1,13 @@
 # Database migrations
 
 This is the operator guide for upgrading a CROWler database to the schema used by
-release **2.3.0** or **2.3.1**, or for checking that an existing database
-matches it. Release 2.3.1 keeps the same schema and writer generation; it adds
-opt-in time-series retention and does not require a migration.
+release **2.3.2**, or for checking that an existing database matches it. Release
+2.3.2 opens schema **1.18** as its release contract. The 1.18 migration is an
+additive release gate: it advances both markers, but the 2.3.2 integration
+changes use objects already present in 1.17 and add no table, column or index.
 
-- **Schema version:** `1.17`
-- **Writer generation:** `verified-ownership-v1.17`
+- **Schema version:** `1.18`
+- **Writer generation:** `verified-ownership-v1.18`
 - **Primary engine:** PostgreSQL 17 (PostgreSQL 15.10 is also used by the
   default Compose generator)
 - **Other engines:** SQLite is supported. MySQL/MariaDB SQL is shipped but the
@@ -23,8 +24,8 @@ A CROWler database has two version markers:
 
 | Marker | Table | 2.3.x value |
 | --- | --- | --- |
-| Schema version | `DBSchemaVersion.version` where `is_current` | `1.17` |
-| Writer generation | `DatabaseWriterCompatibility.writer_generation` | `verified-ownership-v1.17` |
+| Schema version | `DBSchemaVersion.version` where `is_current` | `1.18` |
+| Writer generation | `DatabaseWriterCompatibility.writer_generation` | `verified-ownership-v1.18` |
 
 The application refuses to start when either marker is wrong
 (`CheckStartupCompatibility`), and prints the detected and required values.
@@ -33,27 +34,50 @@ The application refuses to start when either marker is wrong
 
 - A **fresh** database is created from the setup script (`postgresql-setup.sh`
   or `postgresql-setup.pgsql`, `sqlite-setup.sqlite3`, `mysql-setup.mysql`). It is
-  already at 1.17; do not run migrations on it.
+  already at 1.18; do not run migrations on it.
 - An **existing** database must be upgraded by applying the migration files in
-  order. Running only the 1.17 file does **not** upgrade an older database.
+  order. Running only the 1.18 file does **not** upgrade an older database.
 
 ### Migration chain
 
 | Engine | Files, in order |
 | --- | --- |
-| PostgreSQL | `postgresql-migration-v1.08` … `v1.17` (all versions 1.08–1.17 exist) |
-| SQLite | `sqlite-migration-v1.08`, `v1.09`, `v1.11`, `v1.13`, `v1.14`, `v1.15`, `v1.16`, `v1.17` |
-| MySQL/MariaDB | `mysql-migration-v1.08`, `v1.09`, `v1.11`, `v1.13`, `v1.14`, `v1.15`, `v1.16`, `v1.17` |
+| PostgreSQL | `postgresql-migration-v1.08` … `v1.18` (all versions 1.08–1.18 exist) |
+| SQLite | `sqlite-migration-v1.08`, `v1.09`, `v1.11`, `v1.13`, `v1.14`, `v1.15`, `v1.16`, `v1.17`, `v1.18` |
+| MySQL/MariaDB | `mysql-migration-v1.08`, `v1.09`, `v1.11`, `v1.13`, `v1.14`, `v1.15`, `v1.16`, `v1.17`, `v1.18` |
 
 MySQL and SQLite ship no 1.10 or 1.12 migration file; apply the files that
 exist, in version order. Every file in `pkg/database/db_migrations/` states its
 target version in its header.
 
+### The 1.18 release gate
+
+The 1.18 files are deliberately small. They verify that the database is a
+complete 1.17 schema, then advance `DBSchemaVersion` and
+`DatabaseWriterCompatibility` in one transaction. No table, column, index,
+trigger or function changes. The 2.3.2 shared-bootstrap, structured source
+identity and bounded source-page work all use 1.17 objects.
+
+A fresh install is already at 1.18. An existing 1.17 database needs only:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
+```
+
+There is no GUI copy of the 1.18 PostgreSQL file because it contains no
+`:CROWLER_DB_USER` substitution token: the canonical file can be submitted
+directly as one script on one connection.
+
+Because the writer generation changes, stop every 1.17 writer before applying
+1.18 and start only 2.3.2 services afterwards. The migration itself is fast; the
+stop-the-world requirement is the writer contract, not a long table rewrite.
+
 ### Optional 1.17 add-ons
 
 These are **not** part of the base chain. Apply them only when the capability is
 missing (typically a development database already stamped 1.17 that predates the
-component):
+component). They remain usable on a database already advanced to 1.18; they do
+not change either marker:
 
 | Add-on | PostgreSQL | SQLite |
 | --- | --- | --- |
@@ -64,21 +88,131 @@ component):
 On PostgreSQL the MCP capability also has an operator command,
 `dbDeploy -check | -apply -backup-dir … | -disable` (see
 [`crowler-agents/schema-deployment.md`](crowler-agents/schema-deployment.md)).
-`dbDeploy` manages the capability marker; it does not apply the base v1.17
-migration.
+`dbDeploy` manages the capability marker; it does not apply the base schema
+migrations.
+
+---
+
+## 1A. Shared PostgreSQL cluster bootstrap
+
+`CROWLER_DB_TUNING` selects how much of the historical PostgreSQL tuning the
+bootstrap applies. The default keeps the dedicated-container behaviour, so a
+pure CROWler installation does not lose its previous optimizations.
+
+| Value | What is applied | Intended use |
+| --- | --- | --- |
+| `on` (default) or `cluster` | All seven historical settings through `ALTER SYSTEM`, then `pg_reload_conf()` | A PostgreSQL cluster dedicated to CROWler, including the shipped database container |
+| `local` | `work_mem`, `maintenance_work_mem` and `effective_cache_size` through `ALTER DATABASE ... SET` for the CROWler database only | A CROWler-only database on a shared PostgreSQL cluster that still wants per-database memory tuning |
+| `off` | No tuning at all | A shared cluster where database-local settings must also be left to the operator |
+
+PostgreSQL only accepts three of the historical settings at database scope.
+`shared_buffers` and `max_connections` have postmaster scope, while
+`autovacuum_work_mem` and `max_wal_size` have sighup scope; they cannot be set
+for one database or role. `local` therefore leaves those four unchanged and
+applies the three user-context settings. A pure CROWler installation on its own
+cluster should stay on `on`/`cluster` to retain the full previous tuning.
+
+Example: a CROWler database on a shared cluster, keeping the database-local
+memory settings:
+
+```sh
+POSTGRES_USER=<administrator> \
+POSTGRES_PASSWORD=<admin-password> \
+POSTGRES_DB=CrowlerShared \
+CROWLER_DB_USER=crowler \
+CROWLER_DB_PASSWORD=<crowler-password> \
+CROWLER_DB_TUNING=local \
+pkg/database/postgresql-setup.sh
+```
+
+Example: a shared cluster where the operator owns every server setting:
+
+```sh
+POSTGRES_USER=<administrator> \
+POSTGRES_PASSWORD=<admin-password> \
+POSTGRES_DB=CrowlerShared \
+CROWLER_DB_USER=crowler \
+CROWLER_DB_PASSWORD=<crowler-password> \
+CROWLER_DB_TUNING=off \
+pkg/database/postgresql-setup.sh
+```
+
+Any value other than `on`, `cluster`, `local` or `off` fails before `psql`
+runs. With `local` or `off`, no `ALTER SYSTEM` statement runs,
+`postgresql.auto.conf` is not written and `pg_reload_conf()` is not called.
+Schema, `CROWLER_DB_USER`, grants and object ownership are installed in
+`POSTGRES_DB` in all modes.
+
+A direct `psql -f pkg/database/postgresql-setup.pgsql` invocation keeps the
+historical dedicated default. Pass `-v DB_TUNING=local` or
+`-v DB_TUNING=off` explicitly for a shared cluster.
+
+`local` and `off` require an explicit database name and a safe, distinct
+runtime role. The wrapper rejects `postgres`, `template0`, `template1`, an empty
+password, an unsafe role spelling, or a runtime role equal to the
+administrative `POSTGRES_USER`. The SQL also checks the actual connected database
+against `POSTGRES_DB` and rejects the administrative `postgres`, `template0` and
+`template1` names, the current session identity, and the runtime role's
+attributes and memberships. A direct `psql -f postgresql-setup.pgsql` invocation
+cannot bypass those shared-mode checks by changing `--dbname` or supplying a
+different psql variable.
+
+An existing shared role is not accepted merely because it exists. By default the
+bootstrap refuses it unless the role already owns the CROWler schema
+(`Sources`/`DBSchemaVersion`) in the target database. This makes an ordinary
+rerun of an installed CROWler database work without rotating credentials. For a
+pre-provisioned dedicated role that does not yet own the schema, set
+`CROWLER_DB_REUSE_EXISTING_ROLE=yes`; that reuses the role and changes no
+password, grant or role attribute beyond the CROWler database's own
+grants/ownership. Set `CROWLER_DB_ROTATE_ROLE_PASSWORD=yes` only when you
+explicitly want the bootstrap to rotate the existing role's password. Shared
+mode never rotates an existing role's password implicitly.
+
+The role's `search_path` default is database-scoped in shared mode
+(`ALTER ROLE ... IN DATABASE ... SET search_path`). Dedicated mode keeps the
+historical global role default. The bootstrap never changes a role that is not
+the selected runtime role, and it does not revoke unrelated database
+permissions.
+
+The bootstrap is a clean-install script, not a general migration runner. It
+takes an advisory lock, then refuses to continue when the target contains:
+
+- a `DBSchemaVersion` current marker other than `1.18` (apply the supported
+  migrations instead);
+- a `DBSchemaVersion` table without a current marker;
+- CROWler objects without any schema marker (partial state).
+
+An existing current `1.18` database is replayed idempotently. Installers in the
+same database serialize on the session advisory lock and converge on the same
+schema; the lock is released automatically if setup exits or fails. The lock is
+database-scoped, not a cluster-wide role-provisioning lock. If two installers in
+different databases race to create the same role, PostgreSQL role uniqueness
+allows one create and rejects the other clearly; the bootstrap does not rotate
+the winner's credentials.
+
+The Docker entrypoint only runs on a new data directory. For an existing shared
+volume, run the same command (or an equivalent one-shot setup job) explicitly
+after confirming the target database; do not recreate the volume. Back up the
+target database first and verify a disposable restore before an upgrade.
+
+The runtime role does not need to be a superuser and must not be able to
+`ALTER SYSTEM`. PostgreSQL's default `CONNECT` privilege on other databases may
+still allow a role to connect; revoke `CONNECT` from `PUBLIC` on unrelated
+databases or enforce isolation through `pg_hba.conf`/network policy. Object
+privileges do not grant access to another application's tables.
 
 ---
 
 ## 2. Before you upgrade
 
-1. **Stop the old writers.** The writer generation changes with 1.17, so old and
+1. **Stop the old writers.** The writer generation changes with 1.18, so old and
    new services must not share the database. Stop the engine, API, Events
    service and any standalone tools before migrating.
 2. **Confirm the current version** so you know where you are starting:
    ```sql
    SELECT version FROM DBSchemaVersion WHERE is_current;
    ```
-   If it is below 1.16, apply every intermediate migration first (§1).
+   If it is below 1.17, apply every intermediate migration first (§1).
 3. **Check the account.** You need a role that can create and alter objects and
    grant to the CROWler runtime role: normally the database owner, or a
    superuser. The `:CROWLER_DB_USER` role (PostgreSQL) must already exist; the
@@ -117,20 +251,22 @@ breaks the PostgreSQL migration.
 ### 4.1 Backup
 
 ```bash
-pg_dump --format=custom --file=crowler-before-1.17.dump "$PGDATABASE"
+pg_dump --format=custom --file=crowler-before-1.18.dump "$PGDATABASE"
 ```
 
 ### 4.2 Command line
 
-`psql` substitutes the `:CROWLER_DB_USER` token used by the migration. Set the
-lock bound on the same connection:
+The 1.18 file contains no `:CROWLER_DB_USER` token, so it needs no extra psql
+variable. Set the lock bound on the same connection:
 
 ```bash
 PGOPTIONS='-c lock_timeout=5s' \
 psql -X -v ON_ERROR_STOP=1 \
-  -v CROWLER_DB_USER="$CROWLER_DB_USER" \
-  -f pkg/database/db_migrations/postgresql-migration-v1.17.pgsql
+  -f pkg/database/db_migrations/postgresql-migration-v1.18.pgsql
 ```
+
+If you are coming from 1.16 or earlier, apply the v1.17 file first (it does use
+`-v CROWLER_DB_USER="$CROWLER_DB_USER"`), then the v1.18 file.
 
 - Connection settings come from `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`,
   `PGPASSWORD` or `~/.pgpass`. Do not put credentials on the command line.
@@ -147,8 +283,10 @@ PGOPTIONS='-c lock_timeout=5s' psql -X -At -c 'SHOW lock_timeout;'   # 5s
 
 ### 4.3 What the migration locks
 
-The file is one transaction (`BEGIN` … `COMMIT`). Locks are held until that
-commit, not until the end of the statement that took them:
+The 1.18 file alone locks only `DBSchemaVersion`; it has no table rewrite. The
+table below describes the full 1.17 step that an older database still runs
+first. Each file is one transaction (`BEGIN` … `COMMIT`), and locks are held
+until that commit, not until the end of the statement that took them:
 
 | Statement | Lock | Blocks |
 | --- | --- | --- |
@@ -174,10 +312,15 @@ change policy requires one.
 
 ### 4.4 No-shell GUI path (standard `crowler` role)
 
+The 1.18 step needs no prepared copy. Its canonical file contains no
+`:CROWLER_DB_USER` token, so a GUI can submit it directly as one script on one
+connection. The rest of this section documents the ready-made 1.17 copy, which
+is still needed when the upgrade starts from 1.16 or earlier.
+
 The PostgreSQL server does not understand `:CROWLER_DB_USER`; pasting the
-canonical file into a GUI fails with a syntax error at `:`. For installations
-whose CROWler runtime role is exactly `crowler`, the release ships a ready-made
-copy:
+canonical 1.17 file into a GUI fails with a syntax error at `:`. For
+installations whose CROWler runtime role is exactly `crowler`, the release ships
+a ready-made copy:
 
 ```text
 pkg/database/db_migrations/postgresql-migration-v1.17.gui-crowler.sql
@@ -198,8 +341,8 @@ marker updates are identical to the canonical migration. A repository test
 
 #### Obtain the file without a shell
 
-Take the file from the same place you obtained this release: the 2.3.0 source
-archive or the repository file tree at the 2.3.0 commit. Download it unchanged.
+Take the file from the same place you obtained this release: the 2.3.2 source
+archive or the repository file tree at the 2.3.2 commit. Download it unchanged.
 Do not copy it from another version, and do not edit it.
 
 #### Verify the target role
@@ -221,7 +364,7 @@ Use one of:
 - your organisation's DBA-managed PostgreSQL backup;
 - the client's own PostgreSQL backup feature, **only if** it produces a real
   `pg_dump`-equivalent backup;
-- `pg_dump --format=custom --file=crowler-before-1.17.dump "$PGDATABASE"` from a
+- `pg_dump --format=custom --file=crowler-before-1.18.dump "$PGDATABASE"` from a
   machine that has the client tools.
 
 A CSV, spreadsheet or result-grid export is **not** a database backup. If you
@@ -311,8 +454,9 @@ promise that a client-side search-and-replace is equivalent.
 ### 4.5 Postchecks
 
 ```sql
-SELECT version FROM DBSchemaVersion WHERE is_current;                    -- 1.17
+SELECT version FROM DBSchemaVersion WHERE is_current;                    -- 1.18
 SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1;
+                                                                         -- verified-ownership-v1.18
 
 SELECT count(*) FROM pg_trigger
 WHERE NOT tgisinternal AND tgname LIKE 'trg_after_delete_%index'
@@ -322,29 +466,31 @@ SELECT md5(prosrc) FROM pg_proc WHERE proname = 'handle_shared_entity_deletion';
 ```
 
 For the 2.3.0 build validated for this guide the function digest is
-`5bdd88efd2e200043c2fb1502be5ba3b`. A fresh 1.17 install of the same build must
-produce the same value. If it differs, stop and compare the deployed build with
-the one you are migrating from; do not assume the migration succeeded. A blocked
+`5bdd88efd2e200043c2fb1502be5ba3b`. A fresh 1.18 install of the same build must
+produce the same value because 1.18 does not replace the function. If it
+differs, stop and compare the deployed build with the one you are migrating
+from; do not assume the migration succeeded. A blocked
 or failed run exits non-zero and changes nothing (verified: a lock-timeout
 failure left the function body, triggers and both markers intact).
 
 ### 4.6 Retry and repeatability
 
-The file is additive and safe to re-run. If it fails on a lock timeout, fix the
-blocking transaction and run it again; if it fails on a privilege or role error,
-fix that and re-run. There is no partial state to clean up.
+Both files are additive and safe to re-run. If one fails on a lock timeout, fix
+the blocking transaction and run it again; if it fails on a privilege or role
+error, fix that and re-run. There is no partial state to clean up.
 
 ---
 
 ## 5. MySQL / MariaDB (SQL shipped, runtime unsupported)
 
-> **Do not deploy 2.3.0 on MySQL or MariaDB.** `pkg/database.NewHandler()`
+> **Do not deploy 2.3.x on MySQL or MariaDB.** `pkg/database.NewHandler()`
 > rejects `database.type: mysql`, and the MySQL handler is commented out in this
 > source tree for licensing reasons. The SQL below is shipped for reference and
 > future work.
 
 The **v1.17 migration file itself** was executed successfully on MySQL 8.0
-against a minimal 1.17-compatible schema. Pre-existing blockers in other MySQL
+against a minimal 1.17-compatible schema. The v1.18 file is a marker-only
+release gate with the same shape; the MySQL runtime remains disabled. Pre-existing blockers in other MySQL
 files prevent an end-to-end path today:
 
 - `mysql-setup.mysql` cannot be loaded by MySQL 8.0: it uses `rank` as a column
@@ -365,8 +511,9 @@ those files loadable, and this release does not claim they are.
 `DELIMITER //` and `DELIMITER ;` are **mysql client** instructions, not SQL. A
 raw SQL panel usually does not understand them.
 
-- **With a script runner:** `mysql … < mysql-migration-v1.17.mysql` (the client
-  understands `DELIMITER`). Verified: exit 0, converges, idempotent.
+- **With a script runner:** `mysql … < mysql-migration-v1.18.mysql` (the client
+  understands `DELIMITER`). The v1.18 file has one guard procedure and then the
+  marker update; the v1.17 file follows the same delimiter rules.
 - **Without delimiter support:** execute each
   `CREATE PROCEDURE … BEGIN … END` block as **one statement** (without the
   `DELIMITER` lines), keeping the original order of the `DROP PROCEDURE`, `CALL`
@@ -386,8 +533,9 @@ the replay converge.
 ### 5.3 Postchecks
 
 ```sql
-SELECT version FROM DBSchemaVersion WHERE is_current = 1;                -- 1.17
+SELECT version FROM DBSchemaVersion WHERE is_current = 1;                -- 1.18
 SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id = 1;
+                                                                         -- verified-ownership-v1.18
 
 SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
 WHERE table_schema = DATABASE() AND table_name = 'InformationSeed'
@@ -406,19 +554,20 @@ The SQLite database is a single file. Do not migrate it while a CROWler process
 has it open.
 
 ```bash
-sqlite3 SitesIndex.db ".backup 'SitesIndex-before-1.17.db'"
-# or: sqlite3 SitesIndex.db "VACUUM INTO 'SitesIndex-before-1.17.db'"
+sqlite3 SitesIndex.db ".backup 'SitesIndex-before-1.18.db'"
+# or: sqlite3 SitesIndex.db "VACUUM INTO 'SitesIndex-before-1.18.db'"
 ```
 
 ### 6.2 Run the migration
 
 ```bash
-sqlite3 -bail SitesIndex.db < pkg/database/db_migrations/sqlite-migration-v1.17.sqlite3
+sqlite3 -bail SitesIndex.db < pkg/database/db_migrations/sqlite-migration-v1.18.sqlite3
 ```
 
 `-bail` stops at the first error. The file has its own `BEGIN`/`COMMIT`; do not
 wrap another transaction around it. In a GUI, open the file and execute the
-script as one unit on one connection.
+script as one unit on one connection. An existing 1.17 database runs the v1.17
+file first (if that step has not already run), then v1.18.
 
 ### 6.3 Runtime convergence is required
 
@@ -426,15 +575,15 @@ The file does **not** create the Information Seed claim columns
 (`claim_token`, `fencing_token`, `lease_expires_at`, `heartbeat_at`,
 `next_retry_at`). The runtime installs them through
 `ensureSQLiteInformationSeedSchema` before the startup compatibility check.
-Verified: after a CLI-only migration the columns were absent; starting the 2.3.0
+Verified: after a CLI-only migration the columns were absent; starting the 2.3.x
 runtime installed all five.
 
 Practical sequence:
 
 1. stop the old writers;
 2. back up;
-3. run the SQL migration with `sqlite3 -bail`;
-4. start the 2.3.0 service once and let it complete its schema repair;
+3. run the SQL migrations with `sqlite3 -bail` (v1.17, then v1.18);
+4. start the 2.3.x service once and let it complete its schema repair;
 5. confirm the columns and markers are present;
 6. run your normal crawl.
 
@@ -467,12 +616,12 @@ lock timeout and is optional.
 | `role "crowler" does not exist` | `:CROWLER_DB_USER` names a missing role | create the role, or prepare the file with the correct existing role |
 | `must be owner of table …` / `permission denied` | account lacks owner/superuser rights | use the database owner or an administrator |
 | `canceling statement due to lock timeout` (`55P03`) | another transaction holds a conflicting lock | find the blocker (§4.3), wait or stop it, re-run |
-| `requires schema version 1.16` | prerequisite chain not applied | apply every earlier migration first |
+| `requires schema version 1.17` | prerequisite chain not applied | apply every earlier migration first, including v1.17 before v1.18 |
 | PostgreSQL startup: `fatal database compatibility check failed` | migration incomplete or wrong markers | re-run the migration and the postchecks |
 | MySQL: `1064 … near 'DELIMITER'` | the client/console does not support DELIMITER | use a script runner, or execute each routine as one statement |
 | MySQL: `PROCEDURE … does not exist` | routines were dropped or never created in the same run | re-run the complete file; keep the original statement order |
 | SQLite: `database is locked` | another connection holds a write lock | stop the writers, retry |
-| SQLite: claim columns missing after a GUI run | runtime repair has not run | start the 2.3.0 service once |
+| SQLite: claim columns missing after a GUI run | runtime repair has not run | start the 2.3.x service once |
 | GitHub/CI: migrations skipped | not a migration error | see the workflow logs; do not assume success |
 
 ---
@@ -517,16 +666,16 @@ Verified on disposable instances for this release:
 
 | Engine / client | What was verified |
 | --- | --- |
-| PostgreSQL 17 + `psql` 17 | CLI upgrade from a simulated 1.16 database; repeat run; wrong prerequisite; missing role; lock-timeout failure and rollback |
-| PostgreSQL 17 + a raw-SQL driver on one connection | the shipped `gui-crowler` file and a prepared custom copy executed as one batch; identical schema, markers, trigger count and function digest; reapply is idempotent |
+| PostgreSQL 17 + `psql` 17 | CLI upgrade from a genuine historical 1.16 setup; repeat run; wrong prerequisite; missing role; lock-timeout failure and rollback; 1.17 to 1.18 marker gate; v1.17 refuses a newer 1.18 database |
+| PostgreSQL 17 + dedicated/shared bootstrap tests | default and `cluster` tuning preserved; `local` applies only the three database-scoped settings; `off` changes nothing; shared role reuse/rotation/refusal, same-database concurrency and cross-database role collision |
 | PostgreSQL 17 + shipped GUI file + `SET lock_timeout` in the batch | a deliberately held conflicting lock aborted the batch with `55P03` and the whole transaction rolled back |
-| SQLite 3.54 + `sqlite3` CLI | CLI migration, busy/locked behaviour, `.backup` integrity, runtime convergence of the claim columns |
-| MySQL 8.0 + `mysql` client | migration SQL only, on a minimal compatible schema: delimiter path, per-routine path, idempotency, partial-application behaviour |
+| SQLite 3.54 + `sqlite3` CLI | CLI migration, 1.17 to 1.18 marker gate, busy/locked behaviour, `.backup` integrity, runtime convergence of the claim columns |
+| MySQL 8.0 + `mysql` client | migration SQL only, on a minimal compatible schema: delimiter path, per-routine path, idempotency, partial-application behaviour, and the 1.17 to 1.18 marker gate |
 | MariaDB 11.8 | fresh-install script only: blocked by a functional index (reported, not fixed) |
 
 **Not verified:** any specific desktop GUI product or hosted admin console
 (pgAdmin, DBeaver, phpMyAdmin, Adminer, cloud SQL consoles), and MySQL/MariaDB
-as a runtime backend (disabled in 2.3.0). Treat those paths as unsupported until
+as a runtime backend (disabled in 2.3.x). Treat those paths as unsupported until
 someone tests them and records the result. A raw SQL batch executed through a
 driver is not evidence that a particular GUI product configures its script mode
 correctly.

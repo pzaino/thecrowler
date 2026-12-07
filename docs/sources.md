@@ -52,6 +52,7 @@ crawling_config:
   source_type: website
   incognito: false        # optional; overrides private browsing for this source
   follow_redirects: true  # optional; overrides http_headers.follow_redirects
+  enforce_final_url_scope: false  # optional opt-in; re-check the final URL against source scope
 ```
 
 ### `incognito`
@@ -103,7 +104,8 @@ What the option actually controls:
   `false`, a navigation that lands on a different resource is **refused**: it is
   retried up to `retries_on_redirect` times and then fails the page instead of
   being indexed as the requested URL. When the effective value is `true`, the
-  redirect is accepted and the final URL is used for indexing and metadata.
+  redirect is accepted and the final URL is used for indexing and metadata,
+  unless `enforce_final_url_scope` refuses that final document.
 
   "Different resource" is deliberately strict. Only standards-equivalent
   spellings of the same destination are treated as the same resource: case in the
@@ -114,11 +116,40 @@ What the option actually controls:
   `http(s)` URL (for example `file:`, `about:` or a browser error page) always
   fails closed.
 
-Redirect acceptance is never a way to bypass policy. The final URL is still
-subject to the source's restrictions, `unwanted_urls` patterns, block patterns
-and ownership checks. Redirect chains in the Go HTTP client are bounded and
-loops produce an error. MCP Streamable HTTP keeps its own stricter rule and
-never follows redirects; this source option does not affect it.
+Redirect acceptance is not a way to bypass policy. Enable
+`crawling_config.enforce_final_url_scope` to apply the source's restrictions,
+`url_patterns` and `unwanted_urls` to the final URL before collection and
+indexing. Without that opt-in, the historical behaviour is preserved: the
+browser may accept a redirect that leaves the source scope, and the final URL is
+used for indexing. Redirect chains in the Go HTTP client are bounded and loops
+produce an error. MCP Streamable HTTP keeps its own stricter rule and never
+follows redirects; this source option does not affect it.
+
+### `enforce_final_url_scope`
+
+`crawling_config.enforce_final_url_scope` is an opt-in, source-only strict
+boolean. It defaults to `false` so existing deployments keep their historical
+redirect acceptance behaviour. When set to `true`, the URL the browser actually
+reached after navigation, a redirect, an alternative link, or a
+click/right-click must still satisfy the source's `restricted` level, its
+`url_patterns` and its `unwanted_urls` before the page is
+collected or indexed. A standards-equivalent spelling of the requested resource
+(scheme/host case, default port, origin-root path, fragment) is still accepted.
+
+- Level `0` accepts only the source resource; a redirect to a child path or
+  another host is refused.
+- Levels `1`–`3` apply the existing numeric scope to the final URL.
+- Level `4` relies on `url_patterns` and `unwanted_urls`; use an anchored
+  positive pattern for a strict host policy.
+- The check is acceptance, not request interception: the browser may already
+  have requested the final URL before the crawler can inspect it.
+  `follow_redirects: false` remains the stricter policy that refuses every
+  non-equivalent redirect after the request.
+
+An explicit `null`, string, number, array or object is rejected; omit the key to
+keep the historical behaviour. This option is only meaningful for
+browser-backed sources. It does not replace robots.txt policy, which is a
+separate final admission check.
 
 ### `proxy`
 
@@ -272,6 +303,186 @@ provider-control-plane integration. See
 [Sticky sessions and per-source proxies](sticky-sessions.md) for the operator
 topology, troubleshooting and limitations.
 
+### Robots Exclusion Protocol opt-in
+
+The CROWler supports opt-in Robots Exclusion Protocol (REP) handling for
+browser-backed HTTP(S) sources. It is **disabled by default**. Enabling it does
+not replace the existing restrictions, `unwanted_urls`, execution-plan URL
+patterns or ownership checks: those exclusions are evaluated first, and a REP
+`Allow` rule can never override them. Disallowed links remain discoverable as
+links; they are not navigated to, and they are not indexed as loaded pages.
+
+Enable it globally:
+
+```yaml
+crawler:
+  check_for_robots: true
+```
+
+Or for one source only:
+
+```json
+{
+  "crawling_config": {
+    "site": "https://www.example.test/",
+    "source_type": "website",
+    "check_for_robots": true
+  }
+}
+```
+
+`crawling_config.check_for_robots` is optional. Omitted inherits
+`crawler.check_for_robots`; an explicit `true` or `false` overrides it. The
+value is a strict JSON/YAML boolean: an explicit `null`, string, number, array
+or object is rejected rather than silently falling back to the global value.
+The per-source value participates in the normal merge, so one source cannot
+change the process-wide default for another. Email, network-only and non-HTTP(S)
+sources keep their existing behaviour and do not acquire a policy.
+
+#### Acquisition lifecycle
+
+Before the initial source page is requested, while the source's VDI lease is
+still active, the engine navigates the same browser session to
+`scheme://host[:port]/robots.txt`. It reuses the session's effective proxy,
+sticky-session identity, browser identity, normal browser preparation, timing,
+cancellation and fencing behaviour. It never makes a separate Engine-side HTTP
+request and never acquires a second VDI. The policy request does not run Action
+Rules, page-load validation, technology detection, extraction, indexing,
+screenshots or ordinary link collection, and its network events are discarded
+before the first target page.
+
+The parser selects the group for the stable CROWler product token `theCROWler`
+(case-insensitive exact match) and falls back to the `*` group only when no
+specific group matches. Repeated matching groups are merged. Only `Allow` and
+`Disallow` rules are applied; unknown records (`Sitemap`, `Crawl-delay`, ...)
+are ignored. The implementation does not implement sitemaps or crawl-delay.
+Rule priority is the length of the full canonical REP pattern, including
+wildcard (`*`) and terminal-anchor (`$`) syntax. A literal encoded `%2A` or
+`%24` is not syntax. An `Allow` rule wins when two matching rules have equal
+priority; directive order does not affect the result.
+The parsed document is capped at 512 KiB (RFC 9309 requires at least 500 KiB)
+and an incomplete final line at the cap is discarded. The cap applies after the
+browser has transferred the response; it bounds parsing and matching, not the
+browser's network transfer.
+
+The browser sends its existing identity. The identity pipeline does not append
+the `theCROWler` token to the HTTP `User-Agent`, so a server that serves
+different `robots.txt` content based on the browser `User-Agent` may return a
+file intended for that browser. Group selection still uses the stable token and
+the `*` fallback. This is a documented v2.3.2 limitation, not a claim of full
+RFC 9309 identification behaviour.
+
+Acquisition uses the same CDP network events and response-body retrieval as the
+existing page-response collection. The selected response is correlated to the
+top-level frame and current document loader, so a subframe document, XHR, stale
+attempt or later script/meta navigation cannot replace the policy response.
+Chrome/Chromium is the verified path. On a browser or session that does not
+expose those events, or when the main-document response is ambiguous, the
+policy is treated as unreachable and the origin is denied for that crawl
+(fail-safe) rather than falling back to a separate Engine-side request.
+
+#### Result semantics
+
+| Outcome | Effective policy for the origin |
+| --- | --- |
+| Checking disabled | No request, no policy evaluation, existing behaviour |
+| 2xx with parseable rules | Apply the parsed rules |
+| 2xx with no applicable or valid rules | Known origin, allow by default |
+| 404, 410 or another confirmed 4xx except 429 | Known origin, allow by default |
+| 429 | Deny the origin for this crawl (the existing timing/retry limits still apply) |
+| 5xx, DNS/network failure, timeout, missing response metadata | Unreachable; deny the origin for this crawl |
+| Partially malformed document | Apply the valid rules; malformed lines do not discard the file |
+| Cancellation, lost claim, returned VDI | Stop through the existing lifecycle; never treated as allow-all |
+
+A missing file is therefore different from a transient failure. The policy file
+may redirect; browser-managed redirects are followed and the resulting rules
+are bound to the **original** origin. Each observed redirect event in the
+selected loader chain is counted, including a redirect back to the original
+URL. A chain longer than five observed redirects is treated as unavailable.
+The browser has already followed the request by the time CROWler can inspect
+it, so the limit is a conservative validation of observed redirects, not a
+pre-request cap.
+
+A confirmed `204` or `205` response is treated as a known empty policy even
+though the browser does not commit a new document. That narrow fallback accepts
+only an empty successful main-frame response; a response that could carry rules
+must still match the selected frame and loader.
+
+Policy outcomes are cached for the crawl, including empty and unreachable
+outcomes. A policy older than 24 hours stops admitting targets for that origin
+until a new crawl acquires a fresh policy. There is no shared or persistent
+cache.
+
+#### Admission and origin scope
+
+The acquisition populates a source-local table keyed by normalized HTTP(S)
+origin (scheme, lowercase host and effective port; default ports are
+normalized). HTTP and HTTPS, different ports and different subdomains are
+distinct origins. In v2.3.2 only the seed origin is populated. If the configured
+`restricted` scope admits a link to another origin, that link is skipped and
+logged as an unknown-origin policy decision even though its URL remains in the
+collected link data. This is a deliberate conservative release limitation, not
+a change to the meaning of restriction levels.
+
+The policy is checked as the final local admission step in the existing worker
+path, on the actual queued URL (path case, trailing slash, percent-encoding and
+query included), and again before direct navigation, parent-page
+re-navigation, alternative links, and human/right-click clicks whose resolved
+destination differs from the queued href. Worker admission performs only a
+local evaluation. For deliberate browser navigation the effective browser
+request target is evaluated first: single and double dot segments (including
+literal, `%2e`, `.%2e` and `%2e.` forms) are resolved as the browser resolves
+them, literal backslashes are path separators for HTTP(S), repeated slashes and
+encoded separators are preserved, and the query and explicit empty-query
+delimiter are kept. Browser query serialization applies the HTTP(S)
+special-query percent-encode set (for example a literal apostrophe becomes
+`%27`) while preserving existing escapes without double encoding. The original
+discovered URL is retained as data; it is not rewritten to the effective
+target. The independent HTTP metadata client keeps the raw request target that
+`net/http` actually sends, so browser and client-side decisions are not
+conflated.
+
+The browser's final URL is checked before load validation, Action Rules,
+detection and indexing, and again after Action Rules. A denied final document is
+refused rather than collected. A robots-policy skip does not increment
+successful page counters and is not treated as a navigation retry. The optional
+same-origin setup warm-up is only performed when the acquired policy permits its
+URL, and the policy-resource navigation never performs it.
+
+A target skipped at admission was not requested. A final document rejected
+after navigation may already have been requested through a browser-managed
+redirect; the crawler records that rejection distinctly and does not count it as
+a successful page. It does not claim that the request was prevented.
+
+The optional HTTP metadata collector uses the same local decision for its
+initial request and redirect destinations. It is never used to fetch
+`robots.txt`.
+
+#### What is not enforced
+
+This is opt-in **crawl-target admission and final-document acceptance**, not a
+network security boundary or a request interception engine. The browser itself
+still performs HTTP redirects, page scripts, Action Rules, subresource loads,
+speculative requests and any requests issued before CROWler can inspect the
+destination. A browser-managed redirect can therefore request a denied final
+document before the acceptance check refuses it. REP is not access control, and
+it is not a substitute for authentication, authorization, rate limiting or other
+application controls. A strict pre-request interception layer would be a
+separate reviewed design.
+
+Example policy for the fictitious host `www.example.test`:
+
+```text
+User-agent: *
+Disallow: /private
+Allow: /private/public
+Disallow: /*.pdf$
+```
+
+With this file, `/private/report` and `/brochure.pdf` are skipped, while
+`/private/public/guide` and `/about` are admitted. The engine still honours the
+source's `restricted` scope, `unwanted_urls` and URL patterns first.
+
 ### Choosing values
 
 Most deployments leave these options unset. Use `incognito: false` only when a
@@ -279,10 +490,16 @@ site behaves differently in a private session and you accept a normal profile;
 the VDI still isolates that session from other sources. Use
 `follow_redirects: true` for a single source that must reach its canonical URL
 when the global policy is conservative, and `follow_redirects: false` for a
-source whose redirects must never be silently accepted. Use
+source whose redirects must never be silently accepted. Enable
+`crawling_config.enforce_final_url_scope` when the source's numeric scope and
+URL patterns must also govern the final document after browser-managed
+redirects; it is an acceptance check, not pre-request interception. Use
 `crawling_config.proxy` only for a source-specific downstream listener, and
 enable `sticky_session` only on a deployment that runs one microproxy data plane
-per VDI and has configured the matching trusted profile.
+per VDI and has configured the matching trusted profile. Enable
+`check_for_robots` only after reviewing the target's REP policy, the
+conservative unreachable-origin behaviour and the documented browser-managed
+request limitations; it adds one policy navigation per HTTP(S) source origin.
 
 ## Using addSource and removeSource commands
 

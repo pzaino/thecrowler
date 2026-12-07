@@ -201,6 +201,8 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		} else {
 			sourceCfg.CrawlingConfig = sessionCfg.CrawlingConfig
 			sourceCfg.Custom = sessionCfg.Custom
+			processCtx.enforceFinalURLScope = sourceCfg.CrawlingConfig.EnforceFinalURLScope != nil &&
+				*sourceCfg.CrawlingConfig.EnforceFinalURLScope
 		}
 
 		customSticky, customStickyErr := cfg.SourceCustomVDIHasSticky(sourceCfg.Custom)
@@ -209,21 +211,25 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			cmn.DebugMsg(cmn.DbgLvlError, "%v", sourceCfgErr)
 		}
 		explicitSticky := sourceCfg.CrawlingConfig.StickySession != nil && *sourceCfg.CrawlingConfig.StickySession
+		robotsRequested := sourceCfg.CrawlingConfig.CheckForRobots != nil
+		finalURLScopeRequested := sourceCfg.CrawlingConfig.EnforceFinalURLScope != nil && *sourceCfg.CrawlingConfig.EnforceFinalURLScope
 		_, hasVDIOverride := sourceCfg.Custom["vdi"]
 
 		if sourceCfgErr == nil {
 			combined, cfgErr := cfg.CombineConfig(processCtx.config, sourceRaw)
 			if cfgErr != nil {
-				if explicitSticky || customSticky || hasVDIOverride {
-					// A sticky request or VDI override is privileged. An
+				if explicitSticky || customSticky || hasVDIOverride || robotsRequested || finalURLScopeRequested {
+					// A sticky request, an explicit robots opt-in, a final-URL
+					// scope opt-in or a VDI override is privileged. An
 					// unrelated malformed field must not silently drop the
-					// selected profile/proxy or change the effective VDI.
-					sourceCfgErr = fmt.Errorf("decoding sticky_session source configuration: %w", cfgErr)
+					// selected profile/proxy, change the effective VDI or
+					// discard the requested policy.
+					sourceCfgErr = fmt.Errorf("decoding source configuration: %w", cfgErr)
 					cmn.DebugMsg(cmn.DbgLvlError, "%v", sourceCfgErr)
 				} else {
 					// Preserve the historical per-source merge result when an
-					// unrelated field is malformed and the source has no VDI
-					// override to lose.
+					// unrelated field is malformed and the source has no
+					// privileged override to lose.
 					cmn.DebugMsg(cmn.DbgLvlError, "combining source configuration: %v", cfgErr)
 				}
 			} else {
@@ -1178,6 +1184,16 @@ func (ctx *ProcessContext) GetHTTPInfo(url string, htmlContent string) {
 		FollowRedirects: ctx.config.HTTPHeaders.FollowRedirects,
 		Timeout:         ctx.config.HTTPHeaders.Timeout,
 		SSLDiscovery:    ctx.config.HTTPHeaders.SSLDiscovery,
+	}
+	// The independent HTTP metadata client must not issue a known-denied
+	// target GET or follow a redirect into a denied destination while robots
+	// checking is enabled. The predicate is a local policy read. This client
+	// is never used to acquire robots.txt.
+	if ctx.robotsCheckingEnabled() {
+		c.AllowURL = func(rawURL string) bool {
+			allowed, _ := ctx.robotsDecisionFor(rawURL, robotsHTTPClientRequest)
+			return allowed
+		}
 	}
 	if len(ctx.config.HTTPHeaders.Proxies) > 0 {
 		c.Proxies = ctx.config.HTTPHeaders.Proxies
@@ -3265,9 +3281,17 @@ func isExternalLink(sourceURL, linkURL string, domainLevel uint) bool {
 		return sourceParsed.String() != linkParsed.String()
 	}
 
-	// Check if the link URL has the source URL as prefix (if domainLevel is 1)
+	// Check if the link URL has the source URL as prefix (if domainLevel is 1).
+	// The authority must match first: a raw string prefix alone would admit
+	// host lookalikes (`example.test.other.test`) and userinfo spellings
+	// (`example.test@other.test`) whose parsed host is a different authority.
+	// The prefix check is retained after the authority check so the historical
+	// path/scheme/port behaviour of level 1 is otherwise unchanged.
 	if domainLevel == 1 {
 		cmn.DebugMsg(cmn.DbgLvlDebug3, "Restriction level 1, Source Domain: %s, Link Domain: %s", sourceURL, linkParsed.String())
+		if !sameHostname(sourceParsed, linkParsed) {
+			return true
+		}
 		return !strings.HasPrefix(linkParsed.String(), sourceURL)
 	}
 
@@ -3278,6 +3302,20 @@ func isExternalLink(sourceURL, linkURL string, domainLevel uint) bool {
 
 	// Compare the relevant parts of the domain
 	return srcDomain != linkDomain
+}
+
+// sameHostname compares two parsed URLs by DNS hostname. The comparison is
+// case-insensitive and treats a single trailing DNS dot as the same absolute
+// name. Scheme, port, userinfo and path are deliberately not compared here:
+// level 1 continues to apply its historical raw-prefix check after the
+// authority boundary, so existing same-host path/port behaviour is preserved.
+func sameHostname(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	left := strings.TrimSuffix(strings.ToLower(a.Hostname()), ".")
+	right := strings.TrimSuffix(strings.ToLower(b.Hostname()), ".")
+	return left != "" && left == right
 }
 
 // getDomainParts extracts domain parts based on the domainLevel.
@@ -3293,6 +3331,12 @@ func getDomainParts(parts []string, level uint) string {
 	default:
 		return strings.Join(parts, ".")
 	}
+}
+
+// isRobotsPolicyRefusal reports whether a worker error is a deliberate local
+// robots-policy refusal rather than a transport, session or indexing failure.
+func isRobotsPolicyRefusal(err error) bool {
+	return errors.Is(err, errRobotsDisallowed) || errors.Is(err, errRobotsDestinationUnresolved)
 }
 
 // worker is the worker function that is responsible for crawling a page
@@ -3368,15 +3412,47 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			// Fuzzy works like recursive, however instead of extracting links from the page, it generates links based on the crawling rules
 			err = processJob(processCtx, wid, urlLink, skippedURLs)
 		}
-		if processCtx.visitedLinks == nil {
-			processCtx.visitedLinks = make(map[string]bool)
-		}
-		processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
-
-		if err == nil {
+		policyRefused := isRobotsPolicyRefusal(err)
+		scopeRefused := errors.Is(err, errFinalURLOutOfScope)
+		switch {
+		case err == nil:
+			if processCtx.visitedLinks == nil {
+				processCtx.visitedLinks = make(map[string]bool)
+			}
+			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
 			processCtx.Status.TotalPages.Add(1)
 			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s'\n", wid, url.Link)
-		} else {
+		case scopeRefused:
+			// The source opted into final-URL scope enforcement and the
+			// browser landed outside it. This is a deliberate policy refusal,
+			// not a successful page and not a transport failure. The link
+			// remains in the collected discovery data.
+			processCtx.Status.TotalSkipped.Add(1)
+			skippedURLs = append(skippedURLs, url)
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: URL '%s' refused by final URL scope policy: %v\n",
+				wid, url.Link, err)
+			continue
+		case policyRefused:
+			// A deliberate policy refusal is a skipped target, not a
+			// successful page and not a generic navigation failure. The link
+			// remains in the collected discovery data. A final-document
+			// rejection may follow a browser-managed request; the log wording
+			// records that it was rejected after the request rather than
+			// claiming that no request occurred.
+			processCtx.Status.TotalSkipped.Add(1)
+			skippedURLs = append(skippedURLs, url)
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-Worker] %s: URL '%s' refused by robots policy after admission: %v\n",
+				wid, url.Link, err)
+			// Keep the refused link in skippedURLs for the next successful
+			// page instead of clearing it with a processed page's data.
+			continue
+		default:
+			if processCtx.visitedLinks == nil {
+				processCtx.visitedLinks = make(map[string]bool)
+			}
+			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
 			processCtx.Status.TotalErrors.Add(1)
 			// A fenced crawl must report a page-indexing failure to the
 			// terminal reporter. Legacy crawls keep the historical behaviour of
@@ -3427,13 +3503,9 @@ func skipURLWithExternalApproval(processCtx *ProcessContext, id string, url stri
 	}
 
 	// Check if the URL matches any of the Unwanted URLs:
-	if processCtx.compiledUURLs != nil {
-		for _, UURL := range processCtx.compiledUURLs {
-			if UURL.MatchString(url) {
-				cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due unwanted URL pattern.\n", id, url)
-				return true
-			}
-		}
+	if unwantedURLMatched(processCtx.compiledUURLs, url) {
+		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due unwanted URL pattern.\n", id, url)
+		return true
 	}
 
 	// Check if the URL is the same as the Source URL (in which case skip it)
@@ -3442,41 +3514,21 @@ func skipURLWithExternalApproval(processCtx *ProcessContext, id string, url stri
 		return true
 	}
 
-	// Check if the URL matches user defined patterns (negative or positive)
-	if len(processCtx.userURLPatterns) > 0 {
-		// Flag to track whether the URL should be skipped
-		shouldSkip := false
-		matches := 0
+	// Check if the URL matches user defined patterns (negative or positive).
+	// The first matching pattern decides; no match is a skip.
+	if userURLPatternsSkip(processCtx.userURLPatterns, url) {
+		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due to user-defined pattern policy\n", id, url)
+		return true
+	}
 
-		for _, pattern := range processCtx.userURLPatterns {
-			re := regexp.MustCompile(pattern)
-			cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-Worker] %s: Checking URL '%s' against user-defined pattern '%s'\n", id, url, pattern)
-			if re.MatchString(url) {
-				matches++
-
-				// Determine if this is a "negative" or "positive" pattern
-				if isNegativePattern(pattern) {
-					// Negative pattern found, skip the URL
-					shouldSkip = true
-					break
-				}
-				// Positive pattern found, do not skip
-				shouldSkip = false
-				break
-			}
-		}
-
-		// If we decided to skip based on negative pattern, return true
-		if shouldSkip {
-			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due to user-defined pattern\n", id, url)
-			return true
-		}
-
-		// If we did not find any matches, skip the URL
-		if matches == 0 {
-			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due to no user-defined pattern matches\n", id, url)
-			return true
-		}
+	// Robots Exclusion Protocol admission is deliberately the last local
+	// check. An Allow rule in robots.txt can never override an existing
+	// restriction, unwanted pattern or user include/exclude policy. The
+	// evaluation is local and read-only.
+	if allowed, reason := processCtx.robotsDecision(url); !allowed {
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-Worker] %s: Skipping URL '%s' due to robots.txt policy (%s)\n", id, url, reason)
+		return true
 	}
 
 	// If none of the conditions matched, do not skip

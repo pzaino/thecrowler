@@ -1,10 +1,10 @@
--- Optional CROWler 1.17 add-on: read docs/database-migrations.md before running.
--- Asynchronous agent-goal tables. Apply AFTER the base 1.17 migration, and
--- only when the capability is absent (development databases already at 1.17).
+-- Optional CROWler 1.17 capability add-on: read docs/database-migrations.md
+-- before running. Asynchronous agent-goal tables. Apply AFTER the base 1.17
+-- migration and on 1.17 or 1.18, only when the capability is absent.
 -- This file uses the psql token :CROWLER_DB_USER; a GUI or raw-SQL client
 -- needs the prepared copy from scripts/prepare-postgresql-migration.sh.
 
--- Additive async-goal persistence for development databases already stamped 1.17.
+-- Additive async-goal persistence for databases stamped 1.17 or 1.18.
 -- This script does not change DBSchemaVersion or DatabaseWriterCompatibility.
 -- It is manual and opt-in; it is not applied automatically at startup.
 --
@@ -356,13 +356,14 @@ DECLARE
     current_generation TEXT;
 BEGIN
     SELECT version INTO current_version FROM DBSchemaVersion WHERE is_current;
-    IF current_version IS DISTINCT FROM '1.17' THEN
-        RAISE EXCEPTION 'async goal schema requires database schema 1.17';
+    IF current_version IS NULL OR current_version NOT IN ('1.17', '1.18') THEN
+        RAISE EXCEPTION 'async goal schema requires database schema 1.17 or 1.18';
     END IF;
     SELECT writer_generation INTO current_generation
       FROM DatabaseWriterCompatibility WHERE lock_id = 1;
-    IF current_generation IS DISTINCT FROM 'verified-ownership-v1.17' THEN
-        RAISE EXCEPTION 'async goal schema requires writer generation verified-ownership-v1.17';
+    IF current_generation IS NULL
+       OR current_generation NOT IN ('verified-ownership-v1.17', 'verified-ownership-v1.18') THEN
+        RAISE EXCEPTION 'async goal schema requires a 1.17 or 1.18 writer generation';
     END IF;
 
     SELECT string_agg(e.t || '.' || e.c, ', ' ORDER BY e.t, e.c)

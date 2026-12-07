@@ -1,0 +1,66 @@
+-- ============================================================================
+-- CROWler schema migration: 1.17 -> 1.18 (SQLite)
+-- ============================================================================
+-- Target: schema 1.18, writer generation verified-ownership-v1.18.
+-- Source: an existing 1.17 database, or 1.18 for a repeatable re-run.
+-- Prerequisite: every earlier SQLite migration, in order (1.08, 1.09, 1.11,
+-- 1.13, 1.14, 1.15, 1.16, 1.17). This file alone does not upgrade an older
+-- database.
+-- Engine: SQLite. Requires exclusive ownership of the database file.
+--
+-- 1.18 is the 2.3.2 release schema gate. No table, column or index is added;
+-- the existing 1.17 objects are unchanged. Stop every writer before applying.
+--
+-- Backup while nothing is writing:
+--   sqlite3 SitesIndex.db ".backup 'SitesIndex-before-1.18.db'"
+--
+-- CLI: run the whole file on one connection; it has its own BEGIN/COMMIT.
+--   sqlite3 -bail SitesIndex.db < sqlite-migration-v1.18.sqlite3
+--
+-- GUI: open the database file, then execute the file as ONE script on ONE
+-- connection and keep its existing transaction. Do not wrap another BEGIN.
+--
+-- Postchecks:
+--   SELECT version FROM DBSchemaVersion WHERE is_current=1;                 -- 1.18
+--   SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1;
+--                                                               -- verified-ownership-v1.18
+--
+-- Failure handling: the transaction rolls back on error. A busy/locked
+-- database fails with SQLITE_BUSY; stop the writers and retry.
+-- ============================================================================
+BEGIN;
+
+-- Fail closed when the database is not on the complete 1.17 contract. The
+-- temporary CHECK table turns a missing prerequisite into a transaction
+-- rollback on every supported SQLite version.
+CREATE TEMP TABLE IF NOT EXISTS _crowler_v118_guard (
+    ok INTEGER NOT NULL CHECK (ok = 1)
+);
+DELETE FROM _crowler_v118_guard;
+INSERT INTO _crowler_v118_guard(ok)
+SELECT CASE
+    WHEN EXISTS (
+        SELECT 1 FROM DBSchemaVersion
+        WHERE is_current = 1 AND version IN ('1.17', '1.18')
+    )
+    AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND lower(name) = 'sourceownership')
+    AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND lower(name) = 'crawlapprovals')
+    AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND lower(name) = 'crawlproposals')
+    THEN 1
+    ELSE 0
+END;
+DROP TABLE _crowler_v118_guard;
+
+UPDATE DBSchemaVersion SET is_current = 0;
+INSERT INTO DBSchemaVersion(version, description, is_current)
+VALUES ('1.18', 'CROWler 2.3.2 integration release schema', 1)
+ON CONFLICT(version) DO UPDATE
+  SET description = excluded.description,
+      is_current = 1;
+
+INSERT INTO DatabaseWriterCompatibility(lock_id, writer_generation)
+VALUES (1, 'verified-ownership-v1.18')
+ON CONFLICT(lock_id) DO UPDATE
+  SET writer_generation = excluded.writer_generation;
+
+COMMIT;

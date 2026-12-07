@@ -1,8 +1,10 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	cfg "github.com/pzaino/thecrowler/pkg/config"
@@ -476,5 +478,42 @@ func TestValidateURLSupportsEmailSources(t *testing.T) {
 				t.Fatalf("validateURL(%q) unexpectedly succeeded", tt.url)
 			}
 		})
+	}
+}
+
+func TestCreateSourceContextFailureDoesNotPublishInputUID(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE Sources (
+			source_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source_uid VARCHAR(64) NOT NULL,
+			url TEXT NOT NULL UNIQUE,
+			name VARCHAR(255),
+			priority VARCHAR(64) DEFAULT '' NOT NULL,
+			sub_priority INTEGER DEFAULT 0 NOT NULL,
+			category_id INTEGER DEFAULT 0 NOT NULL,
+			usr_id INTEGER DEFAULT 0 NOT NULL,
+			restricted INTEGER DEFAULT 2 NOT NULL,
+			flags INTEGER DEFAULT 0 NOT NULL,
+			config TEXT,
+			disabled BOOLEAN DEFAULT FALSE,
+			status VARCHAR(50) DEFAULT 'new' NOT NULL,
+			last_updated_at TIMESTAMP
+		)`); err != nil {
+		t.Fatalf("create Sources table: %v", err)
+	}
+	handler := Handler(&SQLiteHandler{db: db, dbms: DBSQLiteStr})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	source := &Source{URL: "https://cancelled.example/", Name: "cancelled", UID: "caller-preset"}
+	if _, err := CreateSourceContext(ctx, &handler, source, cfg.SourceConfig{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CreateSourceContext error = %v, want context.Canceled", err)
+	}
+	if source.UID != "caller-preset" {
+		t.Fatalf("failed create published an uncommitted UID: %q", source.UID)
 	}
 }

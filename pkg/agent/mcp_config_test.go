@@ -234,7 +234,7 @@ func TestMCPLoopbackHTTPFixturePolicyIsExplicit(t *testing.T) {
 }
 
 func TestMCPMutationEffectClassification(t *testing.T) {
-	base := validMCPConfig("/bin/true")
+	base := validMCPConfig(os.Args[0])
 	mutation := cfg.MCPApprovedTool{
 		Name: "mutate_counter", Effect: "mutation", AllowMutationProposal: true,
 		Description: "fixture mutation", RequiredCapabilities: []string{"tool_execution"},

@@ -220,6 +220,9 @@ func basicAuth(username, password string) string {
 }
 
 func sendHTTPRequest(httpClient *http.Client, config Config) (*http.Response, error) {
+	if config.AllowURL != nil && !config.AllowURL(config.URL) {
+		return nil, fmt.Errorf("HTTP metadata request refused by URL policy: %s", config.URL)
+	}
 	req, err := http.NewRequest("GET", config.URL, nil)
 	if err != nil {
 		return nil, err
@@ -249,6 +252,9 @@ func handleRedirects(config Config, re *ruleset.RuleEngine, resp *http.Response)
 	newConfig.URL = newLocation
 	newConfig.CustomHeader = map[string]string{"User-Agent": cmn.UsrAgentStrMap["desktop01"]}
 	newConfig.FollowRedirects = true
+	if newConfig.AllowURL != nil && !newConfig.AllowURL(newConfig.URL) {
+		return nil, fmt.Errorf("HTTP metadata redirect refused by URL policy: %s", newConfig.URL)
+	}
 
 	return ExtractHTTPInfo(newConfig, re, "")
 }
@@ -258,6 +264,11 @@ func handleRedirect(req *http.Request, _ []*http.Request, config Config, transpo
 	// TODO: rename _ to via and use it to check for infinite redirects
 	if !config.FollowRedirects {
 		return http.ErrUseLastResponse
+	}
+	// A known-denied redirect destination must not be requested. The initial
+	// request has its own guard in sendHTTPRequest.
+	if config.AllowURL != nil && !config.AllowURL(req.URL.String()) {
+		return fmt.Errorf("HTTP metadata redirect refused by URL policy: %s", req.URL.String())
 	}
 
 	// Update ServerName for SNI in case of domain change due to redirect

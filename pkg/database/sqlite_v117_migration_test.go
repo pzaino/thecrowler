@@ -62,7 +62,7 @@ func TestSQLiteV117MigrationConvergesAndPreservesHistory(t *testing.T) {
 		t.Fatalf("read writer generation: %v", err)
 	}
 	if version != "1.17" || generation != "verified-ownership-v1.17" {
-		t.Fatalf("unexpected schema contract version=%q generation=%q", version, generation)
+		t.Fatalf("unexpected v1.17 contract version=%q generation=%q", version, generation)
 	}
 	var provenanceCount int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM SourceOwnership`).Scan(&provenanceCount); err != nil {
@@ -97,7 +97,23 @@ func TestSQLiteV117MigrationConvergesAndPreservesHistory(t *testing.T) {
 	if err := ensureSQLiteInformationSeedSchema(db); err != nil {
 		t.Fatalf("runtime v1.17 schema repair: %v", err)
 	}
+	release, err := os.ReadFile("db_migrations/sqlite-migration-v1.18.sqlite3")
+	if err != nil {
+		t.Fatalf("read SQLite v1.18 migration: %v", err)
+	}
+	if _, err := db.Exec(string(release)); err != nil {
+		t.Fatalf("apply SQLite v1.18 migration: %v", err)
+	}
+	if err := db.QueryRow(`SELECT version FROM DBSchemaVersion WHERE is_current=1`).Scan(&version); err != nil {
+		t.Fatalf("read current schema version: %v", err)
+	}
+	if err := db.QueryRow(`SELECT writer_generation FROM DatabaseWriterCompatibility WHERE lock_id=1`).Scan(&generation); err != nil {
+		t.Fatalf("read current writer generation: %v", err)
+	}
+	if version != RequiredSchemaVersion || generation != WriterGeneration {
+		t.Fatalf("unexpected current contract version=%q generation=%q", version, generation)
+	}
 	if err := CheckStartupCompatibility(context.Background(), handler); err != nil {
-		t.Fatalf("v1.17 compatibility after migration: %v", err)
+		t.Fatalf("current compatibility after migration: %v", err)
 	}
 }

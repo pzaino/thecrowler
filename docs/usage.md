@@ -25,7 +25,7 @@ then stop.
 I recommend to put the entire URL between double quotes, to avoid issues with
 your OS CLI arguments interpretation.
 
-The restriction level is a number between 0 and 3. The higher the number, the
+The restriction level is a number between 0 and 4. The higher the number, the
 more the crawler will crawl. The restriction level is used to limit the depth
 of the crawling. For example, set the restriction level to:
 
@@ -37,6 +37,14 @@ of the crawling. For example, set the restriction level to:
 * 3 = for TLD restricted (so the URL and every link containing the same TLD)
 * 4 = for no restrictions, basically crawl the URL and everything on the site
  and all sites linked to it and so on and so forth.
+
+Level 1 always requires the candidate hostname to match the source hostname
+before the existing URL-prefix/subtree check applies. A lookalike host
+(`example.test.other.test`) or a userinfo spelling
+(`example.test@other.test`) is external even when the raw string starts with
+the source URL. This does not change the path/subtree behaviour of level 1.
+Use `crawling_config.enforce_final_url_scope` when the final document reached
+after a browser-managed redirect must also be checked against the source scope.
 
 For more info on the addSOurce syntax, type:
 

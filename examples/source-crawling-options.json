@@ -1,8 +1,8 @@
 {
-  "version": "1.0",
+  "version": "1.0.0",
   "format_version": "1.0.0",
   "author": "TheCROWler",
-  "description": "Example source document showing the per-source crawling options. Both options are optional and default to the historical behaviour.",
+  "description": "Example source document showing the per-source crawling options. The optional overrides default to the historical behaviour; check_for_robots additionally inherits the global crawler setting when omitted.",
   "source_name": "Example site with per-source crawl options",
   "crawling_config": {
     "site": "https://example.com/",
@@ -14,7 +14,8 @@
       "/captcha"
     ],
     "incognito": false,
-    "follow_redirects": true
+    "follow_redirects": true,
+    "check_for_robots": true
   },
   "rule_parameters": {
     "crawling": {

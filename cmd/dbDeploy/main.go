@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package main implements the additive schema-1.17 MCP capability deployment
+// Package main implement the additive MCP capability deployment
 // and verification command. It never changes the schema version or writer
 // generation, never drops MCP history on rollback, and refuses to run without
 // an explicit backup for deployment.
@@ -54,7 +54,7 @@ func parseOptions(args []string) (deployOptions, error) {
 	var opts deployOptions
 	flags := flag.NewFlagSet("dbDeploy", flag.ContinueOnError)
 	flags.StringVar(&opts.configFile, "config", "config.yaml", "Path to the configuration file")
-	flags.BoolVar(&opts.check, "check", false, "Verify schema 1.17, MCP capability, SQLite foreign keys and privileges")
+	flags.BoolVar(&opts.check, "check", false, "Verify schema 1.18, MCP capability, SQLite foreign keys and privileges")
 	flags.BoolVar(&opts.apply, "apply", false, "Apply the additive MCP capability after creating a backup")
 	flags.BoolVar(&opts.disable, "disable", false, "Remove only the MCP capability marker, preserving all history")
 	flags.StringVar(&opts.backupDir, "backup-dir", "", "Directory for the full database backup required by -apply")
@@ -125,7 +125,7 @@ func run(args []string) error {
 }
 
 func checkCapability(ctx context.Context, db cdb.Handler, config cfg.Config, opts deployOptions) error {
-	if err := cdb.CheckSchemaVersion117(ctx, db); err != nil {
+	if err := cdb.CheckBaseSchemaVersion(ctx, db); err != nil {
 		return err
 	}
 	if err := cdb.CheckStartupCompatibility(ctx, db); err != nil {
@@ -146,7 +146,7 @@ func checkCapability(ctx context.Context, db cdb.Handler, config cfg.Config, opt
 }
 
 func applyCapability(ctx context.Context, db cdb.Handler, config cfg.Config, opts deployOptions) error {
-	if err := cdb.CheckSchemaVersion117(ctx, db); err != nil {
+	if err := cdb.CheckBaseSchemaVersion(ctx, db); err != nil {
 		return err
 	}
 	if err := cdb.CheckStartupCompatibility(ctx, db); err != nil {
@@ -177,7 +177,7 @@ func applyCapability(ctx context.Context, db cdb.Handler, config cfg.Config, opt
 }
 
 func disableCapability(ctx context.Context, db cdb.Handler, config cfg.Config, opts deployOptions) error {
-	if err := cdb.CheckSchemaVersion117(ctx, db); err != nil {
+	if err := cdb.CheckBaseSchemaVersion(ctx, db); err != nil {
 		return err
 	}
 	before, err := cdb.CountMCPMutationHistory(ctx, db)

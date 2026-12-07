@@ -89,6 +89,49 @@ Internet.
 | GET | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. |
 | GET | `/v1/source/status` | Return status for one URL/source. |
 | GET | `/v1/source/statuses` | Return statuses for all known URLs/sources. |
+| GET | `/v1/console/source/pages` | Bounded source-wide current page results. |
+
+### Source page results
+
+`GET /v1/console/source/pages` returns a bounded, deterministic page view for
+one source. Query parameters are `source_id` (required positive BIGINT),
+`limit` (default 100, maximum 500) and `offset` (non-negative). The response
+contains `source_id`, `source_uid`, `view: "source_current"`, `items` and
+`pagination` (`limit`, `offset`, `count`, `has_more`).
+
+Each item contains the actual indexed `SearchIndex.page_url`, `index_id`,
+source identity, title, detected type/language, timestamps, the page-associated
+WebObject `links` and `technologies` arrays (empty when not stored). Links are
+discovered values and are not proof that a linked page was crawled; a technology
+entry is a stored detection observation, not a guess. WebObject content
+deduplication can share one stored object across pages, so these arrays describe
+the page-associated object details, not a per-attempt snapshot.
+
+This is a mutable source-wide current view, not an immutable per-attempt
+snapshot. A recrawl can change the page set while a caller paginates. The
+endpoint uses the Postgres search path; SQLite deployments do not expose the
+typed search-function routes.
+
+The route accepts `GET` only; other methods return `405 Method Not Allowed` with
+`Allow: GET`. `source_id` is parsed as a positive signed PostgreSQL BIGINT, so
+values above `9223372036854775807` are rejected with `400` rather than reaching
+the database. `limit` defaults to 100 and is capped at 500; `offset` must be
+non-negative.
+
+Links and technologies are bounded per page: at most 500 distinct string links
+and 128 distinct technology observations. The response does not claim that a
+truncated collection was complete. A stored `links` value that is SQL NULL,
+JSON null, a scalar or an object is treated as an empty collection; only string
+elements of an array are exposed. Non-array/non-object `detected_tech` shapes
+are omitted. These rules protect the endpoint from malformed historical data
+without rewriting or migrating stored WebObject details.
+
+When `api.auth.enabled` is true, the caller must own the source with verified
+ownership or hold `admin`/`superadmin`. Authorization is checked before the
+source is loaded, so an authenticated caller cannot use the endpoint to
+distinguish an existing-but-unauthorized source from a missing one.
+Authentication-disabled deployments keep the legacy trusted-console behaviour.
+Protect the console routes with network policy and authentication.
 
 Source mutations (`add`, `update`, `remove`, `vacuum`) use the authenticated
 principal when `api.auth.enabled` is true. The authenticated local
@@ -109,9 +152,9 @@ claims cannot grant administrative authority.
 ## Crawl-approval administration
 
 Durable operator approvals are registered only when `api.enable_console` is
-true and require enabled API authentication. Schema 1.17 is the runtime
-contract; a deployment that has not applied the v1.17 migration receives a
-fail-closed 503 rather than an unpersisted approval.
+true and require enabled API authentication. Schema 1.18 is the runtime
+contract; a deployment that has not applied the base migrations through v1.18
+receives a fail-closed 503 rather than an unpersisted approval.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |

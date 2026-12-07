@@ -60,4 +60,6 @@ markers, then start the new build.
 The complete procedure is in [Database migrations](./database-migrations.md).
 It covers PostgreSQL from the command line or a SQL GUI (including the ready-made
 file for the standard `crowler` role), SQLite, and the retained MySQL/MariaDB SQL
-notes.
+notes. For installation into a shared PostgreSQL cluster with a separate CROWler
+database and runtime role, see
+[Shared PostgreSQL cluster bootstrap](./database-migrations.md#1a-shared-postgresql-cluster-bootstrap).

@@ -2438,12 +2438,11 @@ func CombineConfigs(dstConfig Config, srcConfig SourceConfig) Config {
 	return dstConfig
 }
 
-// applySourceCrawlingOverrides applies the two source-scoped crawling options
-// that live directly under `crawling_config` (rather than under
-// `custom.crawler`), because they describe how this particular source must be
-// fetched.
+// applySourceCrawlingOverrides applies the source-scoped crawling options that
+// live directly under `crawling_config` (rather than under `custom.crawler`),
+// because they describe how this particular source must be fetched.
 //
-// Both options are optional pointers so that an explicit `false` is
+// All options are optional pointers so that an explicit `false` is
 // distinguishable from "not set":
 //
 //   - Incognito: nil preserves the historical browser default (private for
@@ -2453,6 +2452,9 @@ func CombineConfigs(dstConfig Config, srcConfig SourceConfig) Config {
 //     becomes the effective value for every redirect-aware consumer of this
 //     source's merged configuration (HTTP header collection and browser
 //     navigation policy).
+//   - CheckForRobots: nil inherits crawler.check_for_robots. When set it
+//     becomes the effective opt-in for this source's robots policy and is
+//     intentionally copied by value.
 //
 // dstConfig is the per-source merged copy, never the process-global
 // configuration, so this cannot leak between sources.
@@ -2466,6 +2468,9 @@ func applySourceCrawlingOverrides(dstConfig *Config, crawling CrawlingConfig) {
 	}
 	if crawling.FollowRedirects != nil {
 		dstConfig.HTTPHeaders.FollowRedirects = *crawling.FollowRedirects
+	}
+	if crawling.CheckForRobots != nil {
+		dstConfig.Crawler.CheckForRobots = *crawling.CheckForRobots
 	}
 }
 
