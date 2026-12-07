@@ -1,6 +1,6 @@
 module github.com/pzaino/thecrowler
 
-go 1.26.6
+go 1.26.11
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
