@@ -811,9 +811,13 @@ func detectTechnologiesByExternalDetection(url string, conf *cfg.Config, Externa
 			case "url_haus":
 				// URL Haus
 				result = ScanWithURLHaus(conf.ExternalDetection.URLHaus.APIKey, url)
+			case "netapi":
+				// NetAPI compromised domains and IPs
+				result = ScanWithNetAPI(url)
 			case "threat_crowd":
-				// Threat Crowd
-				result = ScanWithThreatCrowd(url)
+				// The ThreatCrowd API (api.threatcrowd.org) is offline, the provider is kept so existing rulesets still load
+				cmn.DebugMsg(cmn.DbgLvlWarn, "external detection provider threat_crowd is no longer available (api.threatcrowd.org is offline), use netapi instead")
+				continue
 			case "cuckoo_url":
 				// Cuckoo URL
 				result = ScanWithCuckoo(conf.ExternalDetection.Cuckoo.Host, url)
