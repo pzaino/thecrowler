@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 func TestRuntimeScopeRuleSelection(t *testing.T) {

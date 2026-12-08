@@ -3,9 +3,9 @@ package crawler
 import (
 	"testing"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
 )
 
 func TestPublishDetectionResultsStoresKVEntries(t *testing.T) {

@@ -12,7 +12,8 @@ import (
 	"strings"
 
 	"github.com/lib/pq"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 //go:embed db_migrations/postgresql-mcp-mutation-v1.17.pgsql

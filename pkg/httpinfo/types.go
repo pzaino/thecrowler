@@ -25,9 +25,9 @@ import (
 	"sort"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
 )
 
 // Config is a struct to specify the configuration for header extraction

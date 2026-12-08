@@ -11,7 +11,7 @@ import (
 
 	"github.com/qri-io/jsonschema"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 const validMCPMutationPolicyYAML = `crawler:

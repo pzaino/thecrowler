@@ -14,8 +14,8 @@ import (
 	"github.com/go-auxiliaries/selenium"
 	"github.com/go-auxiliaries/selenium/chrome"
 
-	"github.com/pzaino/thecrowler/pkg/infoseed/searchproviders"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	"github.com/pzaino/thecrowler/v2/pkg/infoseed/searchproviders"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func TestBrowserSearchWebDriverIntegration(t *testing.T) {

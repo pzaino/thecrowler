@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // apiDBQuotaState owns both controls governed by a fleet report. Holding mu

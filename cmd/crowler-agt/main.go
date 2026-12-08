@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/pzaino/thecrowler/pkg/agent"
+	"github.com/pzaino/thecrowler/v2/pkg/agent"
 )
 
 func main() {

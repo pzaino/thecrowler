@@ -26,9 +26,9 @@ import (
 
 	nmap "github.com/Ullaakut/nmap/v3"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	exi "github.com/pzaino/thecrowler/pkg/exprterpreter"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
 )
 
 const (

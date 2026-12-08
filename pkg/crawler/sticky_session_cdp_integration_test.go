@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	"github.com/pzaino/thecrowler/pkg/proxycontrol"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/proxycontrol"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func integrationSeleniumInstance(t *testing.T) vdi.SeleniumInstance {

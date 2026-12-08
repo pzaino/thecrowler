@@ -9,7 +9,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/pzaino/thecrowler/pkg/browser/actions"
+	"github.com/pzaino/thecrowler/v2/pkg/browser/actions"
 )
 
 // TestCanonicalActionsMatchSchema lives in an external ruleset test package so

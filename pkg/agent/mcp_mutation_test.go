@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func mcpMutationServerConfig(t *testing.T, counterPath string, tool cfg.MCPApprovedTool) cfg.MCPServerConfig {

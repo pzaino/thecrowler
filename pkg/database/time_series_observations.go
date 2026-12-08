@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 const timeSeriesObservationColumns = `observation_id, metric_id, observed_at, effective_at, collected_at,

@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"strings"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	search "github.com/pzaino/thecrowler/pkg/search"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	search "github.com/pzaino/thecrowler/v2/pkg/search"
 )
 
 const noQueryProvided = "no query provided"

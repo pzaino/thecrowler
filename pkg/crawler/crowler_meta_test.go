@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func TestNewCrowlerMetaFromSourceExtractsMetaDataFromRawConfig(t *testing.T) {

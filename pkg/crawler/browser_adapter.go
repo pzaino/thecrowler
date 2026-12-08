@@ -20,9 +20,9 @@ import (
 	"fmt"
 	"time"
 
-	browser "github.com/pzaino/thecrowler/pkg/browser"
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	browser "github.com/pzaino/thecrowler/v2/pkg/browser"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // Crawler-specific browser setup composes the shared lifecycle mechanics with

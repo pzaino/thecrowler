@@ -22,7 +22,7 @@ import (
 	"strings"
 	"sync"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // OSIdentity carries the per-API representations of one advertised browser

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
 )
 
 const testEmailIdentity = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

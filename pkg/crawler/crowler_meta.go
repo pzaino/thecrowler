@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 const CrowlerMetaKey = "crowler_meta"

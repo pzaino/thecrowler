@@ -28,13 +28,13 @@ import (
 
 	"github.com/go-auxiliaries/selenium/log"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	httpi "github.com/pzaino/thecrowler/pkg/httpinfo"
-	neti "github.com/pzaino/thecrowler/pkg/netinfo"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	httpi "github.com/pzaino/thecrowler/v2/pkg/httpinfo"
+	neti "github.com/pzaino/thecrowler/v2/pkg/netinfo"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // ProcessContext is a struct that holds the context of the crawling process

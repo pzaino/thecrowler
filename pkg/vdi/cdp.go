@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // ExecuteCDPCommand executes a CDP command via Selenium's ExecuteChromeDPCommand.

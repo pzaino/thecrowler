@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync"
 
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 type lifecycleRuntimeState struct {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	agentpkg "github.com/pzaino/thecrowler/pkg/agent"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	agentpkg "github.com/pzaino/thecrowler/v2/pkg/agent"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 const (

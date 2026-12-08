@@ -3,7 +3,7 @@ package crawler
 import (
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func boolPtr(v bool) *bool { return &v }

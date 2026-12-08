@@ -13,10 +13,10 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"golang.org/x/time/rate"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	crowler "github.com/pzaino/thecrowler/pkg/crawler"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	crowler "github.com/pzaino/thecrowler/v2/pkg/crawler"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
 )
 
 type sourceClaimTestHandler struct {

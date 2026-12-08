@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 const timeSeriesAggregationLockKey = "crowler:timeseries:aggregation"

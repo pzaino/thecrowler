@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func openSourceOwnershipPostgresHandler(t *testing.T) cdb.Handler {

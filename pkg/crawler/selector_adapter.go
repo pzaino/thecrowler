@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
-	scraper "github.com/pzaino/thecrowler/pkg/scraper"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	scraper "github.com/pzaino/thecrowler/v2/pkg/scraper"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func crawlerExtractor(ctx *ProcessContext, wd *vdi.WebDriver) scraper.Extractor {

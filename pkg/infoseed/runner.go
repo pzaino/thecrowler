@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	"github.com/pzaino/thecrowler/pkg/infoseed/searchproviders"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/infoseed/searchproviders"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
 )
 
 // CandidateProcessor can transform or reject a discovered candidate. Returning

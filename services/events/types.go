@@ -4,7 +4,7 @@ package main
 import (
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // HealthCheck is a struct that holds the health status of the application.

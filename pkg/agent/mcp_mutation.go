@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // WP-04C1 is proposal-only. A mutation descriptor can produce an immutable

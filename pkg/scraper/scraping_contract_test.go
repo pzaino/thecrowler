@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 type countingPlugin struct{ calls int }

@@ -46,14 +46,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
-	exi "github.com/pzaino/thecrowler/pkg/exprterpreter"
-	scraper "github.com/pzaino/thecrowler/pkg/scraper"
-	tse "github.com/pzaino/thecrowler/pkg/timeseries"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
+	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
+	scraper "github.com/pzaino/thecrowler/v2/pkg/scraper"
+	tse "github.com/pzaino/thecrowler/v2/pkg/timeseries"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 
 	gohtml "golang.org/x/net/html"
 )

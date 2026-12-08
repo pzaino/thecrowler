@@ -135,7 +135,7 @@ func TestNewProviderSelectsNativeAdaptersAndPreservesGenericJSON(t *testing.T) {
 	}
 	for _, tc := range tests {
 		provider := NewProvider(tc.name, tc.provider)
-		if got := strings.TrimPrefix(typeName(provider), "github.com/pzaino/thecrowler/pkg/infoseed/searchproviders."); got != tc.wantProvider {
+		if got := strings.TrimPrefix(typeName(provider), "github.com/pzaino/thecrowler/v2/pkg/infoseed/searchproviders."); got != tc.wantProvider {
 			t.Fatalf("NewProvider(%q, %q) = %s, want %s", tc.name, tc.provider, got, tc.wantProvider)
 		}
 	}

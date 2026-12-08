@@ -16,7 +16,7 @@
 package plugin
 
 import (
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // APIMetadata struct to hold Plugins API metadata (for api_plugin type)

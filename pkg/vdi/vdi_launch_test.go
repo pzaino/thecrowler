@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // countFlag returns how many launch arguments start with the given prefix.

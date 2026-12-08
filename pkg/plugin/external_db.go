@@ -27,7 +27,7 @@ import (
 
 	"github.com/robertkrimen/otto"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
 	gosnowflake "github.com/snowflakedb/gosnowflake/v2"

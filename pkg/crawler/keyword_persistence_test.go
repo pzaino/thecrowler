@@ -10,7 +10,7 @@ import (
 	"reflect"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func TestPreparePageKeywordsPreservesCanonicalCounts(t *testing.T) {

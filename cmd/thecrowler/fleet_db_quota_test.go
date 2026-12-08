@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	crowler "github.com/pzaino/thecrowler/pkg/crawler"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	crowler "github.com/pzaino/thecrowler/v2/pkg/crawler"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func resetEngineQuotaForTest(t *testing.T) *[]struct{ open, idle int } {

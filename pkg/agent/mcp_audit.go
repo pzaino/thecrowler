@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 const (

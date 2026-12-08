@@ -23,8 +23,8 @@ import (
 	"strings"
 	"sync"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 
 	"golang.org/x/net/html"
 	"gopkg.in/yaml.v2"

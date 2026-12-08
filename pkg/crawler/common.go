@@ -25,9 +25,9 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"golang.org/x/net/html"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func matchValue(ctx *ProcessContext, item interface{}, selector rules.Selector) bool {

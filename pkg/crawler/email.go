@@ -28,10 +28,10 @@ import (
 	"sync"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // ErrEmailCrawlingNotConfigured identifies email sources that cannot be

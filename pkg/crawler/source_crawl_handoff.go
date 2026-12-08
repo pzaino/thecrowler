@@ -27,9 +27,9 @@ import (
 	"sync"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // SourceCrawlCoordinator is the narrow crawler-facing fenced attempt API.

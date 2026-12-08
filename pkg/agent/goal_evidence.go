@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // Evidence-layer errors are typed so the goal runtime can distinguish a

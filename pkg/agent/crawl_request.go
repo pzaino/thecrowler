@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // crawlRequestToolName is the prospective WP-03B2 tool/operation name used for

@@ -23,11 +23,11 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	scraper "github.com/pzaino/thecrowler/pkg/scraper"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	scraper "github.com/pzaino/thecrowler/v2/pkg/scraper"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const (

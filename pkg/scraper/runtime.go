@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 // ContextIDProvider identifies an isolated scraping execution.

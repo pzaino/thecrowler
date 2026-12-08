@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"os"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 
 	_ "github.com/lib/pq" // PostgreSQL driver
 )

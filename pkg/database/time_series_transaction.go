@@ -14,7 +14,7 @@ import (
 
 	"github.com/lib/pq"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // TransactionTimeSeriesRepository exposes the emitter-facing Task 3 helpers on

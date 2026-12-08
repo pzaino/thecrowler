@@ -20,10 +20,10 @@ import (
 	"fmt"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // PluginAction executes plugins

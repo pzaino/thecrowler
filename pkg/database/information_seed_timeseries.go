@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // informationSeedObservationEvent is the persisted, user-data fact supplied to

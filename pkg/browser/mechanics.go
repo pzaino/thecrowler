@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const clearStorageScript = `

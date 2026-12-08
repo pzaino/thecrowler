@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	exi "github.com/pzaino/thecrowler/pkg/exprterpreter"
+	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
 )
 
 const (

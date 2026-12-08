@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/net/html"
 
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // ExecuteRule runs the complete scraping-rule lifecycle and returns the legacy

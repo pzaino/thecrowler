@@ -45,7 +45,7 @@ import (
 
 	"github.com/lib/pq"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // fencedRefreshQuerier is the minimal database surface the assertions need. It

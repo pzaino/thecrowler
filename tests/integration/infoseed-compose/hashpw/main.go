@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
 )
 
 func main() {

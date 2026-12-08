@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // Phase 3 ships vetted read-only adapters backed by narrowed public database

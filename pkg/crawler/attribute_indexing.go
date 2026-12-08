@@ -31,7 +31,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // ExtractedValue retains the flattened value together with its JSON provenance.

@@ -6,9 +6,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pzaino/thecrowler/pkg/auth"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
 	yaml "gopkg.in/yaml.v3"
+
+	"github.com/pzaino/thecrowler/v2/pkg/auth"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func testPrincipal() MCPMutationPrincipal {

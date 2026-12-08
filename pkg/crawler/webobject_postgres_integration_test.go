@@ -13,8 +13,8 @@ import (
 	"context"
 	"testing"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
 )
 
 // openLegacyRefreshContext builds a ProcessContext that takes the legacy path:

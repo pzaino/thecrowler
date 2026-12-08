@@ -18,8 +18,9 @@ import (
 	"time"
 
 	"github.com/lib/pq"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func goalAsyncPostgresTarget(t *testing.T) *url.URL {

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // ErrInformationSeedClaimLost means a worker no longer owns the claim it is

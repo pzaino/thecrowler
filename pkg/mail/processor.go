@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	browser "github.com/pzaino/thecrowler/pkg/browser"
+	browser "github.com/pzaino/thecrowler/v2/pkg/browser"
 )
 
 // NewProcessor returns a processor that parses RFC 5322 messages and maps the

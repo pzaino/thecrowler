@@ -22,9 +22,9 @@ import (
 	"regexp"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	exi "github.com/pzaino/thecrowler/pkg/exprterpreter"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // Typed errors so callers can react.

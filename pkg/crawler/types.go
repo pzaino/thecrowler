@@ -22,15 +22,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
-	httpi "github.com/pzaino/thecrowler/pkg/httpinfo"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
-	neti "github.com/pzaino/thecrowler/pkg/netinfo"
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
+	httpi "github.com/pzaino/thecrowler/v2/pkg/httpinfo"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
+	neti "github.com/pzaino/thecrowler/v2/pkg/netinfo"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // Pars type to pass parameters to the goroutine

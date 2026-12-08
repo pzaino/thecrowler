@@ -29,9 +29,9 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func TestDecideCrawlTerminalOutcome(t *testing.T) {

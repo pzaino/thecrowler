@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	infoseeddiag "github.com/pzaino/thecrowler/pkg/infoseed"
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	infoseeddiag "github.com/pzaino/thecrowler/v2/pkg/infoseed"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const sourceConfigRedactionMarker = mailconfig.RedactedValue

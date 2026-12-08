@@ -20,7 +20,7 @@ import (
 	"reflect"
 	"testing"
 
-	ruleset "github.com/pzaino/thecrowler/pkg/ruleset"
+	ruleset "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 func TestDetectionEntityDetailsIsEmpty(t *testing.T) {

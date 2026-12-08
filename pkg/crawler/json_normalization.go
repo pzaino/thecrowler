@@ -23,7 +23,7 @@ import (
 	"reflect"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // normalizeJSON converts a value to JSON that is safe for PostgreSQL JSONB.

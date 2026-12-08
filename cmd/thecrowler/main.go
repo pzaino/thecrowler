@@ -47,14 +47,14 @@ import (
 
 	"golang.org/x/time/rate"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	crowler "github.com/pzaino/thecrowler/pkg/crawler"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	infoseed "github.com/pzaino/thecrowler/pkg/infoseed"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	crowler "github.com/pzaino/thecrowler/v2/pkg/crawler"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	infoseed "github.com/pzaino/thecrowler/v2/pkg/infoseed"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 
 	_ "github.com/lib/pq"
 )

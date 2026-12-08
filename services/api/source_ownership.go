@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 var (

@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 
 	_ "github.com/lib/pq" // PostgreSQL driver
 )

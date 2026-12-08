@@ -20,8 +20,8 @@ import (
 	"net/url"
 	"strings"
 
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // FuzzURL takes a base URL and a CrawlingRule, generating fuzzed URLs based on the rule's parameters.

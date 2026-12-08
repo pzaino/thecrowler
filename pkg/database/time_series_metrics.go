@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"strings"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 const timeSeriesMetricColumns = `metric_id, metric_key, display_name, description, source_kind,

@@ -29,8 +29,8 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	fingerprints "github.com/pzaino/thecrowler/pkg/fingerprints"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	fingerprints "github.com/pzaino/thecrowler/v2/pkg/fingerprints"
 
 	"golang.org/x/crypto/ocsp"
 )

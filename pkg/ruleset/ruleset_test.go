@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 
 	"github.com/qri-io/jsonschema"
 )

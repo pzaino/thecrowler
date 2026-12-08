@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	db "github.com/pzaino/thecrowler/pkg/database"
+	db "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 const (

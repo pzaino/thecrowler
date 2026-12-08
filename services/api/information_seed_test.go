@@ -16,10 +16,10 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	infoseedrunner "github.com/pzaino/thecrowler/pkg/infoseed"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	infoseedrunner "github.com/pzaino/thecrowler/v2/pkg/infoseed"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
 )
 
 func TestTyrellInformationSeedExampleMatchesCurrentContracts(t *testing.T) {

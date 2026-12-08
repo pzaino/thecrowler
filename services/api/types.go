@@ -21,9 +21,9 @@ import (
 	"fmt"
 	"strconv"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	httpi "github.com/pzaino/thecrowler/pkg/httpinfo"
-	neti "github.com/pzaino/thecrowler/pkg/netinfo"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	httpi "github.com/pzaino/thecrowler/v2/pkg/httpinfo"
+	neti "github.com/pzaino/thecrowler/v2/pkg/netinfo"
 )
 
 var (

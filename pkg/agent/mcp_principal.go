@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pzaino/thecrowler/pkg/auth"
+	"github.com/pzaino/thecrowler/v2/pkg/auth"
 )
 
 // cfgKeyMCPMutationPrincipal is a typed, trusted runtime value. It is never

@@ -19,7 +19,7 @@ package crawler
 import (
 	"testing"
 
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 // Mock data for tests

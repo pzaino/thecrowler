@@ -27,8 +27,8 @@ import (
 
 	"github.com/qri-io/jsonschema"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
 )
 
 const (

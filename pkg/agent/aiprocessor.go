@@ -23,8 +23,8 @@ import (
 
 	"github.com/google/uuid"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // AIAgentProcessor handles AI-based decision-making for Agents.

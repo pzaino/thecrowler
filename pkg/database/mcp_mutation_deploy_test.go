@@ -11,7 +11,8 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func applySQLiteSetupFile(t *testing.T, db *sql.DB) {

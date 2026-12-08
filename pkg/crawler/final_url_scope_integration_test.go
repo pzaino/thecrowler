@@ -25,9 +25,9 @@ import (
 	"github.com/go-auxiliaries/selenium"
 	"github.com/go-auxiliaries/selenium/log"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	"github.com/pzaino/thecrowler/pkg/ruleset"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 type finalURLScopeFixture struct {

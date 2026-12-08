@@ -15,7 +15,7 @@
 package crawler
 
 import (
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // Lifecycle policy decisions for User-Agent rotation and session reset.

@@ -25,9 +25,9 @@ import (
 	"sync"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
 )
 
 ///// ------------------------ RULESENGINE ---------------------------------- /////

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // CrawlRequestToolInput is the proposed model-facing input for the future

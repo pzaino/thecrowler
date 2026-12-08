@@ -34,9 +34,9 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
 )
 
 func fencedRefreshPGValue(name, fallback string) string {

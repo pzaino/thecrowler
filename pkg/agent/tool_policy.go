@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // Phase 3 authorization boundary. Every tool call proposed by a model is
