@@ -26,8 +26,8 @@ import (
 
 	"github.com/go-auxiliaries/selenium/log"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // This file owns the source-local Robots Exclusion Protocol policy table and

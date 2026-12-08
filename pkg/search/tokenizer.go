@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // ParsedQuery represents the result of a processed search query.

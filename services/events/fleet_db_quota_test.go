@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func installEventsQuotaTest(t *testing.T, dynamic bool, maxOpen, maxIdle int) *[][2]int {

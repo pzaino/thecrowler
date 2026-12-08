@@ -10,14 +10,14 @@ import (
 	"strings"
 	"sync"
 
-	browser "github.com/pzaino/thecrowler/pkg/browser"
-	browseractions "github.com/pzaino/thecrowler/pkg/browser/actions"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	"github.com/pzaino/thecrowler/pkg/infoseed/searchproviders"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	"github.com/pzaino/thecrowler/pkg/scraper"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	browser "github.com/pzaino/thecrowler/v2/pkg/browser"
+	browseractions "github.com/pzaino/thecrowler/v2/pkg/browser/actions"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/infoseed/searchproviders"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	"github.com/pzaino/thecrowler/v2/pkg/scraper"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // BrowserDependencies contains the optional browser capabilities shared by all

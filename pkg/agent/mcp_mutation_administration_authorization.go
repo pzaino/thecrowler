@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/pzaino/thecrowler/pkg/auth"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/auth"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // ErrMCPMutationAdministrationForbidden means the current actor may not deny

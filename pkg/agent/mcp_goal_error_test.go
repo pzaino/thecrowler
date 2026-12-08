@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func mcpGoalSpecFor(t *testing.T, alias string, args map[string]any, stopOnToolError bool) *AgentGoalSpec {

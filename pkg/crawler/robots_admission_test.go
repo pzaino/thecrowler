@@ -25,10 +25,10 @@ import (
 
 	"github.com/go-auxiliaries/selenium"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	"github.com/pzaino/thecrowler/pkg/ruleset"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func robotsAdmissionContext(t *testing.T, enabled bool, document string) *ProcessContext {

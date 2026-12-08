@@ -27,12 +27,12 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	agent "github.com/pzaino/thecrowler/pkg/agent"
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	ruleset "github.com/pzaino/thecrowler/pkg/ruleset"
+	agent "github.com/pzaino/thecrowler/v2/pkg/agent"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	ruleset "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const (

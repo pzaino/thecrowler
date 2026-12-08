@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 type pageSourceDriver struct {

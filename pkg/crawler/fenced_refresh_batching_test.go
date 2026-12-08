@@ -28,7 +28,7 @@ import (
 	"strings"
 	"testing"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func seedFencedRefreshAttribute(t *testing.T, handler cdb.Handler,

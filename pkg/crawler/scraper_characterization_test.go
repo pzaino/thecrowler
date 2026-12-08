@@ -20,10 +20,10 @@ import (
 	"reflect"
 	"testing"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
-	scraper "github.com/pzaino/thecrowler/pkg/scraper"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	scraper "github.com/pzaino/thecrowler/v2/pkg/scraper"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const scraperFixtureHTML = `<!doctype html>

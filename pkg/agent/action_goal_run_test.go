@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func goalActionSpec(t *testing.T, criteria []any, allow []any, budgets map[string]any) *AgentGoalSpec {

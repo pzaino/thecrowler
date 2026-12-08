@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pzaino/thecrowler/pkg/auth"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	"github.com/pzaino/thecrowler/v2/pkg/auth"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // ErrMCPMutationApprovalForbidden means the current approver or proposal

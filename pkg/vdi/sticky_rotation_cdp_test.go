@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	"github.com/pzaino/thecrowler/pkg/proxycontrol"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	"github.com/pzaino/thecrowler/v2/pkg/proxycontrol"
 )
 
 type fakeCDPSession struct {

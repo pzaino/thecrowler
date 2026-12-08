@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // FunctionOptions controls pagination for PostgreSQL search functions.

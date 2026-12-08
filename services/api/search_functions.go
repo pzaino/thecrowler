@@ -25,9 +25,9 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	search "github.com/pzaino/thecrowler/pkg/search"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	search "github.com/pzaino/thecrowler/v2/pkg/search"
 )
 
 const defaultSearchFunctionLanguage = "english"

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func TestBuildConnectionString(t *testing.T) {

@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
 	yaml "gopkg.in/yaml.v3"
+
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 type contextTestKey struct{}

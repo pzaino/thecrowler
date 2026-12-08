@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // addSourceRequestEnvelope mirrors the JSON body accepted by POST /v1/source/add.

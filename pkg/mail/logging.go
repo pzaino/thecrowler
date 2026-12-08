@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 // LogHook receives allowlisted, provider-neutral mail ingestion events.

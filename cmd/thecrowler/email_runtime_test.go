@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
 )
 
 func TestConfiguredEmailConnectorFactoryResolvesMainConfigCredential(t *testing.T) {

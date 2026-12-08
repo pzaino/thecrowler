@@ -9,7 +9,7 @@ import (
 
 	"gopkg.in/yaml.v2"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // repoRootDir resolves the repository root relative to this test file,

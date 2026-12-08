@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	exi "github.com/pzaino/thecrowler/pkg/exprterpreter"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const (

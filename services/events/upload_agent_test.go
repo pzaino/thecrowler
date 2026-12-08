@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	agt "github.com/pzaino/thecrowler/pkg/agent"
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	agt "github.com/pzaino/thecrowler/v2/pkg/agent"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // stubAgentAction runs instead of real actions so execution is hermetic.

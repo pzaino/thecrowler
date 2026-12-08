@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // The MCP boundary is operator-controlled. WP-04A/WP-04B admit read-only tools;

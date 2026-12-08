@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // LinkSourcesToInformationSeed idempotently records source/information-seed

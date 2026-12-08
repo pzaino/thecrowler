@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	agentpkg "github.com/pzaino/thecrowler/pkg/agent"
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	agentpkg "github.com/pzaino/thecrowler/v2/pkg/agent"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 const crawlApprovalIssuerName = "crowler-api"

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 
 	_ "github.com/mattn/go-sqlite3"
 )

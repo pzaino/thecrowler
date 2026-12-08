@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func withAPIRequestBodyLimit(t *testing.T, limit int64) {

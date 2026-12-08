@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v2"

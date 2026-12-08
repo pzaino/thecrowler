@@ -40,10 +40,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/robertkrimen/otto"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 
 	"github.com/clbanning/mxj/v2"
 	"google.golang.org/api/idtoken"

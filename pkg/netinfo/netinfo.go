@@ -20,7 +20,7 @@ import (
 	"net"
 	"sync"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // GetIPs returns the IP addresses of the provided URL

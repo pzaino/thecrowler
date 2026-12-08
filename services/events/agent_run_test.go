@@ -10,11 +10,12 @@ import (
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
-	agt "github.com/pzaino/thecrowler/pkg/agent"
-	"github.com/pzaino/thecrowler/pkg/auth"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
 	yaml "gopkg.in/yaml.v3"
+
+	agt "github.com/pzaino/thecrowler/v2/pkg/agent"
+	"github.com/pzaino/thecrowler/v2/pkg/auth"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 const agentRunTestManifest = `format_version: v2

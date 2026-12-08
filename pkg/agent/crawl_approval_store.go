@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // DatabaseCrawlApprovalStore is the production-shaped durable approval

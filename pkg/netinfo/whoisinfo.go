@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	exi "github.com/pzaino/thecrowler/pkg/exprterpreter"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
 
 	"github.com/likexian/whois"
 )

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // InformationSeedRetentionResult reports terminal seed rows considered and

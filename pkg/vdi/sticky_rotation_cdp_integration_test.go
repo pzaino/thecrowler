@@ -44,8 +44,8 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	"github.com/pzaino/thecrowler/pkg/proxycontrol"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	"github.com/pzaino/thecrowler/v2/pkg/proxycontrol"
 )
 
 func TestStickyCDPRotationIntegration(t *testing.T) {

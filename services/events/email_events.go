@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
 )
 
 type emailLifecyclePayload interface {

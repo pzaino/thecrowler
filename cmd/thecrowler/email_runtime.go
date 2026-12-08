@@ -7,9 +7,9 @@ import (
 	"net/url"
 	"strings"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	mail "github.com/pzaino/thecrowler/pkg/mail"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
 )
 
 // configuredEmailConnectorFactory constructs provider connectors from the

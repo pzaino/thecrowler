@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func stickySourceConfigForTest(sticky bool) cfg.SourceConfig {

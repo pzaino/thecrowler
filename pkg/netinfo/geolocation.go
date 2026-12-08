@@ -22,8 +22,8 @@ import (
 	"net/http"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	config "github.com/pzaino/thecrowler/pkg/config"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	config "github.com/pzaino/thecrowler/v2/pkg/config"
 
 	"github.com/oschwald/maxminddb-golang"
 )

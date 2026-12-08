@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func testContext(t *testing.T) context.Context {

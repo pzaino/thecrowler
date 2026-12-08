@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"strings"
 
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 // EmailConfig contains process-wide email crawler settings loaded through the

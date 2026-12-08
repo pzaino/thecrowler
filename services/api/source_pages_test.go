@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	agentpkg "github.com/pzaino/thecrowler/pkg/agent"
+	agentpkg "github.com/pzaino/thecrowler/v2/pkg/agent"
 )
 
 func TestParseSourcePagesPagination(t *testing.T) {

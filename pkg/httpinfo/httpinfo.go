@@ -25,10 +25,10 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
-	ruleset "github.com/pzaino/thecrowler/pkg/ruleset"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
+	ruleset "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 // CreateConfig creates a default Config

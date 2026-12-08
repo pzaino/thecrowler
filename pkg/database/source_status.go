@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // SourceStatusRow represents the source status fields exposed by status lookups.

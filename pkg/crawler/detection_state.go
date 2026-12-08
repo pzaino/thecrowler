@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	detect "github.com/pzaino/thecrowler/pkg/detection"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
 )
 
 var detectionKeySanitizer = regexp.MustCompile(`[^a-z0-9]+`)

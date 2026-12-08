@@ -8,10 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
 	"golang.org/x/time/rate"
+
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 func setupInformationSeedAuthTest(t *testing.T) (cdb.Handler, func()) {

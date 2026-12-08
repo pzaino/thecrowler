@@ -96,12 +96,24 @@
 
         - name: Publish module version to Go proxy (curl only)
           if: ${{ github.event.inputs.dry_run != 'true' }}
+          env:
+            VERSION: ${{ steps.get_version.outputs.version }}
           run: |
             set -euxo pipefail
-            VERSION="${{ steps.get_version.outputs.version }}"
-            MODULE="github.com/pzaino/thecrowler"
-            curl -fsS "https://proxy.golang.org/${MODULE}/@v/${VERSION}.info" >/dev/null
-            curl -fsS "https://pkg.go.dev/${MODULE}@${VERSION}" >/dev/null || true
+
+            MODULE=$(awk '$1 == "module" { print $2; exit }' go.mod)
+
+            curl -fsS \
+              --retry 5 \
+              --retry-all-errors \
+              --retry-delay 5 \
+              --connect-timeout 15 \
+              --max-time 60 \
+              "https://proxy.golang.org/${MODULE}/@v/${VERSION}.info"
+
+            curl -fsS \
+              "https://pkg.go.dev/${MODULE}@${VERSION}" \
+              >/dev/null || true
 
         - name: Dry run notice
           if: ${{ github.event.inputs.dry_run == 'true' }}

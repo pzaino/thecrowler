@@ -22,7 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // AgentToolLoopAction runs an explicitly enabled, bounded, synchronous

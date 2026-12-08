@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // registerMCPMutationProposalTools admits one inert proposal adapter per exact

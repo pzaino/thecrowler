@@ -22,9 +22,9 @@ import (
 	"reflect"
 	"testing"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	"github.com/pzaino/thecrowler/pkg/ruleset"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	"github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 var (

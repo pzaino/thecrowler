@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 
 	_ "github.com/mattn/go-sqlite3"
 )

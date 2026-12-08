@@ -28,10 +28,10 @@ import (
 	"strings"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	"github.com/pzaino/thecrowler/pkg/proxycontrol"
-	"github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	"github.com/pzaino/thecrowler/v2/pkg/proxycontrol"
+	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const stickySessionRotationBudget = 120 * time.Second

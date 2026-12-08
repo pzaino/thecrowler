@@ -23,7 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // Phase 3 executes explicitly enabled, bounded, synchronous model/tool

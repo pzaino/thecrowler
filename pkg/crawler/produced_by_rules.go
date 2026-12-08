@@ -3,8 +3,8 @@ package crawler
 import (
 	"strings"
 
-	detect "github.com/pzaino/thecrowler/pkg/detection"
-	"github.com/pzaino/thecrowler/pkg/ruleset"
+	detect "github.com/pzaino/thecrowler/v2/pkg/detection"
+	"github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 func addDetectionProducedByRules(cm CrowlerMeta, re *ruleset.RuleEngine, ctxID, runtimeScope string, detected map[string]detect.DetectedEntity) {

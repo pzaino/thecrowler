@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 const (

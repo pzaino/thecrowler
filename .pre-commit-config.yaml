@@ -23,6 +23,12 @@ repos:
       #- id: golangci-lint
       #  args: [ "--config", ".golangci.yml" ]
       - id: go-unit-tests
+        name: Go Unit Tests
+        description: Runs the complete Go unit test suite
+        entry: go test -count=1 -timeout=5m ./...
+        language: system
+        types: [go]
+        pass_filenames: false
   - repo: local
     hooks:
       - id: go-test-coverage

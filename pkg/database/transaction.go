@@ -23,8 +23,8 @@ import (
 	"fmt"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // minTransactionTimeoutSeconds and maxTransactionTimeoutSeconds mirror the

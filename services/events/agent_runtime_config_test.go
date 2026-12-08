@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // TestAgentInputConfigForwardsRuntimeFlags proves that agent runtime rollout

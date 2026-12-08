@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	plg "github.com/pzaino/thecrowler/pkg/plugin"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
 )
 
 // mockRuleset generates a basic Ruleset for testing purposes

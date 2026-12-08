@@ -18,8 +18,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 // MCP tool managers are per-run. A manager owns the child processes and

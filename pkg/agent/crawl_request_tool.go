@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	cdb "github.com/pzaino/thecrowler/pkg/database"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
 // The model-facing crawl request is the only mutation-capable agent tool in

@@ -1,4 +1,4 @@
-module github.com/pzaino/thecrowler
+module github.com/pzaino/thecrowler/v2
 
 go 1.26.11
 

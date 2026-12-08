@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func newAuthenticatedSourceRaceFixture(t *testing.T) (*Handler, *sql.DB, uint64, uint64, uint64, string, string) {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 // LifecycleEvent is the validated, serialized boundary passed to a

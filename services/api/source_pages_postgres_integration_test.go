@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	auth "github.com/pzaino/thecrowler/pkg/auth"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	auth "github.com/pzaino/thecrowler/v2/pkg/auth"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 func TestPostgresSourcePagesHTTPAuthorizationAndResults(t *testing.T) {

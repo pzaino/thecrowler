@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-auxiliaries/selenium"
 
-	cfg "github.com/pzaino/thecrowler/pkg/config"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // fakeSetupDriver fakes the narrow WebDriver surface setupBrowser exercises.

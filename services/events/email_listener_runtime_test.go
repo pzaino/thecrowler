@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	mail "github.com/pzaino/thecrowler/pkg/mail"
+	mail "github.com/pzaino/thecrowler/v2/pkg/mail"
 )
 
 func TestEmailListenerMailboxesAreBoundToConfiguredSource(t *testing.T) {

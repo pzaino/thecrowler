@@ -14,8 +14,8 @@ import (
 	"errors"
 	"strings"
 
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // ErrRuntimeStopped signals that the runtime has been stopped and can no longer execute actions.

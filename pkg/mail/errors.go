@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 // ErrorKind classifies failures without exposing provider-specific or secret

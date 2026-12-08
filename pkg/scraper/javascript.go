@@ -8,7 +8,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // CollectedScript represents a JavaScript resource collected from a page.

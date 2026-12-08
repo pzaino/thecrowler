@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	agt "github.com/pzaino/thecrowler/pkg/agent"
-	"github.com/pzaino/thecrowler/pkg/auth"
-	cmn "github.com/pzaino/thecrowler/pkg/common"
+	agt "github.com/pzaino/thecrowler/v2/pkg/agent"
+	"github.com/pzaino/thecrowler/v2/pkg/auth"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 const maxAgentRunRequestBytes = 64 << 10

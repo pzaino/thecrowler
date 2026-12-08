@@ -20,8 +20,8 @@ import (
 	"os"
 	"strings"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	rs "github.com/pzaino/thecrowler/pkg/ruleset"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 )
 
 // processCustomJS executes a configured JavaScript plugin for scraper post-processing.

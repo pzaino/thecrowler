@@ -38,13 +38,13 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	cfg "github.com/pzaino/thecrowler/pkg/config"
-	cdb "github.com/pzaino/thecrowler/pkg/database"
-	httpi "github.com/pzaino/thecrowler/pkg/httpinfo"
-	neti "github.com/pzaino/thecrowler/pkg/netinfo"
-	tse "github.com/pzaino/thecrowler/pkg/timeseries"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
+	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	httpi "github.com/pzaino/thecrowler/v2/pkg/httpinfo"
+	neti "github.com/pzaino/thecrowler/v2/pkg/netinfo"
+	tse "github.com/pzaino/thecrowler/v2/pkg/timeseries"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 const (

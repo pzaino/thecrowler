@@ -14,7 +14,7 @@
 
 package mail
 
-import mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+import mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 
 // Mode controls how mailbox changes trigger reconciliation.
 type Mode = mailconfig.Mode

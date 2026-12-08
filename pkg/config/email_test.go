@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v2"
 
-	mailconfig "github.com/pzaino/thecrowler/pkg/mail/config"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 func TestEmailSourceConfigDecodesJSONAndYAMLWithDefaults(t *testing.T) {

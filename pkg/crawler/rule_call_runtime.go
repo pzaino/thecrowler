@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	agent "github.com/pzaino/thecrowler/pkg/agent"
-	cmn "github.com/pzaino/thecrowler/pkg/common"
-	rules "github.com/pzaino/thecrowler/pkg/ruleset"
-	vdi "github.com/pzaino/thecrowler/pkg/vdi"
+	agent "github.com/pzaino/thecrowler/v2/pkg/agent"
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	rules "github.com/pzaino/thecrowler/v2/pkg/ruleset"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 // RuleCallKind represents the type of rule call, either a plugin call or an agent call.
