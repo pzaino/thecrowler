@@ -19,7 +19,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
+	"strings"
+	"sync"
+	"time"
 
 	cmn "github.com/pzaino/thecrowler/pkg/common"
 )
@@ -58,15 +63,20 @@ func trdPRequestInfo(reqInfo *trdPRequest) (map[string]interface{}, error) {
 	// Prepare client and request
 	client := &http.Client{}
 
-	var buffer *bytes.Buffer
-	var reqBody []byte
+	// A nil io.Reader for requests without a body: a typed nil *bytes.Buffer made http.NewRequest panic on every GET
+	var reqReader io.Reader
 	if reqInfo.Method == "POST" {
-		reqBody, _ := json.Marshal(reqInfo.Body)
-		buffer = bytes.NewBuffer(reqBody)
+		reqBody, err := json.Marshal(reqInfo.Body)
+		if err != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "Error encoding the request body for %s: %v", reqInfo.Provider, err)
+			return nil, err
+		}
+		reqReader = bytes.NewReader(reqBody)
 	}
-	req, _ := http.NewRequest(reqInfo.Method, reqInfo.URL, buffer)
-	if buffer != nil {
-		req.Body = io.NopCloser(bytes.NewReader(reqBody))
+	req, err := http.NewRequest(reqInfo.Method, reqInfo.URL, reqReader)
+	if err != nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "Error creating the request for %s: %v", reqInfo.Provider, err)
+		return nil, err
 	}
 
 	if reqInfo.APIID != "" {
@@ -178,14 +188,69 @@ func ScanWithURLHaus(apiKey, url string) map[string]interface{} {
 	return requestInfo(reqInfo)
 }
 
-// ScanWithThreatCrowd scans a URL with ThreatCrowd.
-func ScanWithThreatCrowd(url string) map[string]interface{} {
-	reqInfo := &trdPRequest{
-		Provider: "ThreatCrowd",
-		Method:   "GET",
-		URL:      "https://api.threatcrowd.org/v1/url/report/?url=" + url,
+// netAPICompromisedCheckURL is the NetAPI compromised-check endpoint (a variable so tests can point it elsewhere).
+var netAPICompromisedCheckURL = "https://netapi.com/api-json/?method=compromised-check&value="
+
+const (
+	// netAPICacheTTL is how long an answer for a host is reused: a crawl asks for the same host on every page,
+	// and the lists change hourly. Without a token the method allows 30 requests a minute.
+	netAPICacheTTL = time.Hour
+	// netAPICacheMaxEntries bounds the cache, it is emptied when it grows past this size
+	netAPICacheMaxEntries = 10000
+)
+
+type netAPICacheEntry struct {
+	result  map[string]interface{}
+	expires time.Time
+}
+
+var (
+	netAPICacheMu sync.Mutex
+	netAPICache   = make(map[string]netAPICacheEntry)
+)
+
+// ScanWithNetAPI checks the host of a URL (or an IP address) against the NetAPI
+// compromised domain and IP lists. No API key is needed. Answers are cached per host
+// for netAPICacheTTL, and error answers (such as a rate limit) are not returned.
+func ScanWithNetAPI(url string) map[string]interface{} {
+	host := cmn.URLToHost(url)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
 	}
-	return requestInfo(reqInfo)
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if host == "" {
+		return nil
+	}
+
+	now := time.Now()
+	netAPICacheMu.Lock()
+	if entry, ok := netAPICache[host]; ok && now.Before(entry.expires) {
+		netAPICacheMu.Unlock()
+		return entry.result
+	}
+	netAPICacheMu.Unlock()
+
+	reqInfo := &trdPRequest{
+		Provider: "NetAPI",
+		Method:   "GET",
+		URL:      netAPICompromisedCheckURL + neturl.QueryEscape(host),
+	}
+	result := requestInfo(reqInfo)
+	if _, ok := result["listed_now"]; !ok {
+		// no answer or an error answer ({"error": ...}, e.g. rate_limited): nothing to report, nothing to cache
+		if result != nil {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "NetAPI did not answer for %s: %v", host, result["error"])
+		}
+		return nil
+	}
+
+	netAPICacheMu.Lock()
+	if len(netAPICache) >= netAPICacheMaxEntries {
+		netAPICache = make(map[string]netAPICacheEntry)
+	}
+	netAPICache[host] = netAPICacheEntry{result: result, expires: now.Add(netAPICacheTTL)}
+	netAPICacheMu.Unlock()
+	return result
 }
 
 // ScanWithCuckoo scans a URL with Cuckoo.
