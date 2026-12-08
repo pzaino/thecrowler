@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly module="github.com/pzaino/thecrowler"
+readonly module="github.com/pzaino/thecrowler/v2"
 readonly forbidden_pattern="^${module}/pkg/(crawler|infoseed)(/|$)"
 readonly packages=(pkg/browser pkg/scraper)
 
