@@ -90,6 +90,7 @@ Release 2.0 introduced or substantially expanded several major areas:
   - *Benefits*: Reduces proxy bandwidth and speeds up crawls when selected resource types are unnecessary.
 
 - **User-Agent, Cookie, Referrer, and Browser Policies**: Supports configurable browser platform, User-Agent rotation, cookie reset policies, third-party-cookie blocking, referrers, and same-origin fetch behavior.
+- **Per-Source Browser Setup Policy**: `crawler.browser_setup_policy` and `custom.crawler.browser_setup_policy` can retain a prepared browser session for a whole source collection. `on_session_start` runs generic setup once per live WebDriver session while preserving per-page User-Agent refresh, URL blocking, cookie policy, XHR collection and same-origin warm-up. `always` remains the historical default.
   - *Benefits*: Adapts sessions to site requirements and privacy constraints.
 
 - **Robots and Low-Noise Controls**: Includes opt-in robots.txt policy handling for browser-backed HTTP(S) sources, configurable request pacing, warm-up ramping, intervals, and delays.

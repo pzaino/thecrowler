@@ -817,6 +817,7 @@ func (c *Config) validateCrawler() {
 	c.setDefaultMaxRetries()
 	c.setDefaultMaxRedirects()
 	c.setChangeUserAgent()
+	c.setDefaultBrowserSetupPolicy()
 	c.setDefaultResetCookiesPolicy()
 	c.setDefaultControl()
 }
@@ -1030,11 +1031,19 @@ func (c *Config) setDefaultMaxRedirects() {
 }
 
 func (c *Config) setChangeUserAgent() {
-	if strings.TrimSpace(c.Crawler.ChangeUserAgent) == "" {
-		c.Crawler.ChangeUserAgent = never
-	} else {
-		c.Crawler.ChangeUserAgent = strings.ToLower(strings.TrimSpace(c.Crawler.ChangeUserAgent))
+	c.Crawler.ChangeUserAgent = normalizeChangeUserAgent(c.Crawler.ChangeUserAgent)
+}
+
+func normalizeChangeUserAgent(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return never
 	}
+	return value
+}
+
+func (c *Config) setDefaultBrowserSetupPolicy() {
+	c.Crawler.BrowserSetupPolicy = c.Crawler.EffectiveBrowserSetupPolicy()
 }
 
 func (c *Config) setDefaultResetCookiesPolicy() {
@@ -2482,6 +2491,29 @@ func (c Config) EffectiveFollowRedirects() bool {
 	return c.HTTPHeaders.FollowRedirects
 }
 
+// EffectiveBrowserSetupPolicy reports the generic browser setup policy for
+// this (already merged) configuration. An omitted, empty or unrecognized value
+// keeps the historical per-page setup behaviour.
+func (c Config) EffectiveBrowserSetupPolicy() string {
+	return c.Crawler.EffectiveBrowserSetupPolicy()
+}
+
+// EffectiveBrowserSetupPolicy reports how often generic browser setup must run.
+// An omitted, empty or unrecognized value keeps the historical per-page setup
+// behaviour.
+func (c Crawler) EffectiveBrowserSetupPolicy() string {
+	return normalizeBrowserSetupPolicy(c.BrowserSetupPolicy)
+}
+
+func normalizeBrowserSetupPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case BrowserSetupPolicyOnSessionStart:
+		return BrowserSetupPolicyOnSessionStart
+	default:
+		return BrowserSetupPolicyAlways
+	}
+}
+
 // EffectiveIncognito reports whether the browser must be launched with a
 // private profile for this (already merged) configuration. An absent value
 // keeps the historical behaviour: private browsing for Chrome/Chromium.
@@ -2577,6 +2609,16 @@ func combineCrawlerBasicSettings(dstCfg *Crawler, srcCfg map[string]interface{})
 	if srcCfg["reset_cookies_policy"] != nil {
 		if val, ok := srcCfg["reset_cookies_policy"].(string); ok {
 			dstCfg.ResetCookiesPolicy = val
+		}
+	}
+	if srcCfg["change_useragent"] != nil {
+		if val, ok := srcCfg["change_useragent"].(string); ok {
+			dstCfg.ChangeUserAgent = normalizeChangeUserAgent(val)
+		}
+	}
+	if srcCfg["browser_setup_policy"] != nil {
+		if val, ok := srcCfg["browser_setup_policy"].(string); ok {
+			dstCfg.BrowserSetupPolicy = normalizeBrowserSetupPolicy(val)
 		}
 	}
 }

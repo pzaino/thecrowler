@@ -85,6 +85,11 @@ type ProcessContext struct {
 	crowlerMeta          CrowlerMeta               // Shared metadata document for the current source/link
 	performanceLogs      performanceLogStore       // Temporary Perf Log storage per page
 
+	// browserSetupSessionID records the WebDriver session whose generic
+	// browser setup completed successfully. It is only used when the effective
+	// browser_setup_policy is on_session_start.
+	browserSetupSessionID string
+
 	// Effective downstream proxy resolved once at the source boundary. The
 	// resolver stores the exact value that the browser launcher must use so a
 	// validated sticky listener cannot drift from the actual launch proxy.

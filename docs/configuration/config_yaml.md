@@ -96,6 +96,8 @@ crawler:                     # This is the CROWler Engine's crawler configuratio
   max_retries: 3             # Optional, this is the maximum number of retries for a request
   max_requests: 10           # Optional, this is the maximum number of requests for a source
   check_for_robots: false    # Optional and opt-in, retrieve and apply the origin's robots.txt through the leased VDI before crawling
+  change_useragent: never    # Optional, existing policy values: always | never | on_start
+  browser_setup_policy: always # Optional: always | on_session_start; generic setup once per WebDriver session with on_session_start
   collect_html: true         # Optional, this is the flag to enable or disable the collection of the HTML content
   collect_images: true       # Optional, this is the flag to enable or disable the collection of the images
   collect_files: true        # Optional, this is the flag to enable or disable the collection of the files
@@ -256,6 +258,42 @@ The sections are:
 * The network_info section configures the network information gathering
 * The rulesets section configures the rulesets that will be loaded on the specific CROWler engine
 * The debug_level section configures the debug level
+
+### Browser setup policy
+
+`crawler.browser_setup_policy` controls how often the generic browser-session
+setup runs. The generic setup is the initial blank-page navigation plus the
+optional GPU patch and browser reinforcement; it is not the whole page
+preparation path.
+
+| Value | Behaviour |
+| --- | --- |
+| `always` (default) | Preserve the historical behaviour: run generic setup before every page. |
+| `on_session_start` | Run generic setup once for each live WebDriver session and reuse the prepared session for later pages. A replacement WebDriver session receives fresh setup. |
+
+Omitted, empty or unrecognized values preserve `always`. Failed setup is never
+recorded as completed, so the next page retries it.
+
+`on_session_start` does **not** skip page-specific preparation. User-Agent
+refresh, URL blocking, cookie reset policy, XHR collection and the guarded
+same-origin warm-up keep their existing per-page behaviour. Sticky-session
+rotation and proxy selection are independent of this setting.
+
+A source can override both policies through `custom.crawler`:
+
+```yaml
+custom:
+  crawler:
+    change_useragent: never
+    browser_setup_policy: on_session_start
+```
+
+`custom.crawler.change_useragent` exposes the existing `always` / `never` /
+`on_start` policy per source without changing its historical rotation
+semantics. The source override does not modify the process-global configuration
+or any other source. For `custom.crawler.browser_setup_policy`, omitting the key
+inherits the global value; an explicit empty or unrecognized value restores the
+historical `always` behaviour.
 
 ## The database section
 

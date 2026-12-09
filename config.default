@@ -125,8 +125,12 @@ crawler:
   # The policy is retrieved through the leased VDI before the first target and
   # enforced through URL admission; see docs/sources.md. Sources can override it.
   check_for_robots: false
-  # User agent change policy: never | random | per_source (varies by build)
+  # User agent change policy: never | always | on_start
   change_useragent: never
+  # Generic browser setup policy: always | on_session_start
+  # on_session_start reuses the prepared WebDriver session and still runs
+  # page-specific preparation (UA refresh, URL blocking, cookies, XHR, warm-up).
+  browser_setup_policy: always
   # Force Sec-Fetch-Site header to same-origin (anti-fingerprinting)
   force_sec_fetch_site_same_origin: false
   # on_start | per_domain | never (depends on build)

@@ -15,14 +15,18 @@ import (
 // called, failing the test by design.
 type fakeSetupDriver struct {
 	selenium.WebDriver
-	sessionID string
-	cdpErr    error
-	scriptErr error
+	sessionID  string
+	cdpErr     error
+	scriptErr  error
+	getErr     error
+	getCalls   int
+	cdpMethods []string
 }
 
 func (f *fakeSetupDriver) SessionID() string { return f.sessionID }
 
-func (f *fakeSetupDriver) ExecuteChromeDPCommand(string, map[string]interface{}) (interface{}, error) {
+func (f *fakeSetupDriver) ExecuteChromeDPCommand(method string, _ map[string]interface{}) (interface{}, error) {
+	f.cdpMethods = append(f.cdpMethods, method)
 	if f.cdpErr != nil {
 		return nil, f.cdpErr
 	}
@@ -36,7 +40,10 @@ func (f *fakeSetupDriver) ExecuteScript(string, []interface{}) (interface{}, err
 	return nil, nil
 }
 
-func (f *fakeSetupDriver) Get(string) error { return nil }
+func (f *fakeSetupDriver) Get(string) error {
+	f.getCalls++
+	return f.getErr
+}
 
 func setupTestContext(browserType string) *ProcessContext {
 	return &ProcessContext{
