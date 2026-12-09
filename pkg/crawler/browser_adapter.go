@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	browser "github.com/pzaino/thecrowler/v2/pkg/browser"
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
@@ -67,13 +69,20 @@ func setupBrowserForPurpose(wd vdi.WebDriver, ctx *ProcessContext, purpose urlLo
 		}
 	}
 
-	err = browser.Setup(context.Background(), wd, browser.SetupOptions{
-		InitialURL:               "about:blank",
-		SetGPUPatch:              ctx.config.Crawler.SetVDIGPUPatch,
-		ReinforceBrowserSettings: true,
-	})
-	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "setting up browser session: %v", err)
+	if ctx.genericBrowserSetupRequired(wd) {
+		// Only the generic browser.Setup call is session-scoped. Identity
+		// refresh, URL blocking, XHR collection and the guarded warm-up below
+		// remain page-specific and must keep running for every page.
+		err = browser.Setup(context.Background(), wd, browser.SetupOptions{
+			InitialURL:               "about:blank",
+			SetGPUPatch:              ctx.config.Crawler.SetVDIGPUPatch,
+			ReinforceBrowserSettings: true,
+		})
+		if err != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "setting up browser session: %v", err)
+		} else {
+			ctx.markGenericBrowserSetupComplete(wd)
+		}
 	}
 
 	// Block URLs if any (URLs firewall)
@@ -121,6 +130,35 @@ func setupBrowserForPurpose(wd vdi.WebDriver, ctx *ProcessContext, purpose urlLo
 	}
 
 	return nil
+}
+
+// genericBrowserSetupRequired reports whether the generic browser session
+// setup must run for this WebDriver. The historical "always" policy (and any
+// omitted or unrecognized policy) always requires it. on_session_start requires
+// it until a setup has succeeded for the current live session.
+func (ctx *ProcessContext) genericBrowserSetupRequired(wd vdi.WebDriver) bool {
+	if ctx == nil || wd == nil {
+		return true
+	}
+	if ctx.config.Crawler.EffectiveBrowserSetupPolicy() != cfg.BrowserSetupPolicyOnSessionStart {
+		return true
+	}
+	sessionID := strings.TrimSpace(wd.SessionID())
+	if sessionID == "" {
+		// Without a session identity there is no safe reuse proof.
+		return true
+	}
+	return strings.TrimSpace(ctx.browserSetupSessionID) != sessionID
+}
+
+// markGenericBrowserSetupComplete records the session only after browser.Setup
+// has returned successfully. A failed setup must be retried on the next page
+// rather than being treated as prepared.
+func (ctx *ProcessContext) markGenericBrowserSetupComplete(wd vdi.WebDriver) {
+	if ctx == nil || wd == nil {
+		return
+	}
+	ctx.browserSetupSessionID = strings.TrimSpace(wd.SessionID())
 }
 
 func waitForDomComplete(wd vdi.WebDriver, timeout time.Duration) error {

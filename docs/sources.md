@@ -44,7 +44,9 @@ scope has 4 possible values:
 Some crawl behaviour can be overridden for a single source without touching the
 global `config.yaml`. These options live directly under `crawling_config` in the
 source configuration document and are validated by
-`schemas/crowler-source-config-schema.json`.
+`schemas/crowler-source-config-schema.json`. Existing crawler-policy overrides
+that are not part of `crawling_config` live under `custom.crawler`; see
+[Per-source browser setup and User-Agent policy](#per-source-browser-setup-and-user-agent-policy).
 
 ```yaml
 crawling_config:
@@ -150,6 +152,48 @@ An explicit `null`, string, number, array or object is rejected; omit the key to
 keep the historical behaviour. This option is only meaningful for
 browser-backed sources. It does not replace robots.txt policy, which is a
 separate final admission check.
+
+### Per-source browser setup and User-Agent policy
+
+Two existing crawler policies can be overridden for one source through
+`custom.crawler`:
+
+```yaml
+custom:
+  crawler:
+    change_useragent: never
+    browser_setup_policy: on_session_start
+```
+
+`custom.crawler.change_useragent` overrides the global
+`crawler.change_useragent` value (`always`, `never` or `on_start`) for this
+source. It exposes the existing rotation/reset semantics; it does not change
+what those values mean.
+
+`custom.crawler.browser_setup_policy` overrides
+`crawler.browser_setup_policy`:
+
+| Value | Behaviour |
+| --- | --- |
+| `always` (default) | Historical behaviour: generic browser-session setup before every page. |
+| `on_session_start` | Generic setup once for each live WebDriver session; later pages reuse the prepared session. |
+
+Generic setup is the initial blank-page navigation plus the optional GPU patch
+and browser reinforcement. `on_session_start` does not skip page-specific
+preparation: User-Agent refresh, URL blocking, cookie handling, XHR collection
+and the guarded same-origin warm-up continue to run as configured. If the
+WebDriver is recreated or replaced, the new session receives fresh generic
+setup. A failed setup is retried rather than recorded as complete.
+
+Browser identity updates are registered as a persistent new-document script,
+so they remain effective across navigation; the setting does not rely on
+document-local JavaScript surviving a page load. Sticky-session rotation and
+proxy selection are not affected by this policy.
+
+Omitted values inherit the global configuration. An explicit empty or
+unrecognized value preserves the historical `always` behaviour. A source
+override is isolated to that source and never mutates the process-global
+defaults.
 
 ### `proxy`
 

@@ -62,6 +62,18 @@ type Database struct {
 	TransactionTimeout int `json:"transaction_timeout" yaml:"transaction_timeout"` // Timeout for a single database transaction (in seconds)
 }
 
+// Browser setup policies control how often the generic browser-session setup
+// (initial blank navigation, optional GPU patch and browser reinforcement) is
+// performed for a WebDriver session.
+const (
+	// BrowserSetupPolicyAlways preserves the historical behaviour: generic
+	// setup runs before every page navigation.
+	BrowserSetupPolicyAlways = "always"
+	// BrowserSetupPolicyOnSessionStart runs generic setup once for each live
+	// WebDriver session. Page-specific preparation still runs on every page.
+	BrowserSetupPolicyOnSessionStart = "on_session_start"
+)
+
 // Crawler represents the crawler configuration
 type Crawler struct {
 	QueryTimer            int             `json:"query_timer" yaml:"query_timer"`                   // Time to wait before querying the next source (in seconds)
@@ -93,6 +105,7 @@ type Crawler struct {
 	MaxRedirects          int             `json:"max_redirects" yaml:"max_redirects"`                                       // Maximum number of redirects
 	MaxRequests           int             `json:"max_requests" yaml:"max_requests"`                                         // Maximum number of requests
 	ChangeUserAgent       string          `json:"change_useragent" yaml:"change_useragent"`                                 // Change user agent for each request (e.g., "never", "always", "on_start")
+	BrowserSetupPolicy    string          `json:"browser_setup_policy" yaml:"browser_setup_policy"`                         // Generic browser setup policy (e.g., "always", "on_session_start")
 	ForceSFSSameOrigin    bool            `json:"force_sec_fetch_site_same_origin" yaml:"force_sec_fetch_site_same_origin"` // a technique to work around websites that requires sec-fetch-site same-origin for all pages but the home page
 	ResetCookiesPolicy    string          `json:"reset_cookies_policy" yaml:"reset_cookies_policy"`                         // Cookies policy (e.g., "none", "on-request", "on-start", "when-done", "always")
 	NoThirdPartyCookies   bool            `json:"no_third_party_cookies" yaml:"no_third_party_cookies"`                     // Whether to accept third-party cookies or not

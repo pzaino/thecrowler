@@ -466,10 +466,39 @@
     },
     "custom": {
       "title": "CROWler Source Custom Configuration",
-      "description": "This is the custom configuration for the source. You can use this to add custom configurations for the source. The custom.vdi array is matched positionally to the configured VDI list; a sticky_session profile in it is privileged and must exactly match an operator-approved profile for that VDI.",
+      "description": "This is the custom configuration for the source. You can use this to add custom configurations for the source. The custom.crawler object can override supported crawler policies for this source. The custom.vdi array is matched positionally to the configured VDI list; a sticky_session profile in it is privileged and must exactly match an operator-approved profile for that VDI.",
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "crawler": {
+          "title": "Per-Source Crawler Overrides",
+          "description": "Optional overrides for the global crawler settings. Omitted keys inherit the global configuration. This block accepts the crawler settings supported by the source merge, including change_useragent and browser_setup_policy.",
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "change_useragent": {
+              "title": "Per-Source User-Agent Change Policy",
+              "description": "Overrides crawler.change_useragent for this source. The existing policy values and semantics are unchanged; omission inherits the global value.",
+              "type": "string",
+              "enum": [
+                "always",
+                "never",
+                "on_start",
+                ""
+              ]
+            },
+            "browser_setup_policy": {
+              "title": "Per-Source Browser Session Setup Policy",
+              "description": "Overrides crawler.browser_setup_policy for this source. 'always' preserves the historical setup before every page; 'on_session_start' performs generic setup once per live WebDriver session while page-specific preparation still runs on every page. An omitted key inherits the global value; an explicit empty or unrecognized value preserves the historical always behaviour.",
+              "type": "string",
+              "enum": [
+                "always",
+                "on_session_start",
+                ""
+              ]
+            }
+          }
+        },
         "vdi": {
           "title": "Per-Source VDI Overrides",
           "description": "Positional per-VDI overrides for this source. Unrelated extension keys remain allowed. A proxy_url changes the downstream listener for this source only. A sticky_session object replaces the effective sticky profile for this source and must match the operator's vdi[].sticky_session default or an entry in vdi[].approved_sticky_profiles for the same VDI index. The runtime binds the crawl to the leased VDI: source host, port, sslmode and browser type must match the leased VDI without changing the launcher decision (host comparison trims and ignores case; sslmode mirrors the launcher; browser type matches after trimming and case-folding) and cannot redirect the Selenium session to another VDI.",
