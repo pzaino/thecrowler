@@ -30,6 +30,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2002,6 +2003,68 @@ func goBack(processCtx *ProcessContext) error {
 	return nil
 }
 
+// resolveLinkURL resolves an extracted href against the page that contains
+// it. It preserves the href unchanged when either side is not a usable URL;
+// callers still apply their normal validation and policy checks.
+func resolveLinkURL(baseURL, href string) string {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return ""
+	}
+	reference, err := url.Parse(href)
+	if err != nil {
+		return href
+	}
+	if reference.IsAbs() {
+		return reference.String()
+	}
+	base, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return href
+	}
+	return base.ResolveReference(reference).String()
+}
+
+// linkHrefCSSSelector builds an exact href attribute selector for a human
+// click. Attribute values are escaped rather than interpolated into executable
+// JavaScript.
+func linkHrefCSSSelector(href string) string {
+	var selector strings.Builder
+	selector.WriteString(`a[href="`)
+	for _, char := range href {
+		switch char {
+		case '\\', '"':
+			selector.WriteByte('\\')
+			selector.WriteRune(char)
+		case '\n', '\r', '\f':
+			fmt.Fprintf(&selector, `\%x `, char)
+		default:
+			if char < 0x20 {
+				fmt.Fprintf(&selector, `\%x `, char)
+				continue
+			}
+			selector.WriteRune(char)
+		}
+	}
+	selector.WriteString(`"]`)
+	return selector.String()
+}
+
+// findLinkElement locates the anchor by its extracted href. The link-text
+// fallback keeps compatibility with legacy pages whose visible text happens to
+// equal the URL, but exact href matching is the primary human path.
+func findLinkElement(wd vdi.WebDriver, href string) (vdi.WebElement, error) {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return nil, errors.New("link href is empty")
+	}
+	element, err := wd.FindElement(vdi.ByCSSSelector, linkHrefCSSSelector(href))
+	if err == nil && element != nil {
+		return element, nil
+	}
+	return wd.FindElement(vdi.ByLinkText, href)
+}
+
 func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 	// Set getURLMutex to ensure only one goroutine is accessing the vdi.WebDriver at a time
 	processCtx.getURLMutex.Lock()
@@ -2012,32 +2075,45 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 		return nil
 	}
 
-	// Check if we are on the right page that should contain url.Link:
+	// Check if we are on the parent page that should contain url.Link. The
+	// queued page URL can be relative, while CurrentURL is always absolute.
 	pageURL, err := processCtx.wd.CurrentURL()
 	if err != nil {
 		return err
 	}
-	if (url.PageURL != pageURL) && (url.PageURL+"/" != pageURL) {
-		// Navigate to the page if not already there
-		_, _, err := getURLContent(url.PageURL, processCtx.wd, 0, processCtx, id, urlPurposePage)
+	parentURL := resolveLinkURL(processCtx.source.URL, url.PageURL)
+	if !sameNavigationResource(pageURL, parentURL) {
+		// Navigate to the parent page if not already there.
+		_, _, err := getURLContent(parentURL, processCtx.wd, 0, processCtx, id, urlPurposePage)
+		if err != nil {
+			return err
+		}
+		pageURL, err = processCtx.wd.CurrentURL()
 		if err != nil {
 			return err
 		}
 	}
 
-	// find the <a> element that contains the URL
-	element, err := processCtx.wd.FindElement(vdi.ByLinkText, url.Link)
+	// Locate the anchor by the extracted href. ByLinkText expects visible link
+	// text, which is not normally the URL, so it cannot implement human link
+	// discovery reliably.
+	element, err := findLinkElement(processCtx.wd, url.Link)
 	if err != nil {
 		return err
 	}
-	// The queued href can differ from the browser-resolved destination.
-	// Resolve the actual element href before clicking when robots checking is
-	// enabled, and fail closed if it cannot be established.
+
+	// The queued href can be relative. Resolve it against the parent document
+	// so post-navigation comparisons use the same absolute representation as
+	// CurrentURL.
+	destination := resolveLinkURL(pageURL, url.Link)
+	// The browser-resolved element href is authoritative when robots checking
+	// needs a click-destination decision. It also handles a document <base>.
 	if processCtx.robotsCheckingEnabled() {
-		destination, resolveErr := resolveLinkElementDestination(element, pageURL)
+		resolved, resolveErr := resolveLinkElementDestination(element, pageURL)
 		if resolveErr != nil {
 			return fmt.Errorf("%w: %v", errRobotsDestinationUnresolved, resolveErr)
 		}
+		destination = resolved
 		if guardErr := processCtx.guardRobotsDestination(destination); guardErr != nil {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
 				"[DEBUG-Worker] %s: refusing click destination %s: %v", id, destination, guardErr)
@@ -2049,6 +2125,17 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 	if err != nil {
 		return err
 	}
+	clicked := true
+	defer func() {
+		// Human browsing returns to the parent document before the worker
+		// handles the next queued link. This also makes the browser history
+		// usable as the recursive human trail.
+		if clicked {
+			if backErr := goBack(processCtx); backErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating back: %v\n", id, backErr)
+			}
+		}
+	}()
 
 	// Wait for Page to Load
 	delay := exi.GetFloat(processCtx.config.Crawler.Interval)
@@ -2060,10 +2147,10 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 		if currentErr != nil {
 			return fmt.Errorf("failed to get clicked landing URL after navigation: %v", currentErr)
 		}
-		if !processCtx.finalURLAllowed(url.Link, currentURL) {
+		if !processCtx.finalURLAllowed(destination, currentURL) {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
 				"[DEBUG-Worker] %s: rejecting clicked document after navigation %s: outside source scope", id, currentURL)
-			return finalURLScopeError(url.Link, currentURL)
+			return finalURLScopeError(destination, currentURL)
 		}
 	}
 	if processCtx.robotsCheckingEnabled() {
@@ -2076,13 +2163,13 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 			return fmt.Errorf("%w: final document %s after navigation (%s)", errRobotsDisallowed, currentURL, reason)
 		}
 	}
-	if currentURL != url.Link {
+	if !sameNavigationResource(destination, currentURL) {
 		cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating to %s: URL mismatch\n", id, url)
 		return errors.New("URL mismatch")
 	}
 
-	// Execute Action Rules
-	processActionRules(&processCtx.wd, processCtx, url.Link)
+	// Execute Action Rules against the effective clicked document.
+	processActionRules(&processCtx.wd, processCtx, currentURL)
 
 	// Re-Get current URL (because some Action Rules may change the URL)
 	currentURL, postErr := processCtx.wd.CurrentURL()
@@ -2091,10 +2178,10 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 		if postErr != nil {
 			return fmt.Errorf("failed to get clicked URL after action rules: %v", postErr)
 		}
-		if !processCtx.finalURLAllowed(url.Link, currentURL) {
+		if !processCtx.finalURLAllowed(destination, currentURL) {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
 				"[DEBUG-Worker] %s: refusing clicked document %s after actions: outside source scope", id, currentURL)
-			return finalURLScopeError(url.Link, currentURL)
+			return finalURLScopeError(destination, currentURL)
 		}
 	}
 
@@ -2145,9 +2232,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, id, err)
 	}
 	pageCache.sourceID = processCtx.source.ID
-	pageCache.Links = append(pageCache.Links, extractLinks(processCtx, pageCache.HTML, url.Link)...)
+	pageCache.Links = append(pageCache.Links, extractLinks(processCtx, pageCache.HTML, currentURL)...)
 	urlItem := LinkItem{
-		PageURL:   url.Link,
+		PageURL:   currentURL,
 		Link:      currentURL,
 		ElementID: "",
 	}
@@ -2206,16 +2293,18 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) error {
 		pageCache.BodyText = ""
 	}
 
-	// Index the page
+	// Index the effective clicked document. This keeps the authoritative page
+	// URL absolute when the extracted href was relative.
 	pageCache.Config = &processCtx.config
-	_, err = indexPage(processCtx, url.Link, &pageCache)
+	_, err = indexPage(processCtx, currentURL, &pageCache)
 	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, url.Link, err)
+		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, currentURL, err)
 	}
 	if processCtx.visitedLinks == nil {
 		processCtx.visitedLinks = make(map[string]bool)
 	}
-	processCtx.visitedLinks[cmn.NormalizeURL(url.Link)] = true
+	processCtx.visitedLinks[cmn.NormalizeURL(destination)] = true
+	processCtx.visitedLinks[cmn.NormalizeURL(currentURL)] = true
 
 	// Add the new links to the process context
 	if len(pageCache.Links) > 0 {
