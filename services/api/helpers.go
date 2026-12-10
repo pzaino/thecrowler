@@ -156,6 +156,44 @@ func handleErrorAndRespond(w http.ResponseWriter, err error, results interface{}
 	}
 }
 
+// extractSourceAddQueryOrBody extracts the source URL for the add-source
+// console endpoint. The GET value has already been decoded once by net/http;
+// an authoritative source URL must not be decoded again or have search
+// pagination parameters appended to it. POST keeps the shared body handling
+// unchanged.
+func extractSourceAddQueryOrBody(r *http.Request) (string, error) {
+	if r.Method == http.MethodPost {
+		return extractQueryOrBody(r)
+	}
+
+	query := r.URL.Query().Get("q")
+	if query == "" {
+		return "", fmt.Errorf("query parameter 'q' is required")
+	}
+
+	// Keep the historical validation errors for search-style pagination
+	// parameters without appending them to the source URL.
+	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
+		offset, err := strconv.Atoi(offsetStr)
+		if err != nil {
+			return "", fmt.Errorf("invalid offset value: must be an integer")
+		}
+		if offset < 0 {
+			return "", fmt.Errorf("invalid offset value: must be non-negative")
+		}
+	}
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		limit, err := strconv.Atoi(limitStr)
+		if err != nil {
+			return "", fmt.Errorf("invalid limit value: must be an integer")
+		}
+		if limit < 0 {
+			return "", fmt.Errorf("invalid limit value: must be non-negative")
+		}
+	}
+	return query, nil
+}
+
 // extractQueryOrBody extracts the query parameter for GET requests or the body for POST requests.
 func extractQueryOrBody(r *http.Request) (string, error) {
 	if r.Method == http.MethodPost {

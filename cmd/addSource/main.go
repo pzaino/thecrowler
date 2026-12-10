@@ -87,13 +87,10 @@ func insertWebsite(db *sql.DB, source *cdb.Source) error {
 	return nil
 }
 
-// normalizeURL normalizes a URL by trimming trailing slashes and converting it to lowercase.
+// normalizeURL restores defanged URL punctuation without altering the
+// authoritative path terminator.
 func normalizeURL(url string) string {
-	// Trim spaces
 	url = strings.TrimSpace(url)
-	// Trim trailing slash
-	url = strings.TrimRight(url, "/")
-
 	url = prepareURL(url)
 
 	return url
@@ -283,10 +280,8 @@ func insertWebsitesFromFile(db *sql.DB, filename string) error {
 }
 
 func prepareURL(url string) string {
-	// Trim spaces
+	// Trim spaces without changing whether the URL ends in a path separator.
 	url = strings.TrimSpace(url)
-	// Trim trailing slash
-	url = strings.TrimRight(url, "/")
 
 	// Replace squatted characters in the URL
 	url = strings.Replace(url, "[.]", ".", -1)

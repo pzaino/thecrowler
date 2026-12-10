@@ -3187,7 +3187,7 @@ func extractLinks(ctx *ProcessContext, htmlContent string, url string) []LinkIte
 		doc.Find("a").Each(func(_ int, item *goquery.Selection) {
 			linkTag := item
 			link, _ := linkTag.Attr("href")
-			link = normalizeURL(link, 0)
+			link = strings.TrimSpace(link)
 			linkItem := LinkItem{
 				PageURL:   url,  // URL of the page where the link was found (CurrentURL)
 				Link:      link, // Link to crawl
@@ -3226,6 +3226,7 @@ func generateLinks(ctx *ProcessContext, url string) []LinkItem {
 /* flags:
    1: Convert to lowercase
 */
+//nolint:unused // retained as the established comparison helper; authoritative link extraction no longer calls it.
 func normalizeURL(url string, flags uint) string {
 	// Trim spaces
 	url = strings.TrimSpace(url)

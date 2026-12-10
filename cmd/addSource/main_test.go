@@ -24,11 +24,11 @@ func TestPrepareURL(t *testing.T) {
 		url  string
 		want string
 	}{
-		{name: "trims whitespace and slashes", url: "  https://Example.COM/path///  ", want: "https://Example.COM/path"},
+		{name: "trims whitespace but preserves slashes", url: "  https://Example.COM/path///  ", want: "https://Example.COM/path///"},
 		{name: "deobfuscates HTTP", url: "hxxp[:]//example[.]com[/]path[?]a=1", want: "http://example.com/path?a=1"},
 		{name: "deobfuscates HTTPS", url: "hxxps(:)//example(.)com", want: "https://example.com"},
 		{name: "deobfuscates FTP", url: "fxp{:}//example{.}com{/}file", want: "ftp://example.com/file"},
-		{name: "deobfuscates FTPS", url: "fxps://example.com/", want: "ftps://example.com"},
+		{name: "deobfuscates FTPS with path terminator", url: "fxps://example.com/", want: "ftps://example.com/"},
 		{name: "leaves ordinary URL unchanged", url: "mailto:user@example.com", want: "mailto:user@example.com"},
 	}
 
@@ -43,8 +43,35 @@ func TestPrepareURL(t *testing.T) {
 
 func TestNormalizeURL(t *testing.T) {
 	got := normalizeURL("  hxxps://example[.]com/// ")
-	if want := "https://example.com"; got != want {
+	if want := "https://example.com///"; got != want {
 		t.Fatalf("normalizeURL() = %q, want %q", got, want)
+	}
+}
+
+func TestURLIntegrityPreservesPathTerminators(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{name: "root slash", url: "http://example.com/", want: "http://example.com/"},
+		{name: "root without slash", url: "http://example.com", want: "http://example.com"},
+		{name: "path slash", url: "https://example.com/path/", want: "https://example.com/path/"},
+		{name: "path without slash", url: "https://example.com/path", want: "https://example.com/path"},
+		{name: "multiple path slashes", url: "https://example.com/path///", want: "https://example.com/path///"},
+		{name: "case-sensitive path", url: "https://example.com/SomePath/", want: "https://example.com/SomePath/"},
+		{name: "repeated path separators", url: "https://example.com/a//b/", want: "https://example.com/a//b/"},
+		{name: "encoded path separator", url: "https://example.com/a%2Fb/", want: "https://example.com/a%2Fb/"},
+		{name: "query value ending slash", url: "https://example.com/?q=abc/", want: "https://example.com/?q=abc/"},
+		{name: "fragment ending slash", url: "https://example.com/path/#section/", want: "https://example.com/path/#section/"},
+		{name: "defanged root with slash", url: " hxxps://example[.]com/ ", want: "https://example.com/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := normalizeURL(tt.url); got != tt.want {
+				t.Fatalf("normalizeURL(%q) = %q, want %q", tt.url, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -144,7 +171,7 @@ func TestGetSourceConfig(t *testing.T) {
 }
 
 func TestInsertWebsite(t *testing.T) {
-	t.Run("inserts normalized source", func(t *testing.T) {
+	t.Run("inserts deobfuscated source without trimming terminators", func(t *testing.T) {
 		db, mock := newMockDB(t)
 		rawConfig := json.RawMessage(`{"version":"1.0"}`)
 		source := cdb.Source{
@@ -157,14 +184,28 @@ func TestInsertWebsite(t *testing.T) {
 		}
 
 		mock.ExpectQuery(insertSourceQuery).
-			WithArgs(sqlmock.AnyArg(), "https://Example.com", uint64(12), uint64(34), uint(1), uint(5), &rawConfig).
+			WithArgs(sqlmock.AnyArg(), "https://Example.com///", uint64(12), uint64(34), uint(1), uint(5), &rawConfig).
 			WillReturnRows(sqlmock.NewRows([]string{"source_id"}).AddRow(uint64(99)))
 
 		if err := insertWebsite(db, &source); err != nil {
 			t.Fatalf("insertWebsite() error = %v", err)
 		}
-		if source.URL != "https://Example.com" {
-			t.Fatalf("source.URL = %q, want normalized URL", source.URL)
+		if source.URL != "https://Example.com///" {
+			t.Fatalf("source.URL = %q, want slash-preserving URL", source.URL)
+		}
+		assertMockExpectations(t, mock)
+	})
+
+	t.Run("inserts root slash unchanged", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		source := cdb.Source{URL: "http://example.com/"}
+
+		mock.ExpectQuery(insertSourceQuery).
+			WithArgs(sqlmock.AnyArg(), "http://example.com/", uint64(0), uint64(0), uint(0), uint(0), nil).
+			WillReturnRows(sqlmock.NewRows([]string{"source_id"}).AddRow(uint64(100)))
+
+		if err := insertWebsite(db, &source); err != nil {
+			t.Fatalf("insertWebsite() error = %v", err)
 		}
 		assertMockExpectations(t, mock)
 	})
@@ -207,7 +248,7 @@ func TestInsertWebsitesFromFile(t *testing.T) {
 
 		db, mock := newMockDB(t)
 		mock.ExpectQuery(insertSourceQuery).
-			WithArgs(sqlmock.AnyArg(), "https://one.example", uint64(2), uint64(3), uint(0), uint(7), sqlmock.AnyArg()).
+			WithArgs(sqlmock.AnyArg(), "https://one.example/", uint64(2), uint64(3), uint(0), uint(7), sqlmock.AnyArg()).
 			WillReturnRows(sourceIDRow(1))
 		mock.ExpectQuery(insertSourceQuery).
 			WithArgs(sqlmock.AnyArg(), "https://two.example", uint64(4), uint64(0), uint(1), uint(0), nil).
@@ -218,6 +259,24 @@ func TestInsertWebsitesFromFile(t *testing.T) {
 
 		forceInsert = false
 		t.Cleanup(func() { forceInsert = false })
+		if err := insertWebsitesFromFile(db, csvPath); err != nil {
+			t.Fatalf("insertWebsitesFromFile() error = %v", err)
+		}
+		assertMockExpectations(t, mock)
+	})
+
+	t.Run("preserves slash-terminated bulk URLs", func(t *testing.T) {
+		csvPath := writeCSV(t,
+			"http://example.com/\n"+
+				"https://example.com/SomePath/\n")
+		db, mock := newMockDB(t)
+		mock.ExpectQuery(insertSourceQuery).
+			WithArgs(sqlmock.AnyArg(), "http://example.com/", uint64(0), uint64(0), uint(1), uint(0), nil).
+			WillReturnRows(sourceIDRow(1))
+		mock.ExpectQuery(insertSourceQuery).
+			WithArgs(sqlmock.AnyArg(), "https://example.com/SomePath/", uint64(0), uint64(0), uint(1), uint(0), nil).
+			WillReturnRows(sourceIDRow(2))
+
 		if err := insertWebsitesFromFile(db, csvPath); err != nil {
 			t.Fatalf("insertWebsitesFromFile() error = %v", err)
 		}

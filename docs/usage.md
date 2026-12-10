@@ -52,6 +52,11 @@ For more info on the addSOurce syntax, type:
 ./addSource --help
 ```
 
+The command-line source importer preserves the URL's trailing path separator.
+A newly inserted slash-terminated URL can therefore have a different source UID
+from a row created by an older CLI release that trimmed the separator. Existing
+rows are not rewritten or re-identified automatically.
+
 For the actual crawling to take place ensure you have the CROWler VDI running,
 the CROWler db container running and you have created a config.yaml
 configuration to allow The CROWler to access both.

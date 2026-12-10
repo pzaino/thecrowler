@@ -1729,7 +1729,7 @@ func addSourceHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusCreated
-	query, err := extractQueryOrBody(r)
+	query, err := extractSourceAddQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in addSource request", http.StatusBadRequest, successCode)
