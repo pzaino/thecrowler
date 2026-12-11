@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	exi "github.com/pzaino/thecrowler/v2/pkg/exprterpreter"
 	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
@@ -64,44 +65,19 @@ type retryDirective struct {
 
 func (e *retryDirective) Error() string { return "validation retry requested" }
 
-type loadValidationConfig struct {
-	Groups []validationGroup `json:"groups"`
-}
+type loadValidationConfig = cfg.LoadValidationConfig
 
-// One URL pattern, many validations
-type validationGroup struct {
-	URLPattern             string       `json:"url_pattern"`
-	Scope                  string       `json:"scope"` // seed_only | source_domain | same_origin | all_crawled
-	Validations            []validation `json:"validations"`
-	AnyValidationSatisfies bool         `json:"any_validation_satisfies"` // default true (OR across validations)
-	OnFail                 string       `json:"on_fail"`                  // retry | mark_invalid | skip | log_only
-	MaxRetries             int          `json:"max_retries"`              // group-level retries when OnFail=retry
-}
+// One URL pattern, many validations.
+type validationGroup = cfg.LoadValidationGroup
 
-// One validation is a set of DOM checks
-type validation struct {
-	DOMChecks         []domCheck `json:"dom_checks"`
-	AllChecksMustPass bool       `json:"all_checks_must_pass"` // AND across dom_checks; if false, OR across dom_checks
-	// Optional per-validation stabilizer retries
-	OnFail     string `json:"on_fail,omitempty"`     // retry to re-run this validation before moving to the next
-	MaxRetries int    `json:"max_retries,omitempty"` // retries of this validation only
-}
+// One validation is a set of DOM checks.
+type validation = cfg.LoadValidation
 
-// Select elements, then evaluate conditions against them
-type domCheck struct {
-	Selector   string         `json:"selector"`             // CSS selector
-	Timeout    string         `json:"timeout,omitempty"`    // seconds or an ExprTerpreter expression
-	Conditions []domCondition `json:"conditions,omitempty"` // ANY-of conditions; if empty, acts like "exists >= 1"
-}
+// Select elements, then evaluate conditions against them.
+type domCheck = cfg.LoadValidationDOMCheck
 
-// A single condition evaluated against the selected element set
-type domCondition struct {
-	Type      string `json:"type"`                // exists | not_exists | text | attribute | count
-	Attribute string `json:"attribute,omitempty"` // for attribute
-	Pattern   string `json:"pattern,omitempty"`   // regex for text/attribute
-	MinCount  *int   `json:"min_count,omitempty"` // for exists/count
-	MaxCount  *int   `json:"max_count,omitempty"` // for count
-}
+// A single condition evaluated against the selected element set.
+type domCondition = cfg.LoadValidationDOMCondition
 
 func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (ValidationStatus, error) {
 	var st ValidationStatus
@@ -143,7 +119,7 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 		seedSite = v
 	}
 
-	// First-match-wins across groups
+	// First-match-wins across groups.
 	for gIdx, g := range lv.Groups {
 		if !groupInScope(g.Scope, seedSite, curURL, level) {
 			continue
@@ -153,48 +129,74 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 			continue
 		}
 
-		// Evaluate validations in order
-		anyBroken := true // will flip to false if we see at least one actionable validation
+		anySatisfies := g.AnyValidationSatisfies == nil || *g.AnyValidationSatisfies
 		var pendingRetry *ValidationStatus
+		passed := false
+		failed := false
+		var firstEvalErr error
 
 		for vIdx, v := range g.Validations {
 			ok, verr := evaluateDOMChecksWithMode(ctx, wd, v.DOMChecks, v.AllChecksMustPass)
-			if verr == nil {
-				anyBroken = false
-			}
-			if verr != nil {
-				// broken validation → ignore
-				continue
-			}
-			if ok {
-				st.Valid = true
-				return st, nil
-			}
-			// Not ok and not broken. Remember per-validation retry if declared.
-			if strings.EqualFold(v.OnFail, "retry") && v.MaxRetries > 0 && pendingRetry == nil {
-				pendingRetry = &ValidationStatus{
-					Valid:      false,
-					Action:     VARetry,
-					RetryKey:   fmt.Sprintf("g%d.v%d", gIdx, vIdx),
-					MaxRetries: v.MaxRetries,
-					Reason:     "per-validation retry",
+			switch {
+			case verr != nil:
+				if firstEvalErr == nil {
+					firstEvalErr = verr
+				}
+			case ok:
+				passed = true
+			default:
+				failed = true
+				if strings.EqualFold(v.OnFail, "retry") && v.MaxRetries > 0 && pendingRetry == nil {
+					pendingRetry = &ValidationStatus{
+						Valid:      false,
+						Action:     VARetry,
+						RetryKey:   fmt.Sprintf("g%d.v%d", gIdx, vIdx),
+						MaxRetries: v.MaxRetries,
+						Reason:     "per-validation retry",
+					}
 				}
 			}
 		}
 
-		// All validations broken → treat as pass
-		if anyBroken {
-			st.Valid = true
-			st.Reason = "all validations broken; fail-open"
-			return st, nil
+		if anySatisfies {
+			if passed {
+				st.Valid = true
+				return st, nil
+			}
+			// A normal failed assertion must not be hidden by an unrelated
+			// evaluation error. Apply on_fail when at least one validation
+			// executed and did not match.
+			if !failed && firstEvalErr != nil {
+				if fatal := validationFatalError(ctx, firstEvalErr); fatal != nil {
+					return st, fatal
+				}
+				st.Valid = true
+				st.Reason = "validation evaluation error; fail-open"
+				return st, nil
+			}
+		} else {
+			if failed {
+				// AND semantics: one proven non-match disproves the group even
+				// if another check could not be evaluated.
+			} else if firstEvalErr != nil {
+				if fatal := validationFatalError(ctx, firstEvalErr); fatal != nil {
+					return st, fatal
+				}
+				st.Valid = true
+				st.Reason = "validation evaluation error; fail-open"
+				return st, nil
+			} else {
+				st.Valid = true
+				return st, nil
+			}
 		}
 
-		// Prefer per-validation retry if available
+		// Prefer per-validation retry if available.
 		if pendingRetry != nil {
 			return *pendingRetry, nil
 		}
 
-		// Apply group-level on_fail
+		// Apply group-level on_fail.
 		switch strings.ToLower(strings.TrimSpace(g.OnFail)) {
 		case "retry":
 			if g.MaxRetries > 0 {
@@ -210,12 +212,12 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 		case "skip":
 			return ValidationStatus{Valid: false, Action: VASkip}, nil
 		case "log_only":
-			// caller logs once, then proceeds as valid
+			// Caller logs once, then proceeds as valid.
 			return ValidationStatus{Valid: true, Action: VALogOnly}, nil
 		case "mark_invalid":
 			return ValidationStatus{Valid: false, Action: VAFail}, nil
 		default:
-			// No explicit action → let caller's general retry policy decide
+			// No explicit action: let the caller's general retry policy decide.
 			return ValidationStatus{Valid: false, Action: VANone}, nil
 		}
 	}
@@ -225,16 +227,61 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 	return st, nil
 }
 
+func validationFatalError(ctx *ProcessContext, err error) error {
+	if ctx != nil {
+		if fenceErr := ctx.checkCrawlFence(); fenceErr != nil {
+			return fenceErr
+		}
+	}
+	if isWebDriverSessionUnavailable(err) {
+		return fmt.Errorf("page validation requires a live WebDriver session: %w", err)
+	}
+	return nil
+}
+
+// validateClickedDocument applies the source validation policy to a document
+// reached through a human click or right-click. A click is never replayed to
+// satisfy a validation retry budget; the mode-specific limitation is returned
+// as a normal page failure instead.
+func (ctx *ProcessContext) validateClickedDocument() error {
+	status, evalErr := ApplyLoadValidation(ctx, &ctx.wd, 1)
+	ctx.setCurrentDocumentValidation(status)
+	if evalErr != nil {
+		return fmt.Errorf("page validation evaluation failed: %w", evalErr)
+	}
+	if status.Valid {
+		if status.Action == VALogOnly {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "load_validation -> log_only: %s", status.Reason)
+		}
+		return nil
+	}
+	switch status.Action {
+	case VASkip:
+		return fmt.Errorf("page skipped by validation")
+	case VAFail:
+		return fmt.Errorf("page validation failed")
+	case VARetry:
+		return fmt.Errorf("page validation requested a retry; click retries are not performed")
+	default:
+		return fmt.Errorf("page validation failed")
+	}
+}
+
 func evalValidationGroup(ctx *ProcessContext, wd *vdi.WebDriver, g validationGroup) (bool, error) {
-	// Default OR across validations
+	// Default OR across validations. A proven pass wins; without a pass, an
+	// evaluation error is reported rather than converted into a normal failure.
+	var firstErr error
 	for idx, v := range g.Validations {
 		ok, err := evalOneValidation(ctx, wd, v)
 		if ok {
 			return true, nil
 		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
 		cmn.DebugMsg(cmn.DbgLvlDebug3, "validation #%d failed: %v", idx, err)
 	}
-	return false, fmt.Errorf("all validations failed")
+	return false, firstErr
 }
 
 func evalOneValidation(ctx *ProcessContext, wd *vdi.WebDriver, v validation) (bool, error) {
@@ -261,62 +308,87 @@ func evaluateDOMChecksWithMode(ctx *ProcessContext, wd *vdi.WebDriver, checks []
 	if len(checks) == 0 {
 		return true, nil
 	}
+
 	var firstErr error
+	failed := false
 	for i, dc := range checks {
-		// Optional per-check wait
+		// Optional per-check wait.
 		if strings.TrimSpace(dc.Timeout) != "" {
 			sec := exi.GetFloat(dc.Timeout)
 			if sec > 0 {
 				_, _ = vdiSleep(ctx, sec)
 			}
 		}
-		// Find elements (treat errors as zero elements)
-		elems, _ := (*wd).FindElements(vdi.ByCSSSelector, dc.Selector)
-
-		ok, err := evalDomCheck(ctx, wd, dc, elems)
-		if allMust {
-			if !ok {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("check %d failed: %w", i, err)
-				}
-				return false, firstErr
+		elems, err := (*wd).FindElements(vdi.ByCSSSelector, dc.Selector)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("check %d lookup: %w", i, err)
 			}
-		} else {
-			if ok {
+			continue
+		}
+
+		ok, evalErr := evalDomCheck(ctx, wd, dc, elems)
+		if evalErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("check %d: %w", i, evalErr)
+			}
+			continue
+		}
+		if ok {
+			if !allMust {
 				return true, nil
 			}
-			if firstErr == nil {
-				firstErr = fmt.Errorf("check %d failed: %w", i, err)
-			}
+			continue
+		}
+		failed = true
+		if allMust {
+			// AND: a proven non-match disproves the checks even if another
+			// check could not be evaluated.
+			return false, nil
 		}
 	}
+
 	if allMust {
+		if failed {
+			return false, nil
+		}
+		if firstErr != nil {
+			return false, firstErr
+		}
 		return true, nil
 	}
-	return false, firstErr
+
+	// OR: a pass already returned true. Without a pass, an evaluation error
+	// means the result is unknown; otherwise every check was evaluated and did
+	// not match.
+	if firstErr != nil {
+		return false, firstErr
+	}
+	return false, nil
 }
 
 func evalDomCheck(_ *ProcessContext, _ *vdi.WebDriver, dc domCheck, elems []vdi.WebElement) (bool, error) {
-	// Default behavior if no conditions were specified: "exists >= 1"
+	// Default behavior if no conditions were specified: "exists >= 1".
 	if len(dc.Conditions) == 0 {
-		if len(elems) >= 1 {
-			return true, nil
-		}
-		return false, fmt.Errorf("exists: found 0 elements for selector %q", dc.Selector)
+		return len(elems) >= 1, nil
 	}
 
-	// ANY-of conditions passes the check
+	// ANY-of conditions passes the check. A pass wins over an unrelated error;
+	// without a pass, an error means the result is unknown.
 	var firstErr error
 	for _, cond := range dc.Conditions {
 		ok, err := evalConditionOnElements(cond, elems)
 		if ok {
 			return true, nil
 		}
-		if firstErr == nil {
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	return false, firstErr
+	if firstErr != nil {
+		return false, firstErr
+	}
+	return false, nil
 }
 
 func evalConditionOnElements(cond domCondition, elems []vdi.WebElement) (bool, error) {
@@ -326,16 +398,13 @@ func evalConditionOnElements(cond domCondition, elems []vdi.WebElement) (bool, e
 		if cond.MinCount != nil {
 			min = *cond.MinCount
 		}
-		if len(elems) >= min {
-			return true, nil
+		if min < 0 {
+			return false, fmt.Errorf("exists: min_count must be non-negative")
 		}
-		return false, fmt.Errorf("exists: %d < min %d", len(elems), min)
+		return len(elems) >= min, nil
 
 	case "not_exists":
-		if len(elems) == 0 {
-			return true, nil
-		}
-		return false, fmt.Errorf("not_exists: found %d", len(elems))
+		return len(elems) == 0, nil
 
 	case "count":
 		min := 0
@@ -346,12 +415,15 @@ func evalConditionOnElements(cond domCondition, elems []vdi.WebElement) (bool, e
 		if cond.MaxCount != nil {
 			max = *cond.MaxCount
 		}
+		if min < 0 || (cond.MaxCount != nil && max < 0) {
+			return false, fmt.Errorf("count: limits must be non-negative")
+		}
 		n := len(elems)
 		if n < min {
-			return false, fmt.Errorf("count: %d < min %d", n, min)
+			return false, nil
 		}
 		if max >= 0 && n > max {
-			return false, fmt.Errorf("count: %d > max %d", n, max)
+			return false, nil
 		}
 		return true, nil
 
@@ -363,13 +435,25 @@ func evalConditionOnElements(cond domCondition, elems []vdi.WebElement) (bool, e
 		if err != nil {
 			return false, fmt.Errorf("text: bad regex: %v", err)
 		}
+		evaluated := false
+		var firstErr error
 		for _, e := range elems {
-			t, _ := e.Text()
+			t, textErr := e.Text()
+			if textErr != nil {
+				if firstErr == nil {
+					firstErr = textErr
+				}
+				continue
+			}
+			evaluated = true
 			if re.MatchString(strings.TrimSpace(t)) {
 				return true, nil
 			}
 		}
-		return false, fmt.Errorf("text: no element matched regex")
+		if !evaluated && firstErr != nil {
+			return false, fmt.Errorf("text: reading elements: %w", firstErr)
+		}
+		return false, nil
 
 	case "attribute":
 		if cond.Attribute == "" || cond.Pattern == "" {
@@ -379,13 +463,25 @@ func evalConditionOnElements(cond domCondition, elems []vdi.WebElement) (bool, e
 		if err != nil {
 			return false, fmt.Errorf("attribute: bad regex: %v", err)
 		}
+		evaluated := false
+		var firstErr error
 		for _, e := range elems {
-			val, err := e.GetAttribute(cond.Attribute)
-			if err == nil && re.MatchString(strings.TrimSpace(val)) {
+			val, attrErr := e.GetAttribute(cond.Attribute)
+			if attrErr != nil {
+				if firstErr == nil {
+					firstErr = attrErr
+				}
+				continue
+			}
+			evaluated = true
+			if re.MatchString(strings.TrimSpace(val)) {
 				return true, nil
 			}
 		}
-		return false, fmt.Errorf("attribute: no attr matched regex")
+		if !evaluated && firstErr != nil {
+			return false, fmt.Errorf("attribute: reading elements: %w", firstErr)
+		}
+		return false, nil
 
 	default:
 		return false, fmt.Errorf("unknown condition type: %s", cond.Type)

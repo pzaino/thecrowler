@@ -33,9 +33,9 @@ func TestExtractLinks(t *testing.T) {
 	type args struct {
 		htmlContent string
 	}
-	test1 := []LinkItem{{Link: testFQDN}}
-	test2 := []LinkItem{{Link: testFQDN}, {Link: testFQDN}}
-	test3 := []LinkItem{{Link: testFQDN}, {Link: testFQDN}, {Link: testFQDN}}
+	test1 := []LinkItem{{Link: testFQDN, ResolvedLink: testFQDN}}
+	test2 := []LinkItem{{Link: testFQDN, ResolvedLink: testFQDN}, {Link: testFQDN, ResolvedLink: testFQDN}}
+	test3 := []LinkItem{{Link: testFQDN, ResolvedLink: testFQDN}, {Link: testFQDN, ResolvedLink: testFQDN}, {Link: testFQDN, ResolvedLink: testFQDN}}
 	tests := []struct {
 		name string
 		args args

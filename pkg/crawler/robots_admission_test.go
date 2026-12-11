@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-auxiliaries/selenium"
+	"github.com/go-auxiliaries/selenium/log"
 
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
@@ -461,6 +462,7 @@ func (d *rightClickDriver) CurrentURL() (string, error) {
 	d.currentCalls++
 	return d.current, nil
 }
+func (d *rightClickDriver) Log(log.Type) ([]log.Message, error) { return nil, nil }
 func (d *rightClickDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
 	if strings.Contains(script, "querySelector") {
 		// resolveRightClickDestination pre-check: pretend the resolved link is
@@ -496,13 +498,17 @@ type clickLinkDriver struct {
 
 func (d *clickLinkDriver) SessionID() string      { return "fake-session" }
 func (d *clickLinkDriver) Title() (string, error) { return "fake title", nil }
-func (d *clickLinkDriver) ExecuteScript(string, []interface{}) (interface{}, error) {
+func (d *clickLinkDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
+	if strings.Contains(script, "document.readyState") {
+		return "complete", nil
+	}
 	return nil, nil
 }
+func (d *clickLinkDriver) Log(log.Type) ([]log.Message, error) { return nil, nil }
 func (d *clickLinkDriver) CurrentURL() (string, error) {
 	d.calls++
 	switch d.calls {
-	case 1, 2:
+	case 1, 2, 3:
 		return "https://example.test/public", nil
 	default:
 		return "https://example.test/private", nil
@@ -573,9 +579,13 @@ type clickLinkPreActionDriver struct {
 
 func (d *clickLinkPreActionDriver) SessionID() string      { return "fake-session" }
 func (d *clickLinkPreActionDriver) Title() (string, error) { return "fake title", nil }
-func (d *clickLinkPreActionDriver) ExecuteScript(string, []interface{}) (interface{}, error) {
+func (d *clickLinkPreActionDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
+	if strings.Contains(script, "document.readyState") {
+		return "complete", nil
+	}
 	return nil, nil
 }
+func (d *clickLinkPreActionDriver) Log(log.Type) ([]log.Message, error) { return nil, nil }
 func (d *clickLinkPreActionDriver) CurrentURL() (string, error) {
 	d.currentCalls++
 	if d.currentCalls == 1 {
@@ -598,8 +608,8 @@ func TestRightClickRejectsDeniedLandingAfterActions(t *testing.T) {
 	if !errors.Is(err, errRobotsDisallowed) {
 		t.Fatalf("rightClick err = %v, want errRobotsDisallowed", err)
 	}
-	if driver.currentCalls != 3 {
-		t.Fatalf("CurrentURL calls = %d, want 3 (post-action acceptance check)", driver.currentCalls)
+	if driver.currentCalls != 4 {
+		t.Fatalf("CurrentURL calls = %d, want 4 (post-action acceptance check)", driver.currentCalls)
 	}
 }
 
@@ -617,6 +627,10 @@ func (d *rightClickPostActionDriver) CurrentURL() (string, error) {
 	}
 	return "https://example.test/public", nil
 }
-func (d *rightClickPostActionDriver) ExecuteScript(string, []interface{}) (interface{}, error) {
+func (d *rightClickPostActionDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
+	if strings.Contains(script, "document.readyState") {
+		return "complete", nil
+	}
 	return "https://example.test/public", nil
 }
+func (d *rightClickPostActionDriver) Log(log.Type) ([]log.Message, error) { return nil, nil }

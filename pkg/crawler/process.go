@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-auxiliaries/selenium/log"
 
@@ -84,6 +85,8 @@ type ProcessContext struct {
 	ruleCallState        *ruleCallRuntimeState     // Runtime guardrails for plugin/agent rule calls
 	crowlerMeta          CrowlerMeta               // Shared metadata document for the current source/link
 	performanceLogs      performanceLogStore       // Temporary Perf Log storage per page
+	currentDocument      *DocumentOutcome          // Main-document outcome for the current navigation
+	currentDocumentMu    sync.Mutex                // Guards currentDocument
 
 	// browserSetupSessionID records the WebDriver session whose generic
 	// browser setup completed successfully. It is only used when the effective
@@ -123,12 +126,39 @@ type ProcessContext struct {
 type performanceLogStore struct {
 	mu      sync.Mutex
 	entries []log.Message
+	seen    map[string]struct{}
 }
 
-func ingestPerformanceLogs(ctx *ProcessContext) error {
+func performanceLogKey(entry log.Message) string {
+	return entry.Timestamp.UTC().Format(time.RFC3339Nano) + "|" + string(entry.Level) + "|" + entry.Message
+}
+
+func (s *performanceLogStore) appendUnique(entries []log.Message) {
+	if s.seen == nil {
+		s.seen = make(map[string]struct{}, len(entries))
+	}
+	for _, entry := range entries {
+		key := performanceLogKey(entry)
+		if _, exists := s.seen[key]; exists {
+			continue
+		}
+		s.seen[key] = struct{}{}
+		s.entries = append(s.entries, entry)
+	}
+}
+
+func ingestPerformanceLogs(ctx *ProcessContext) (retErr error) {
 	if ctx == nil || ctx.wd == nil {
 		return errors.New("WebDriver is nil")
 	}
+	// Performance logging is optional telemetry. A driver that cannot answer
+	// the log command must not crash or abort page collection; the caller sees
+	// an explicit ingestion error and treats the evidence as unavailable.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			retErr = fmt.Errorf("retrieving performance logs: driver panic: %v", recovered)
+		}
+	}()
 
 	logs, err := ctx.wd.Log(log.Performance)
 	if err != nil {
@@ -139,10 +169,9 @@ func ingestPerformanceLogs(ctx *ProcessContext) error {
 		return nil
 	}
 
-	ctx.performanceLogs.entries = append(
-		ctx.performanceLogs.entries,
-		logs...,
-	)
+	ctx.performanceLogs.mu.Lock()
+	ctx.performanceLogs.appendUnique(logs)
+	ctx.performanceLogs.mu.Unlock()
 
 	for _, entry := range logs {
 		logNavigationFailureEntry(entry)
@@ -194,30 +223,24 @@ func (ctx *ProcessContext) clearPerformanceLogs() {
 	ctx.performanceLogs.mu.Lock()
 	defer ctx.performanceLogs.mu.Unlock()
 	ctx.performanceLogs.entries = nil
+	// Keep the seen set: a browser driver that returns cumulative logs must not
+	// re-associate a previous page's events with the next navigation.
 }
 
 func (ctx *ProcessContext) performanceLogSnapshot() ([]log.Message, bool) {
-	ctx.performanceLogs.mu.Lock()
-	defer ctx.performanceLogs.mu.Unlock()
-
-	if len(ctx.performanceLogs.entries) == 0 {
-		err := ingestPerformanceLogs(ctx) // Attempt to ingest logs if empty
-		if err != nil {
-			cmn.DebugMsg(
-				cmn.DbgLvlError,
-				"retrieving performance logs: %v",
-				err,
-			)
-			return nil, false
-		}
-		if len(ctx.performanceLogs.entries) == 0 {
-			return nil, false
-		}
+	if err := ingestPerformanceLogs(ctx); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "retrieving performance logs: %v", err)
+		// Cached entries are not proof of fresh evidence, but they remain useful
+		// for diagnostics only when ingestion itself succeeded previously.
 	}
 
+	ctx.performanceLogs.mu.Lock()
+	defer ctx.performanceLogs.mu.Unlock()
+	if len(ctx.performanceLogs.entries) == 0 {
+		return nil, false
+	}
 	entries := make([]log.Message, len(ctx.performanceLogs.entries))
 	copy(entries, ctx.performanceLogs.entries)
-
 	return entries, true
 }
 

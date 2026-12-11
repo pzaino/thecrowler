@@ -1996,9 +1996,17 @@ func ReturnVDIInstance(_ *sync.WaitGroup, pCtx ProcessContextInterface, sel *Sel
 		return
 	}
 
-	// Quit Selenium WebDriver session BEFORE returning it to the pool
+	// Quit Selenium WebDriver session BEFORE returning it to the pool.
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Quitting VDI session before returning instance...")
-	QuitSelenium(pCtx)
+	if !QuitSeleniumVerified(pCtx) {
+		reason := "webdriver termination could not be verified"
+		if quarantiner, ok := pCtx.(interface{ QuarantineSession(string) }); ok {
+			quarantiner.QuarantineSession(reason)
+		}
+		cmn.DebugMsg(cmn.DbgLvlError,
+			"withholding VDI instance from the available pool: %s", reason)
+		return
+	}
 
 	// Get the process Selenium instance
 	pSel := pCtx.GetVDIInstance() // ctx.Sel
@@ -2013,16 +2021,23 @@ func ReturnVDIInstance(_ *sync.WaitGroup, pCtx ProcessContextInterface, sel *Sel
 	}
 }
 
-// QuitSelenium is responsible for quitting the Selenium server instance
+// QuitSelenium is responsible for quitting the Selenium server instance.
 func QuitSelenium(ctx ProcessContextInterface) {
+	_ = QuitSeleniumVerified(ctx)
+}
+
+// QuitSeleniumVerified attempts session termination and reports whether the
+// remote session is proven gone. A returned false means the VDI slot must not
+// be reused without operator/pool quarantine handling.
+func QuitSeleniumVerified(ctx ProcessContextInterface) bool {
 	if ctx == nil {
-		return
+		return false
 	}
 	// Get process VDI Close flag
 	pVDIClosed := ctx.GetVDIClosedFlag() // ctx.SelClosed
 
 	if *pVDIClosed {
-		return
+		return true
 	}
 	*pVDIClosed = true
 
@@ -2031,18 +2046,19 @@ func QuitSelenium(ctx ProcessContextInterface) {
 
 	if wd == nil || *wd == nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Attempted to quit nil WebDriver session!")
-		return
+		return true
 	}
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Checking WebDriver session before quitting...")
 
 	// A failed CurrentURL probe does not prove the browser process is gone.
 	// Always attempt Close and Quit so a surviving browser cannot keep a
 	// microproxy tunnel or profile alive after the VDI slot is released.
-	quitWebDriverSession(*wd, time.Sleep)
+	verified := quitWebDriverSessionOutcome(*wd, time.Sleep)
 
 	// Drop the tracked identity-script registration for the ended session.
 	// Best-effort bookkeeping; it changes nothing about the quit path.
 	forgetIdentityScript((*wd).SessionID())
+	return verified
 }
 
 // webDriverQuitter is the narrow subset used by the shutdown path so cleanup
@@ -2057,25 +2073,56 @@ type webDriverQuitter interface {
 // attempted even when an earlier probe or Close reports an error: a browser
 // that survives VDI release can otherwise keep using the prior proxy session.
 func quitWebDriverSession(wd webDriverQuitter, settle func(time.Duration)) {
+	_ = quitWebDriverSessionOutcome(wd, settle)
+}
+
+// quitWebDriverSessionOutcome reports whether termination or an already-ended
+// session was proven. A Close failure is acceptable when Quit succeeds; an
+// ambiguous transport failure from both operations is not proof of termination.
+func quitWebDriverSessionOutcome(wd webDriverQuitter, settle func(time.Duration)) bool {
 	if wd == nil {
-		return
+		return true
 	}
 	if _, err := wd.CurrentURL(); err != nil {
 		cmn.DebugMsg(cmn.DbgLvlDebug1, "WebDriver session already invalid: %v", err)
 	}
 
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Quitting WebDriver session now...")
-	if err := wd.Close(); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "failed to close WebDriver: %v", err)
+	closeErr := wd.Close()
+	if closeErr != nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "failed to close WebDriver: %v", closeErr)
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "WebDriver closed successfully.")
 		if settle != nil {
 			settle(1 * time.Second)
 		}
 	}
-	if err := wd.Quit(); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Failed to quit WebDriver: %v", err)
-	} else {
+	quitErr := wd.Quit()
+	if quitErr == nil {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "WebDriver quitted successfully.")
+		return true
 	}
+	cmn.DebugMsg(cmn.DbgLvlError, "Failed to quit WebDriver: %v", quitErr)
+	if sessionAlreadyEnded(quitErr) {
+		cmn.DebugMsg(cmn.DbgLvlDebug, "WebDriver session was already ended.")
+		return true
+	}
+	return false
+}
+
+func sessionAlreadyEnded(err error) bool {
+	if err == nil {
+		return true
+	}
+	var seleniumErr *selenium.Error
+	if errors.As(err, &seleniumErr) {
+		switch strings.ToLower(strings.TrimSpace(seleniumErr.Err)) {
+		case "invalid session id", "no such session", "session deleted", "session not created":
+			return true
+		}
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "invalid session id") ||
+		strings.Contains(message, "no such session") ||
+		strings.Contains(message, "session deleted")
 }

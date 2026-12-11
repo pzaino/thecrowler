@@ -571,11 +571,16 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 								}
 								if !found {
 									pURL, _ := processCtx.wd.CurrentURL()
+									resolved := patternStr
+									if resolvedURL, resolveErr := resolveLinkDestination(pURL, patternStr); resolveErr == nil {
+										resolved = resolvedURL
+									}
 									link := LinkItem{
-										PageURL:   pURL,
-										PageLevel: 1,
-										Link:      patternStr,
-										ElementID: "",
+										PageURL:      pURL,
+										PageLevel:    1,
+										Link:         patternStr,
+										ElementID:    "",
+										ResolvedLink: resolved,
 									}
 									// Add the user-defined link to the pageInfo.Links
 									initialLinks = append(initialLinks, link)
@@ -1135,6 +1140,7 @@ func resetPageInfo(p *PageInfo) {
 	p.DetectedLang = ""
 	p.DetectedType = ""
 	p.PerfInfo = PerformanceLog{}
+	p.DocumentOutcome = nil
 	p.MetaTags = []MetaTag{}
 	p.ScrapedData = []ScrapedItem{}
 	p.Links = p.Links[:0] // Reset slice without reallocating
@@ -1236,7 +1242,11 @@ func (ctx *ProcessContext) IndexPageContext(waitCtx context.Context, pageInfo *P
 	}
 	ctx.crowlerMeta.EnsureSourceUID(ctx.source)
 	(*pageInfo).CrowlerMeta = ctx.crowlerMeta
-	return indexPageContext(waitCtx, ctx, ctx.source.URL, pageInfo)
+	indexURL := strings.TrimSpace(ctx.source.URL)
+	if effective := strings.TrimSpace(pageInfo.URL); effective != "" {
+		indexURL = effective
+	}
+	return indexPageContext(waitCtx, ctx, indexURL, pageInfo)
 }
 
 // IndexNetInfo indexes the network information of a source in the database
@@ -2209,6 +2219,9 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 	}
 	details[CrowlerMetaKey] = pageInfo.CrowlerMeta
 	details["performance"] = (*pageInfo).PerfInfo
+	if pageInfo.DocumentOutcome != nil {
+		details["document_outcome"] = pageInfo.DocumentOutcome
+	}
 	links := []string{}
 	for _, link := range (*pageInfo).Links {
 		links = append(links, link.Link)
@@ -3184,14 +3197,18 @@ func extractLinks(ctx *ProcessContext, htmlContent string, url string) []LinkIte
 	if ctx.config.Crawler.BrowsingMode == optBrowsingHuman ||
 		ctx.config.Crawler.BrowsingMode == optBrowsingRecu ||
 		ctx.config.Crawler.BrowsingMode == optBrowsingRCRecu {
+		documentBase := documentBaseURL(url, doc)
 		doc.Find("a").Each(func(_ int, item *goquery.Selection) {
 			linkTag := item
 			link, _ := linkTag.Attr("href")
 			link = strings.TrimSpace(link)
 			linkItem := LinkItem{
 				PageURL:   url,  // URL of the page where the link was found (CurrentURL)
-				Link:      link, // Link to crawl
+				Link:      link, // Raw href, preserved for lookup and provenance
 				ElementID: item.AttrOr("id", ""),
+			}
+			if resolved, err := resolveLinkDestination(documentBase, link); err == nil {
+				linkItem.ResolvedLink = resolved
 			}
 			if link != "" && IsValidURL(link) {
 				links = append(links, linkItem)
@@ -3359,11 +3376,10 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			return nil // We return here because we reached the max_links limit!
 		}
 
-		// Recursive Mode
-		urlLink := url.Link
-		if strings.HasPrefix(url.Link, "/") {
-			urlLink, _ = combineURLs(processCtx.source.URL, url.Link)
-		}
+		// Resolve the actual crawl destination. Raw hrefs remain in url.Link for
+		// element lookup, provenance and log messages; admission and navigation
+		// use the absolute resolved destination.
+		urlLink := crawlDestination(processCtx, url)
 
 		// Check if the URL should be skipped
 		policyApprovedExternal := classifySourceProtocol(url.PageURL) == SourceProtocolEmail

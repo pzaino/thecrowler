@@ -137,6 +137,13 @@ func (ctx *ProcessContext) sessionIsQuarantined() bool {
 	return ctx != nil && ctx.sessionQuarantined.Load()
 }
 
+// QuarantineSession is the narrow interface used by the VDI release path when
+// browser termination cannot be proven. It leaves the slot out of the available
+// pool rather than handing an unsettled session to another crawl.
+func (ctx *ProcessContext) QuarantineSession(reason string) {
+	ctx.quarantineSession(reason)
+}
+
 // validateFencedClaimStartup is the exported cmd-level pre-start check. It
 // establishes the operator policy, claim identity, generation, lease and
 // source state before any external work begins.

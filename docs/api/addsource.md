@@ -58,6 +58,18 @@ interception: the browser may already have requested the final URL. The
 default preserves the historical redirect behaviour. See
 [Sources](../sources.md#enforce_final_url_scope) for the full contract.
 
+## Load validation
+
+`config.crawling_config.load_validation` is preserved as a typed source
+configuration field on create, update, storage and readback. It defines
+URL-scoped DOM checks and their `on_fail` actions. A failed DOM assertion is a
+normal validation failure; only a genuine evaluation error may use the
+historical fail-open behaviour, and a lost crawl fence or unavailable WebDriver
+session is never treated as valid. Human and right-click modes apply the same
+validation to clicked documents without replaying the click for validation
+retries. See [Sources](../sources.md#load-validation-and-document-outcomes) for
+the supported structure and mode-specific limitations.
+
 ## Per-source browser proxy and sticky sessions
 
 `crawling_config.proxy` selects an optional per-source downstream browser proxy

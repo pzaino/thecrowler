@@ -153,7 +153,101 @@ keep the historical behaviour. This option is only meaningful for
 browser-backed sources. It does not replace robots.txt policy, which is a
 separate final admission check.
 
-### Per-source browser setup and User-Agent policy
+### Load validation and document outcomes
+
+`crawling_config.load_validation` is source-scoped and is now preserved through
+API create/update, CLI ingestion, stored source documents and readback. It
+defines groups of DOM checks that decide whether a loaded document is the
+expected page:
+
+```yaml
+crawling_config:
+  site: "https://example.test/"
+  source_type: website
+  load_validation:
+    groups:
+      - url_pattern: ".*/account/.*"
+        scope: all_crawled
+        validations:
+          - dom_checks:
+              - selector: "#account"
+                conditions:
+                  - type: exists
+                    min_count: 1
+                  - type: text
+                    pattern: "Welcome|Sign in"
+            all_checks_must_pass: true
+        any_validation_satisfies: true
+        on_fail: skip
+        max_retries: 2
+```
+
+A DOM check is evaluated as `true, nil` when it executed and matched,
+`false, nil` when it executed and did not match, and `false, error` only when
+it could not be evaluated. A missing required element, a non-matching text or
+attribute expression, or a count outside its range is therefore an ordinary
+validation failure, not a “broken validation” pass. A lookup error may still
+use the historical fail-open policy, but the reason is recorded; a lost crawl
+fence or an unavailable WebDriver session is fatal to the affected page/crawl
+and is never treated as valid.
+
+`on_fail` supports `skip`, `mark_invalid`, `log_only` and `retry` with the
+existing retry budgets. Human and right-click modes apply the same validation
+to clicked documents. They do not replay a click to satisfy a validation retry:
+a retry request from a click path is reported as a page failure. A source that
+was created before this release may have had `load_validation` silently
+discarded by the API; the operator must restore the original definition from
+the source document that was intended to be deployed.
+
+For every navigation, CROWler records a bounded `document_outcome` next to the
+page's `WebObjects` details. It contains the requested and effective URLs, the
+observed main-document HTTP status when telemetry proves one, redirect count,
+safe status/content-type/server metadata, transport-failure category, evidence
+source and validation result. A missing status is represented as unknown, not
+as HTTP 200. An HTTP error document may still be collected when the source's
+existing policies permit it; it is explicitly marked as an error and is never
+described as a successful HTTP retrieval. A failed validation prevents the
+rejected document from being indexed as valid data, and does not delete or
+replace previously valid content merely because the validation failed.
+
+### Relative URLs, redirects and effective document identity
+
+`LinkItem.Link` remains the raw `href` extracted from the document, and the
+stored link list continues to contain that raw value. CROWler resolves each
+href against the document that actually contained it (including an HTML
+`<base href>`) and uses the resulting absolute destination for source-scope
+checks, `url_patterns`, `unwanted_urls`, robots decisions, visited/deduplication
+keys and navigation. Root-relative, document-relative, parent-relative,
+query-only and scheme-relative references are supported. Absolute hrefs are
+kept in their original spelling apart from surrounding whitespace.
+
+Human and right-click modes now use the same effective `follow_redirects`
+policy as recursive mode. When redirects are allowed, the effective landed URL
+is indexed; when they are disallowed, a non-equivalent landing is rejected.
+The requested/resolved URL and the effective document URL are distinct:
+provenance keeps the former, while search-page identity uses the latter.
+Right-click mode indexes the absolute document the browser actually reached,
+not the raw or pre-redirect anchor value.
+
+### Browsing-mode collection parity
+
+The three browser-backed modes use different navigation mechanisms but share
+the applicable collection contract. Clicked documents now receive load
+validation, DOM readiness checks, cookie reporting, keyword extraction,
+optional performance/page-event collection under the same flags, XHR hook
+installation after navigation, link extraction against the effective URL and
+indexing-error propagation. A history return is attempted only when the click
+actually changed the document, and it is verified against the parent URL.
+
+There are deliberate limitations. A click cannot be replayed automatically to
+satisfy a validation retry. The generic browser setup routine navigates to
+`about:blank`, so it is not rerun between a parent page and an anchor click;
+session-level setup and configured identity refresh keep their existing
+semantics. A hook installed after a click cannot capture requests issued before
+it was installed. These limitations are recorded rather than hidden by a second
+navigation or a synthetic click.
+
+
 
 Two existing crawler policies can be overridden for one source through
 `custom.crawler`:

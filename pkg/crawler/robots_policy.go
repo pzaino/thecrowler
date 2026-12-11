@@ -1002,12 +1002,12 @@ func resolveRightClickDestination(wd vdi.WebDriver, rawHref string) (string, err
 		return "", errors.New("WebDriver is nil")
 	}
 	script := `
-		(function(href) {
-			var link = document.querySelector('a[href="' + href + '"]');
+		(function(selector) {
+			var link = document.querySelector(selector);
 			return link ? link.href : null;
 		})(arguments[0]);
 	`
-	value, err := wd.ExecuteScript(script, []interface{}{rawHref})
+	value, err := wd.ExecuteScript(script, []interface{}{linkHrefCSSSelector(rawHref)})
 	if err != nil {
 		return "", err
 	}

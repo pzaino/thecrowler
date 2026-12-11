@@ -138,6 +138,7 @@ type PageInfo struct {
 	ScrapedData             []ScrapedItem                    `json:"scraped_data"`               // The scraped data from the web page.
 	Links                   []LinkItem                       `json:"links"`                      // The links found in the web page.
 	PerfInfo                PerformanceLog                   `json:"performance"`                // The performance information of the web page.
+	DocumentOutcome         *DocumentOutcome                 `json:"document_outcome,omitempty"` // The bounded main-document outcome for this navigation.
 	DetectedTech            map[string]detect.DetectedEntity `json:"detected_tech"`              // The detected technologies of the web page.
 	ExtDetectionResults     []map[string]interface{}         `json:"external_detection_results"` // The results of the external detection tools.
 	CollectedSessionCookies map[string]interface{}           `json:"collected_session_cookies"`  // The session cookies collected from the web page.
@@ -147,14 +148,34 @@ type PageInfo struct {
 
 // WebObjectDetails represents the details of a web object.
 type WebObjectDetails struct {
-	ScrapedData  ScrapedItem                      `json:"scraped_data"`  // The scraped data from the web page.
-	Links        []string                         `json:"links"`         // The links found in the web page.
-	PerfInfo     PerformanceLog                   `json:"performance"`   // The performance information of the web page.
-	DetectedTech map[string]detect.DetectedEntity `json:"detected_tech"` // The detected technologies of the web page.
+	ScrapedData     ScrapedItem                      `json:"scraped_data"`               // The scraped data from the web page.
+	Links           []string                         `json:"links"`                      // The links found in the web page.
+	PerfInfo        PerformanceLog                   `json:"performance"`                // The performance information of the web page.
+	DocumentOutcome *DocumentOutcome                 `json:"document_outcome,omitempty"` // Main-document outcome, when known.
+	DetectedTech    map[string]detect.DetectedEntity `json:"detected_tech"`              // The detected technologies of the web page.
 }
 
 // ScrapedItem represents a single scraped item.
 type ScrapedItem map[string]interface{}
+
+// DocumentOutcome is the bounded main-document outcome observed for one
+// navigation. HTTPStatus is zero and HTTPStatusKnown false when telemetry did
+// not prove a response status; unknown is never treated as HTTP 200.
+type DocumentOutcome struct {
+	RequestedURL     string `json:"requested_url"`
+	EffectiveURL     string `json:"effective_url"`
+	ObservedURL      string `json:"observed_url,omitempty"`
+	HTTPStatus       int    `json:"http_status,omitempty"`
+	HTTPStatusKnown  bool   `json:"http_status_known"`
+	StatusText       string `json:"status_text,omitempty"`
+	ContentType      string `json:"content_type,omitempty"`
+	ServerHeader     string `json:"server_header,omitempty"`
+	Redirects        int    `json:"redirects,omitempty"`
+	TransportFailure string `json:"transport_failure,omitempty"`
+	Evidence         string `json:"evidence,omitempty"`
+	Validation       string `json:"validation,omitempty"`
+	ValidationReason string `json:"validation_reason,omitempty"`
+}
 
 // PerformanceLog represents the performance log of a web page.
 type PerformanceLog struct {
@@ -180,10 +201,16 @@ type LogMessage struct {
 
 // LogParams represents the parameters of a log message
 type LogParams struct {
-	RequestInfo  LogRequestInfo  `json:"request"`        // The extra information of the request.
-	ResponseInfo LogResponseInfo `json:"response"`       // The extra information of the response.
-	TimeStamp    float64         `json:"timestamp"`      // The timestamp of the log message.
-	Type         string          `json:"type,omitempty"` // The type of the log message.
+	RequestInfo   LogRequestInfo  `json:"request"`                 // The extra information of the request.
+	ResponseInfo  LogResponseInfo `json:"response"`                // The extra information of the response.
+	TimeStamp     float64         `json:"timestamp"`               // The timestamp of the log message.
+	Type          string          `json:"type,omitempty"`          // The type of the log message.
+	FrameID       string          `json:"frameId,omitempty"`       // The top-level/iframe frame identity.
+	LoaderID      string          `json:"loaderId,omitempty"`      // The document loader identity.
+	RequestID     string          `json:"requestId,omitempty"`     // The network request identity.
+	ErrorText     string          `json:"errorText,omitempty"`     // Network.loadingFailed error category.
+	BlockedReason string          `json:"blockedReason,omitempty"` // Network.loadingFailed block reason.
+	Canceled      bool            `json:"canceled,omitempty"`      // Network.loadingFailed cancellation flag.
 }
 
 // LogResponseInfo represents additional information about a response in network logs.
@@ -320,6 +347,10 @@ type LinkItem struct {
 	PageLevel int    `json:"level"`
 	Link      string `json:"link"`
 	ElementID string `json:"element_id"`
+	// ResolvedLink is the standards-resolved absolute destination used for
+	// admission, navigation and duplicate checks. Link remains the raw href for
+	// element lookup and discovery provenance.
+	ResolvedLink string `json:"-"`
 }
 
 var (

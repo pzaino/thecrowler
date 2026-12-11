@@ -79,10 +79,9 @@ func setupBrowserForPurpose(wd vdi.WebDriver, ctx *ProcessContext, purpose urlLo
 			ReinforceBrowserSettings: true,
 		})
 		if err != nil {
-			cmn.DebugMsg(cmn.DbgLvlError, "setting up browser session: %v", err)
-		} else {
-			ctx.markGenericBrowserSetupComplete(wd)
+			return fmt.Errorf("setting up browser session: %w", err)
 		}
+		ctx.markGenericBrowserSetupComplete(wd)
 	}
 
 	// Block URLs if any (URLs firewall)
@@ -165,11 +164,14 @@ func waitForDomComplete(wd vdi.WebDriver, timeout time.Duration) error {
 	return browser.WaitForDOMReady(context.Background(), wd, timeout, 200*time.Millisecond)
 }
 
-func getWithTimeout(wd *vdi.WebDriver, url string, timeout time.Duration) error {
+func getWithTimeout(ctx context.Context, wd *vdi.WebDriver, url string, timeout time.Duration) error {
 	if wd == nil {
 		return errors.New("[critical] WebDriver is nil")
 	}
-	if err := browser.Navigate(context.Background(), *wd, url, timeout); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := browser.Navigate(ctx, *wd, url, timeout); err != nil {
 		return fmt.Errorf("[critical] %w", err)
 	}
 	return nil

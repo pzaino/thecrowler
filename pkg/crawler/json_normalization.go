@@ -61,6 +61,8 @@ func prepareJSONValue(v any) any {
 		return cleanJSONString(value)
 	case []byte:
 		return cleanJSONString(string(value))
+	case json.Number:
+		return value
 	case json.RawMessage:
 		if decoded, ok := decodeJSONDocument(string(value)); ok {
 			return prepareJSONValue(decoded)
@@ -114,6 +116,9 @@ func prepareReflectedJSONValue(value reflect.Value) any {
 		}
 		return prepareJSONValue(value.Elem().Interface())
 	case reflect.String:
+		if number, ok := value.Interface().(json.Number); ok {
+			return number
+		}
 		return cleanJSONString(value.String())
 	case reflect.Float32, reflect.Float64:
 		number := value.Float()

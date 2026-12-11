@@ -283,3 +283,30 @@ func assertCleanupAndRelease(t *testing.T, driver *fakeDriver, lease *fakeLease)
 		t.Fatalf("release count = %d, want 1", lease.releaseCount())
 	}
 }
+
+func TestNavigateTimeoutIsUncertain(t *testing.T) {
+	driver := &fakeDriver{blockUntilDone: true}
+	err := Navigate(context.Background(), driver, "https://example.test/slow", 20*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected timeout")
+	}
+	if !errors.Is(err, ErrNavigationUncertain) {
+		t.Fatalf("error = %v, want ErrNavigationUncertain", err)
+	}
+	if !strings.Contains(err.Error(), "navigation timeout") {
+		t.Fatalf("error lost timeout context: %v", err)
+	}
+}
+
+func TestNavigateContextCancellationIsUncertain(t *testing.T) {
+	driver := &fakeDriver{blockUntilDone: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := Navigate(ctx, driver, "https://example.test/slow", time.Second)
+	if err == nil {
+		t.Fatal("expected cancellation")
+	}
+	if !errors.Is(err, ErrNavigationUncertain) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want cancellation and ErrNavigationUncertain", err)
+	}
+}

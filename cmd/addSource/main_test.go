@@ -404,3 +404,34 @@ func TestInsertSourceQueryPatternIsValid(t *testing.T) {
 		t.Fatalf("insertSourceQuery is invalid: %v", err)
 	}
 }
+
+func TestGetSourceConfigPreservesLoadValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "source.json")
+	content := []byte(`{
+		"version":"1.0",
+		"format_version":"1.0",
+		"source_name":"cli-load-validation",
+		"crawling_config":{
+			"site":"https://example.test/",
+			"source_type":"website",
+			"load_validation":{"groups":[{"url_pattern":".*","validations":[{"dom_checks":[{"selector":"#ready"}]}],"on_fail":"skip"}]}
+		}
+	}`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := getSourceConfig(path)
+	if err != nil {
+		t.Fatalf("getSourceConfig: %v", err)
+	}
+	if raw == nil || !regexp.MustCompile(`"load_validation"`).Match(*raw) {
+		t.Fatalf("load_validation lost from CLI raw config: %s", string(*raw))
+	}
+	var decoded cfg.SourceConfig
+	if err := json.Unmarshal(*raw, &decoded); err != nil {
+		t.Fatalf("decode raw config: %v", err)
+	}
+	if decoded.CrawlingConfig.LoadValidation == nil {
+		t.Fatal("typed CLI config lost load_validation")
+	}
+}

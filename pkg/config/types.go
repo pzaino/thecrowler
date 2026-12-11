@@ -1140,6 +1140,54 @@ type CrawlingConfig struct {
 	// It is only meaningful for browser-backed sources; email and network-only
 	// sources are rejected when it is true. A JSON null is rejected.
 	StickySession *bool `json:"sticky_session,omitempty" yaml:"sticky_session,omitempty"`
+	// LoadValidation is the source-scoped page-load validation policy. It is
+	// intentionally typed here rather than left in the crawler's private
+	// structs: the API, CLI and stored source document all share this contract,
+	// and leaving it untyped silently dropped the field during API round trips.
+	LoadValidation *LoadValidationConfig `json:"load_validation,omitempty" yaml:"load_validation,omitempty"`
+}
+
+// LoadValidationConfig is the source-scoped page-load validation document.
+// Its shape mirrors the source configuration schema.
+type LoadValidationConfig struct {
+	Groups []LoadValidationGroup `json:"groups" yaml:"groups"`
+}
+
+// LoadValidationGroup selects the documents one validation policy applies to.
+type LoadValidationGroup struct {
+	URLPattern  string           `json:"url_pattern" yaml:"url_pattern"`
+	Scope       string           `json:"scope,omitempty" yaml:"scope,omitempty"`
+	Validations []LoadValidation `json:"validations" yaml:"validations"`
+	// AnyValidationSatisfies controls OR/AND across validations. nil and true
+	// preserve the historical OR behaviour; false requires every validation to
+	// pass.
+	AnyValidationSatisfies *bool  `json:"any_validation_satisfies,omitempty" yaml:"any_validation_satisfies,omitempty"`
+	OnFail                 string `json:"on_fail,omitempty" yaml:"on_fail,omitempty"`
+	MaxRetries             int    `json:"max_retries,omitempty" yaml:"max_retries,omitempty"`
+}
+
+// LoadValidation is one set of DOM checks within a group.
+type LoadValidation struct {
+	DOMChecks         []LoadValidationDOMCheck `json:"dom_checks" yaml:"dom_checks"`
+	AllChecksMustPass bool                     `json:"all_checks_must_pass,omitempty" yaml:"all_checks_must_pass,omitempty"`
+	OnFail            string                   `json:"on_fail,omitempty" yaml:"on_fail,omitempty"`
+	MaxRetries        int                      `json:"max_retries,omitempty" yaml:"max_retries,omitempty"`
+}
+
+// LoadValidationDOMCheck selects elements and optionally applies conditions.
+type LoadValidationDOMCheck struct {
+	Selector   string                       `json:"selector" yaml:"selector"`
+	Timeout    string                       `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Conditions []LoadValidationDOMCondition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+}
+
+// LoadValidationDOMCondition is one ANY-of condition over the selected nodes.
+type LoadValidationDOMCondition struct {
+	Type      string `json:"type" yaml:"type"`
+	Attribute string `json:"attribute,omitempty" yaml:"attribute,omitempty"`
+	Pattern   string `json:"pattern,omitempty" yaml:"pattern,omitempty"`
+	MinCount  *int   `json:"min_count,omitempty" yaml:"min_count,omitempty"`
+	MaxCount  *int   `json:"max_count,omitempty" yaml:"max_count,omitempty"`
 }
 
 // UnmarshalJSON decodes a crawling configuration and enforces the documented
@@ -1163,6 +1211,7 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 		EnforceFinalURLScope json.RawMessage `json:"enforce_final_url_scope"`
 		CheckForRobots       json.RawMessage `json:"check_for_robots"`
 		StickySession        json.RawMessage `json:"sticky_session"`
+		LoadValidation       json.RawMessage `json:"load_validation"`
 	}{plain: (*plain)(c)}
 
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -1189,6 +1238,17 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	var loadValidation *LoadValidationConfig
+	if len(aux.LoadValidation) > 0 {
+		if strings.TrimSpace(string(aux.LoadValidation)) == "null" {
+			return fmt.Errorf("crawling_config.load_validation must be an object; null is not accepted (omit the key to disable validation)")
+		}
+		var decoded LoadValidationConfig
+		if err := json.Unmarshal(aux.LoadValidation, &decoded); err != nil {
+			return fmt.Errorf("crawling_config.load_validation: %w", err)
+		}
+		loadValidation = &decoded
+	}
 	// The embedded alias never receives these keys: the outer fields have the
 	// same JSON names at a shallower depth and therefore win the decoder's
 	// conflict resolution.
@@ -1197,6 +1257,7 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	c.EnforceFinalURLScope = enforceFinalURLScope
 	c.CheckForRobots = checkForRobots
 	c.StickySession = stickySession
+	c.LoadValidation = loadValidation
 	return nil
 }
 
@@ -1226,7 +1287,8 @@ func parseOptionalStrictBool(raw json.RawMessage, field string) (*bool, error) {
 func (c CrawlingConfig) IsEmpty() bool {
 	return c.Site == "" && c.URLReferrer == "" && len(c.AlternativeLinks) == 0 &&
 		c.RetriesOnRedirect == 0 && len(c.UnwantedURLs) == 0 && c.SourceType == "" &&
-		c.Proxy == "" && c.EnforceFinalURLScope == nil && c.CheckForRobots == nil && c.StickySession == nil
+		c.Proxy == "" && c.EnforceFinalURLScope == nil && c.CheckForRobots == nil && c.StickySession == nil &&
+		c.LoadValidation == nil
 }
 
 // RuleParameters contains Source-scoped parameters available to CROWler rules.

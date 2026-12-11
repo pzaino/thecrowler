@@ -61,7 +61,14 @@ func Setup(ctx context.Context, wd vdi.WebDriver, opts SetupOptions) error {
 		initialURL = "about:blank"
 	}
 	var setupErr error
-	setupErr = errors.Join(setupErr, wrapError("load initial page", Navigate(ctx, wd, initialURL, defaultNavigationTimeout)))
+	navErr := Navigate(ctx, wd, initialURL, defaultNavigationTimeout)
+	setupErr = errors.Join(setupErr, wrapError("load initial page", navErr))
+	if navErr != nil {
+		// A failed or uncertain navigation cannot be followed by more browser
+		// commands on the same session. The caller decides whether to retry or
+		// quarantine.
+		return setupErr
+	}
 	if opts.SetGPUPatch {
 		setupErr = errors.Join(setupErr, wrapError("apply GPU patch", vdi.GPUPatch(wd)))
 	}
@@ -70,6 +77,12 @@ func Setup(ctx context.Context, wd vdi.WebDriver, opts SetupOptions) error {
 	}
 	return setupErr
 }
+
+// ErrNavigationUncertain reports that a navigation command was started but its
+// completion could not be proven within the caller's bound. The session must
+// not be reused for another command until it has been safely terminated or
+// quarantined.
+var ErrNavigationUncertain = errors.New("navigation outcome uncertain")
 
 // Navigate loads url and returns when WebDriver finishes, the timeout expires,
 // or ctx is canceled.
@@ -102,9 +115,9 @@ func Navigate(ctx context.Context, wd vdi.WebDriver, url string, timeout time.Du
 		}
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("browser: navigation canceled: %w", errors.Join(ctx.Err(), ErrNavigationUncertain))
 	case <-timer.C:
-		return fmt.Errorf("browser: navigation timeout after %s for URL %s", timeout, url)
+		return fmt.Errorf("browser: navigation timeout after %s for URL %s: %w", timeout, url, ErrNavigationUncertain)
 	}
 }
 
