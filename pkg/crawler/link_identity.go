@@ -67,10 +67,17 @@ func documentBaseURL(documentURL string, doc *goquery.Document) string {
 		return documentURL
 	}
 	parsed, err := url.Parse(resolved)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || parsed.Host == "" {
 		return documentURL
 	}
-	return resolved
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return resolved
+	default:
+		// The HTML base URL contract is HTTP(S)-only. A base such as ftp://
+		// must not retarget ordinary HTML link resolution.
+		return documentURL
+	}
 }
 
 // crawlDestination returns the absolute destination used for admission,

@@ -60,8 +60,12 @@ var (
 )
 
 var (
-	errCrawlFenced  = errors.New("source crawl fence lost")
-	errCrawlTimeout = errors.New("timeout during crawling")
+	errCrawlFenced        = errors.New("source crawl fence lost")
+	errCrawlTimeout       = errors.New("timeout during crawling")
+	errSessionQuarantined = errors.New("crawl session is quarantined")
+	errClickNoNavigation  = errors.New("click did not navigate")
+	errClickSameDocument  = errors.New("click is a same-document transition")
+	errClickNewWindow     = errors.New("click opened a new browser window")
 	// errIndexingFailure marks a page-indexing error. Fenced crawls treat it
 	// as a failed crawl because a page that was not persisted cannot support a
 	// truthful completed result. Legacy behaviour is unchanged.
@@ -131,6 +135,53 @@ func (ctx *ProcessContext) quarantineSession(reason string) {
 		cmn.DebugMsg(cmn.DbgLvlError,
 			"quarantining VDI session for source %d: %s", ctx.source.ID, reason)
 	})
+}
+
+// quarantineUnsettledSession records that a remote browser command may still be
+// active. It is deliberately stronger than ordinary worker-quiescence
+// quarantine: no worker may issue another command on this session.
+func (ctx *ProcessContext) quarantineUnsettledSession(reason string) {
+	if ctx == nil {
+		return
+	}
+	ctx.sessionUnsettledRemote.Store(true)
+	ctx.quarantineSession(reason)
+}
+
+func (ctx *ProcessContext) sessionHasUnsettledRemoteOperation() bool {
+	return ctx != nil && ctx.sessionUnsettledRemote.Load()
+}
+
+// requireSessionCommand rejects any browser operation after the session has
+// been quarantined. The returned error is terminal for the worker so another
+// worker cannot acquire the operation lock and continue on the same browser.
+func (ctx *ProcessContext) requireSessionCommand() error {
+	if ctx == nil || !ctx.sessionIsQuarantined() {
+		return nil
+	}
+	detail := "session quarantined"
+	if ctx.sessionHasUnsettledRemoteOperation() {
+		detail = "session has an unsettled remote browser operation"
+	}
+	return fmt.Errorf("%s %s: %w", errCriticalError, detail, errSessionQuarantined)
+}
+
+// QuarantineUnsettledSession is the narrow release-path interface for an
+// ambiguous browser termination.
+func (ctx *ProcessContext) QuarantineUnsettledSession(reason string) {
+	ctx.quarantineUnsettledSession(reason)
+}
+
+// VDITerminationVerified reports whether a previous VDI termination attempt
+// was proven successful. It is deliberately narrower than "cleanup attempted".
+func (ctx *ProcessContext) VDITerminationVerified() bool {
+	return ctx != nil && ctx.vdiTerminationVerified.Load()
+}
+
+func (ctx *ProcessContext) MarkVDITerminationVerified() {
+	if ctx != nil {
+		ctx.vdiTerminationVerified.Store(true)
+	}
 }
 
 func (ctx *ProcessContext) sessionIsQuarantined() bool {

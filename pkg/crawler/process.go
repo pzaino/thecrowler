@@ -18,6 +18,8 @@ package crawler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,51 +44,53 @@ import (
 // It's used to pass data between functions and goroutines and holds the
 // DB index of the source page after it's indexed.
 type ProcessContext struct {
-	pStatus              int                       // Process status indicator (0=running, 1=stopped, 2=paused)
-	SelID                int                       // The Selenium ID
-	SelInstance          vdi.SeleniumInstance      // The Selenium instance
-	WG                   *sync.WaitGroup           // The Caller's WaitGroup
-	fpIdx                uint64                    // The index of the source page after it's indexed
-	config               cfg.Config                // The configuration object (from the config package)
-	db                   *cdb.Handler              // The database handler
-	wd                   vdi.WebDriver             // The Selenium WebDriver
-	linksMutex           sync.Mutex                // Mutex to protect the newLinks slice
-	newLinks             []LinkItem                // The new links found during the crawling process
-	source               *cdb.Source               // The source to crawl
-	srcCfg               map[string]interface{}    // Will store the source Config in an Unmarshaled format
-	enforceFinalURLScope bool                      // Source opted into final-document scope acceptance
-	compiledUURLs        map[string]*regexp.Regexp // Compiled regex patterns for unwanted URLs
-	wg                   sync.WaitGroup            // WaitGroup to wait for all page workers to finish
-	wgNetInfo            sync.WaitGroup            // WaitGroup to wait for network info to finish
-	sel                  *vdi.Pool                 // The Selenium instances channel (sel *chan vdi.SeleniumInstance)
-	ni                   *neti.NetInfo             // The network information of the web page
-	hi                   *httpi.HTTPDetails        // The HTTP header information of the web page
-	re                   *rules.RuleEngine         // The rule engine
-	getURLMutex          sync.Mutex                // Mutex to protect the getURLContent function
-	accessVDIMutex       sync.Mutex                // Mutex to protect access to the VDI instance
-	closeSession         sync.Mutex                // Mutex to protect the closeSession function
-	crawlCtx             context.Context           // Fenced crawl cancellation context
-	crawlCancel          context.CancelFunc        // Cancels crawlCtx on shutdown or fence loss
-	crawlAbortOnce       sync.Once                 // Ensures the abort reason is recorded once
-	crawlAbortReason     atomic.Value              // Stable reason for crawl cancellation
-	sourceCrawl          SourceCrawlCoordinator    // Optional fenced attempt handoff
-	quarantineOnce       sync.Once                 // Ensures a session is quarantined once
-	sessionQuarantined   atomic.Bool               // Session must not be released by the finalizer
-	sessionFinalized     bool                      // closeSession completed exactly once
-	visitedLinks         map[string]bool           // Map to keep track of visited links
-	userURLPatterns      []string                  // User-defined URL patterns
-	userURLBlockPatterns []string                  // User-defined URL block patterns
-	Status               *Status                   // Status of the crawling process
-	CollectedCookies     map[string]interface{}    // Collected cookies
-	VDIReturned          bool                      // Flag to indicate if the VDI instance was returned
-	SelClosed            bool                      // Flag to indicate if the Selenium instance was closed
-	VDIOperationMutex    sync.Mutex                // Mutex to protect the VDI operations
-	RefreshCrawlingTimer func()                    // Function to refresh the crawling timer
-	ruleCallState        *ruleCallRuntimeState     // Runtime guardrails for plugin/agent rule calls
-	crowlerMeta          CrowlerMeta               // Shared metadata document for the current source/link
-	performanceLogs      performanceLogStore       // Temporary Perf Log storage per page
-	currentDocument      *DocumentOutcome          // Main-document outcome for the current navigation
-	currentDocumentMu    sync.Mutex                // Guards currentDocument
+	pStatus                int                       // Process status indicator (0=running, 1=stopped, 2=paused)
+	SelID                  int                       // The Selenium ID
+	SelInstance            vdi.SeleniumInstance      // The Selenium instance
+	WG                     *sync.WaitGroup           // The Caller's WaitGroup
+	fpIdx                  uint64                    // The index of the source page after it's indexed
+	config                 cfg.Config                // The configuration object (from the config package)
+	db                     *cdb.Handler              // The database handler
+	wd                     vdi.WebDriver             // The Selenium WebDriver
+	linksMutex             sync.Mutex                // Mutex to protect the newLinks slice
+	newLinks               []LinkItem                // The new links found during the crawling process
+	source                 *cdb.Source               // The source to crawl
+	srcCfg                 map[string]interface{}    // Will store the source Config in an Unmarshaled format
+	enforceFinalURLScope   bool                      // Source opted into final-document scope acceptance
+	compiledUURLs          map[string]*regexp.Regexp // Compiled regex patterns for unwanted URLs
+	wg                     sync.WaitGroup            // WaitGroup to wait for all page workers to finish
+	wgNetInfo              sync.WaitGroup            // WaitGroup to wait for network info to finish
+	sel                    *vdi.Pool                 // The Selenium instances channel (sel *chan vdi.SeleniumInstance)
+	ni                     *neti.NetInfo             // The network information of the web page
+	hi                     *httpi.HTTPDetails        // The HTTP header information of the web page
+	re                     *rules.RuleEngine         // The rule engine
+	getURLMutex            sync.Mutex                // Mutex to protect the getURLContent function
+	accessVDIMutex         sync.Mutex                // Mutex to protect access to the VDI instance
+	closeSession           sync.Mutex                // Mutex to protect the closeSession function
+	crawlCtx               context.Context           // Fenced crawl cancellation context
+	crawlCancel            context.CancelFunc        // Cancels crawlCtx on shutdown or fence loss
+	crawlAbortOnce         sync.Once                 // Ensures the abort reason is recorded once
+	crawlAbortReason       atomic.Value              // Stable reason for crawl cancellation
+	sourceCrawl            SourceCrawlCoordinator    // Optional fenced attempt handoff
+	quarantineOnce         sync.Once                 // Ensures a session is quarantined once
+	sessionQuarantined     atomic.Bool               // Session must not be released by the finalizer
+	sessionUnsettledRemote atomic.Bool               // A remote browser command may still be active
+	vdiTerminationVerified atomic.Bool               // VDI session termination was proven
+	sessionFinalized       bool                      // closeSession completed exactly once
+	visitedLinks           map[string]bool           // Map to keep track of visited links
+	userURLPatterns        []string                  // User-defined URL patterns
+	userURLBlockPatterns   []string                  // User-defined URL block patterns
+	Status                 *Status                   // Status of the crawling process
+	CollectedCookies       map[string]interface{}    // Collected cookies
+	VDIReturned            bool                      // Flag to indicate if the VDI instance was returned
+	SelClosed              bool                      // Flag to indicate if the Selenium instance was closed
+	VDIOperationMutex      sync.Mutex                // Mutex to protect the VDI operations
+	RefreshCrawlingTimer   func()                    // Function to refresh the crawling timer
+	ruleCallState          *ruleCallRuntimeState     // Runtime guardrails for plugin/agent rule calls
+	crowlerMeta            CrowlerMeta               // Shared metadata document for the current source/link
+	performanceLogs        performanceLogStore       // Temporary Perf Log storage per page
+	currentDocument        *DocumentOutcome          // Main-document outcome for the current navigation
+	currentDocumentMu      sync.Mutex                // Guards currentDocument
 
 	// browserSetupSessionID records the WebDriver session whose generic
 	// browser setup completed successfully. It is only used when the effective
@@ -123,14 +127,21 @@ type ProcessContext struct {
 	robotsFetch    func(*ProcessContext, string, string) (robotsFetchOutcome, error)
 }
 
+const performanceLogSeenLimit = 16384
+
 type performanceLogStore struct {
-	mu      sync.Mutex
-	entries []log.Message
-	seen    map[string]struct{}
+	mu        sync.Mutex
+	entries   []log.Message
+	seen      map[string]struct{}
+	seenOrder []string
 }
 
+// performanceLogKey stores a compact digest instead of the complete event
+// message. The full JSON can be large; retaining it for every event would make
+// deduplication memory grow with the entire source crawl.
 func performanceLogKey(entry log.Message) string {
-	return entry.Timestamp.UTC().Format(time.RFC3339Nano) + "|" + string(entry.Level) + "|" + entry.Message
+	sum := sha256.Sum256([]byte(entry.Timestamp.UTC().Format(time.RFC3339Nano) + "|" + string(entry.Level) + "|" + entry.Message))
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *performanceLogStore) appendUnique(entries []log.Message) {
@@ -142,7 +153,13 @@ func (s *performanceLogStore) appendUnique(entries []log.Message) {
 		if _, exists := s.seen[key]; exists {
 			continue
 		}
+		for len(s.seen) >= performanceLogSeenLimit && len(s.seenOrder) > 0 {
+			oldest := s.seenOrder[0]
+			s.seenOrder = s.seenOrder[1:]
+			delete(s.seen, oldest)
+		}
 		s.seen[key] = struct{}{}
+		s.seenOrder = append(s.seenOrder, key)
 		s.entries = append(s.entries, entry)
 	}
 }

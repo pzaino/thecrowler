@@ -50,6 +50,7 @@ const (
 // ValidationStatus is a pure decision object. No reloads, no logs here.
 type ValidationStatus struct {
 	Valid      bool             // true when the page is considered valid per rules
+	Configured bool             // true when a validation group matched this document
 	Action     ValidationAction // action to take if not Valid (or special case log_only)
 	RetryKey   string           // stable key for per-rule retry budget (e.g. "g0.v2" or "g1")
 	MaxRetries int              // per-rule retry budget to honor when Action=retry
@@ -128,6 +129,7 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 		if gre != nil || !re.MatchString(curURL) {
 			continue
 		}
+		st.Configured = true
 
 		anySatisfies := g.AnyValidationSatisfies == nil || *g.AnyValidationSatisfies
 		var pendingRetry *ValidationStatus
@@ -149,6 +151,7 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 				if strings.EqualFold(v.OnFail, "retry") && v.MaxRetries > 0 && pendingRetry == nil {
 					pendingRetry = &ValidationStatus{
 						Valid:      false,
+						Configured: true,
 						Action:     VARetry,
 						RetryKey:   fmt.Sprintf("g%d.v%d", gIdx, vIdx),
 						MaxRetries: v.MaxRetries,
@@ -202,23 +205,24 @@ func ApplyLoadValidation(ctx *ProcessContext, wd *vdi.WebDriver, level int) (Val
 			if g.MaxRetries > 0 {
 				return ValidationStatus{
 					Valid:      false,
+					Configured: true,
 					Action:     VARetry,
 					RetryKey:   fmt.Sprintf("g%d", gIdx),
 					MaxRetries: g.MaxRetries,
 					Reason:     "group retry",
 				}, nil
 			}
-			return ValidationStatus{Valid: false, Action: VANone, Reason: "group retry without budget"}, nil
+			return ValidationStatus{Valid: false, Configured: true, Action: VANone, Reason: "group retry without budget"}, nil
 		case "skip":
-			return ValidationStatus{Valid: false, Action: VASkip}, nil
+			return ValidationStatus{Valid: false, Configured: true, Action: VASkip}, nil
 		case "log_only":
 			// Caller logs once, then proceeds as valid.
-			return ValidationStatus{Valid: true, Action: VALogOnly}, nil
+			return ValidationStatus{Valid: true, Configured: true, Action: VALogOnly}, nil
 		case "mark_invalid":
-			return ValidationStatus{Valid: false, Action: VAFail}, nil
+			return ValidationStatus{Valid: false, Configured: true, Action: VAFail}, nil
 		default:
 			// No explicit action: let the caller's general retry policy decide.
-			return ValidationStatus{Valid: false, Action: VANone}, nil
+			return ValidationStatus{Valid: false, Configured: true, Action: VANone}, nil
 		}
 	}
 

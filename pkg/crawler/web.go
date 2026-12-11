@@ -891,6 +891,9 @@ func getCookies(ctx *ProcessContext, wd *vdi.WebDriver) error {
 		// If the VDI session is returned, stop the process
 		return nil
 	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return err
+	}
 	if wd == nil || *wd == nil {
 		return errors.New("WebDriver is nil, cannot get cookies")
 	}
@@ -918,6 +921,9 @@ func (ctx *ProcessContext) tryAlternativeLinksLocked(
 	origErr error,
 ) (vdi.WebDriver, string, error) {
 	if err := ctx.checkCrawlFence(); err != nil {
+		return nil, "", err
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
 		return nil, "", err
 	}
 
@@ -985,6 +991,9 @@ func (ctx *ProcessContext) crawlInitialURLVDI(wid string) (*PageInfo, string, st
 	ctx.getURLMutex.Lock()
 	defer ctx.getURLMutex.Unlock()
 	if err := ctx.checkCrawlFence(); err != nil {
+		return nil, "", "", nil, err
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
 		return nil, "", "", nil, err
 	}
 
@@ -1246,6 +1255,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 	if err := ctx.checkCrawlFence(); err != nil {
 		return wd, "", err
 	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return wd, "", err
+	}
 	//ctx.accessVDIMutex.Lock() // Allow 1 worker per session	at the time
 	//defer ctx.accessVDIMutex.Unlock()
 
@@ -1330,7 +1342,11 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 	validationRetryBudget := make(map[string]int)
 	ctx.Status.LastRetry.Store(0)
 	ctx.clearPerformanceLogs() // Clear performance logs before navigation
+	documentAccepted := false
 	for retries := 0; retries <= maxRetries; retries++ {
+		if err := ctx.requireSessionCommand(); err != nil {
+			return nil, "", err
+		}
 		if ctx.VDIReturned {
 			// If the VDI session is returned, return the WebDriver
 			return wd, "", nil
@@ -1400,7 +1416,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if serr := setupBrowserForPurpose(wd, ctx, purpose); serr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "[DEBUG-Worker] %s: browser setup failed for %s: %v", id, url, serr)
 			if errors.Is(serr, browser.ErrNavigationUncertain) {
-				ctx.quarantineSession("browser setup outcome uncertain")
+				ctx.quarantineUnsettledSession("browser setup outcome uncertain")
 				return nil, "", fmt.Errorf("%s browser setup outcome uncertain for %s: %w", errCriticalError, url, serr)
 			}
 			if retries >= maxRetries {
@@ -1420,7 +1436,6 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			ctx.RefreshCrawlingTimer()
 		}
 
-		PageLoadOk := false
 		ctx.Status.LastRetry.Add(1) // Increment the report retry count
 		// Start a clean navigation evidence boundary after all setup and
 		// optional warm-up work, so the outcome belongs to the target document.
@@ -1431,7 +1446,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				// The outstanding Get cannot be cancelled or proven complete.
 				// Do not issue another browser command (including log
 				// ingestion) on this session; quarantine it instead.
-				ctx.quarantineSession("navigation outcome uncertain")
+				ctx.quarantineUnsettledSession("navigation outcome uncertain")
 				return nil, "", fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, err)
 			}
 			// Log Navigation error first:
@@ -1464,7 +1479,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				// never navigate on a partially configured identity.
 				if serr := setupBrowserForPurpose(wd, ctx, purpose); serr != nil {
 					if errors.Is(serr, browser.ErrNavigationUncertain) {
-						ctx.quarantineSession("browser setup outcome uncertain")
+						ctx.quarantineUnsettledSession("browser setup outcome uncertain")
 						return nil, "", fmt.Errorf("%s browser setup outcome uncertain for %s: %w", errCriticalError, url, serr)
 					}
 					return nil, "", fmt.Errorf("[critical] failed browser setup for %s after session recreation: %w", url, serr)
@@ -1477,7 +1492,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				err := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout)
 				if err != nil {
 					if errors.Is(err, browser.ErrNavigationUncertain) {
-						ctx.quarantineSession("navigation outcome uncertain")
+						ctx.quarantineUnsettledSession("navigation outcome uncertain")
 						return nil, "", fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, err)
 					}
 					details := map[string]any{
@@ -1588,8 +1603,6 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Retrying navigation to %s (%d/%d)", id, url, retries+1, maxRetries)
 			continue
 		}
-		PageLoadOk = true
-
 		// Opt-in final-document scope acceptance. A browser-managed redirect
 		// may have landed outside the source's restriction/url_patterns even
 		// though the requested URL was admitted. This is an acceptance check,
@@ -1628,7 +1641,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			if status.Action == VALogOnly {
 				cmn.DebugMsg(cmn.DbgLvlWarn, "[DEBUG-Worker] %s: load_validation -> log_only for URL %s", id, url)
 			}
-			PageLoadOk = true
+			documentAccepted = true
 		} else {
 			switch status.Action {
 			case VARetry:
@@ -1662,7 +1675,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			}
 		}
 		// Page validation returned Ok
-		if PageLoadOk {
+		if documentAccepted {
 			break
 		}
 
@@ -1670,6 +1683,16 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			return nil, "", fmt.Errorf("failed to navigate to %s after %d retries", url, maxRetries)
 		}
 		cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Retrying navigation to %s (%d/%d)", id, url, retries+1, maxRetries)
+	}
+	if !documentAccepted {
+		return nil, "", fmt.Errorf("navigation to %s ended without an accepted document", url)
+	}
+
+	// Action Rules may have changed the effective document. Refresh the
+	// outcome against the final URL; validation is marked not applicable if
+	// the document changed rather than being attributed to the new one.
+	if finalURL, finalErr := wd.CurrentURL(); finalErr == nil {
+		ctx.refreshDocumentOutcomeAfterActions(url, finalURL)
 	}
 
 	// Get Session Cookies
@@ -1759,6 +1782,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if err := processCtx.checkCrawlFence(); err != nil {
 		return err
 	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
 	if processCtx.wd == nil || processCtx.VDIReturned {
 		// If the VDI has returned, stop the worker
 		return nil
@@ -1790,6 +1816,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 			processCtx.quarantineSession("right-click parent session unavailable")
 			return fmt.Errorf("%s WebDriver session unavailable: %w", errCriticalError, err)
 		}
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
 	}
 
 	destination := strings.TrimSpace(url.ResolvedLink)
@@ -1834,6 +1863,14 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		})(arguments[0]);
 	`
 
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
+	windowBefore := safeWindowHandle(processCtx.wd)
+	handlesBefore := safeWindowHandles(processCtx.wd)
 	processCtx.beginPageNavigationEvidence()
 	result, err := processCtx.wd.ExecuteScript(jsScript, []interface{}{linkHrefCSSSelector(url.Link)})
 	if err != nil {
@@ -1866,6 +1903,15 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		processCtx.quarantineSession("right-click landing session unavailable")
 		return fmt.Errorf("%s WebDriver session unavailable: %w", errCriticalError, currentErr)
 	}
+	windowAfter := safeWindowHandle(processCtx.wd)
+	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
+		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
+		return errClickNewWindow
+	}
+	if windowBefore != "" && windowAfter != "" && windowBefore != windowAfter {
+		restoreWindowHandle(processCtx.wd, windowBefore)
+		return errClickNewWindow
+	}
 	if processCtx.finalURLScopeEnforced() {
 		if !processCtx.finalURLAllowed(destination, currentURL) {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
@@ -1897,7 +1943,13 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 
 	cmn.DebugMsg(cmn.DbgLvlDebug5, "Worker %s: Had to open '%s' link in the same tab were we had: %s\n", id, url.Link, currentURL)
 
-	// Execute any action rules after the link is opened
+	// Execute any action rules after the link is opened.
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
 	processActionRules(&processCtx.wd, processCtx, currentURL)
 	if processCtx.RefreshCrawlingTimer != nil {
 		processCtx.RefreshCrawlingTimer()
@@ -1929,6 +1981,21 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if err := processCtx.checkCrawlFence(); err != nil {
 		return err
 	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
+	windowAfter = safeWindowHandle(processCtx.wd)
+	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
+		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
+		return errClickNewWindow
+	}
+	if landingErr := classifyClickLanding(pageURL, currentURL, windowBefore, windowAfter); landingErr != nil {
+		if landingErr == errClickNewWindow {
+			restoreWindowHandle(processCtx.wd, windowBefore)
+		}
+		return landingErr
+	}
+	processCtx.refreshDocumentOutcomeAfterActions(destination, currentURL)
 
 	// Allocate pageCache object
 	pageCache := PageInfo{}
@@ -2042,6 +2109,11 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 // goBackTo returns to the expected parent document and verifies the browser
 // actually reached it. A no-op or unrelated history entry is a restoration
 // failure, not silent success.
+// historyRestoreTimeout bounds the history-only restoration wait. It is a
+// variable so deterministic tests can shorten it; production keeps the
+// established five-second budget.
+var historyRestoreTimeout = 5 * time.Second
+
 func goBackTo(processCtx *ProcessContext, expectedURL string) error {
 	if processCtx == nil || processCtx.wd == nil {
 		return errors.New("WebDriver is nil")
@@ -2049,10 +2121,13 @@ func goBackTo(processCtx *ProcessContext, expectedURL string) error {
 	if err := processCtx.checkCrawlFence(); err != nil {
 		return err
 	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
 	if _, err := processCtx.wd.ExecuteScript("window.history.back();", nil); err != nil {
 		return fmt.Errorf("Failed to navigate back: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(historyRestoreTimeout)
 	for {
 		if err := processCtx.checkCrawlFence(); err != nil {
 			return err
@@ -2071,10 +2146,49 @@ func goBackTo(processCtx *ProcessContext, expectedURL string) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("history restoration did not reach expected document %s (current %s)", expectedURL, currentURL)
+			// Action Rules and alternative links can add history entries, so
+			// one history back may not reach the page that contained the
+			// clicked link. Restore the known parent deterministically instead
+			// of leaving the browser on an unrelated document.
+			return restoreParentDirectly(processCtx, expectedURL, currentURL)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// restoreParentDirectly re-navigates to the known parent after history
+// restoration failed. It is a bounded, explicit navigation, not a second click:
+// no Action Rules, extraction or indexing run for it.
+func restoreParentDirectly(processCtx *ProcessContext, expectedURL, currentURL string) error {
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(expectedURL) == "" {
+		return nil
+	}
+	if err := getWithTimeout(processCtx.crawlContext(), &processCtx.wd, expectedURL, 30*time.Second); err != nil {
+		if errors.Is(err, browser.ErrNavigationUncertain) {
+			processCtx.quarantineUnsettledSession("history restoration outcome uncertain")
+		}
+		return fmt.Errorf("history restoration did not reach %s (current %s) and direct restoration failed: %w", expectedURL, currentURL, err)
+	}
+	if domErr := waitForDomComplete(processCtx.wd, 5*time.Second); domErr != nil {
+		return fmt.Errorf("direct parent restoration reached %s but document was not ready: %w", expectedURL, domErr)
+	}
+	restored, err := processCtx.wd.CurrentURL()
+	if err != nil {
+		return fmt.Errorf("failed to verify direct parent restoration: %w", err)
+	}
+	if !sameNavigationResource(expectedURL, restored) && expectedURL != restored {
+		return fmt.Errorf("direct parent restoration did not reach expected document %s (current %s)", expectedURL, restored)
+	}
+	if processCtx.RefreshCrawlingTimer != nil {
+		processCtx.RefreshCrawlingTimer()
+	}
+	return nil
 }
 
 // resolveLinkURL resolves an extracted href against the page that contains
@@ -2154,12 +2268,131 @@ func (ctx *ProcessContext) classifyClickOperationError(operation string, err err
 	return err
 }
 
+func safeWindowHandle(wd vdi.WebDriver) (handle string) {
+	if wd == nil {
+		return ""
+	}
+	defer func() {
+		if recover() != nil {
+			handle = ""
+		}
+	}()
+	handle, _ = wd.CurrentWindowHandle()
+	return strings.TrimSpace(handle)
+}
+
+// safeWindowHandles returns the current browsing-context handles. A driver that
+// cannot answer the command returns nil, so callers fall back to the single
+// current-handle comparison instead of treating "unknown" as "no new window".
+func safeWindowHandles(wd vdi.WebDriver) (handles []string) {
+	if wd == nil {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			handles = nil
+		}
+	}()
+	raw, err := wd.WindowHandles()
+	if err != nil {
+		return nil
+	}
+	for _, handle := range raw {
+		if handle = strings.TrimSpace(handle); handle != "" {
+			handles = append(handles, handle)
+		}
+	}
+	return handles
+}
+
+// newWindowHandles returns handles that did not exist before the operation.
+func newWindowHandles(wd vdi.WebDriver, before []string) []string {
+	if len(before) == 0 {
+		return nil
+	}
+	known := make(map[string]struct{}, len(before))
+	for _, handle := range before {
+		known[handle] = struct{}{}
+	}
+	var added []string
+	for _, handle := range safeWindowHandles(wd) {
+		if _, exists := known[handle]; !exists {
+			added = append(added, handle)
+		}
+	}
+	return added
+}
+
+// closeWindowHandles closes auxiliary browsing contexts opened by a click and
+// restores the original window. Closing a tab is a remote command: if it
+// cannot be completed, the session is quarantined instead of being reused with
+// an unknown window set.
+func closeWindowHandles(ctx *ProcessContext, wd vdi.WebDriver, handles []string, restore string) bool {
+	if wd == nil || len(handles) == 0 {
+		return true
+	}
+	ok := true
+	func() {
+		defer func() {
+			if recover() != nil {
+				ok = false
+			}
+		}()
+		for _, handle := range handles {
+			if err := wd.SwitchWindow(handle); err != nil {
+				ok = false
+				continue
+			}
+			if err := wd.Close(); err != nil {
+				ok = false
+			}
+		}
+	}()
+	restoreWindowHandle(wd, restore)
+	if !ok && ctx != nil {
+		ctx.quarantineUnsettledSession("auxiliary browser window cleanup failed")
+	}
+	return ok
+}
+
+func restoreWindowHandle(wd vdi.WebDriver, handle string) {
+	if wd == nil || strings.TrimSpace(handle) == "" {
+		return
+	}
+	defer func() { _ = recover() }()
+	_ = wd.SwitchWindow(handle)
+}
+
+func classifyClickLanding(pageURL, currentURL string, windowBefore, windowAfter string) error {
+	if strings.TrimSpace(windowBefore) != "" && strings.TrimSpace(windowAfter) != "" && windowBefore != windowAfter {
+		return errClickNewWindow
+	}
+	if currentURL == pageURL {
+		return errClickNoNavigation
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(currentURL)), "chrome-error://") {
+		return fmt.Errorf("click navigation reached a browser error page: %s", boundedOutcomeURL(currentURL))
+	}
+	if _, err := parseNavigationResource(currentURL); err != nil {
+		// A download viewer or a browser-internal page is not a new HTTP(S)
+		// document that the crawler can collect.
+		return errClickNoNavigation
+	}
+	if sameNavigationResource(pageURL, currentURL) {
+		return errClickSameDocument
+	}
+	return nil
+}
+
 func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr error) {
 	// Set getURLMutex to ensure only one goroutine is accessing the vdi.WebDriver at a time
 	processCtx.getURLMutex.Lock()
 	defer processCtx.getURLMutex.Unlock()
 
 	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
 		return err
 	}
 	if processCtx.wd == nil || processCtx.VDIReturned {
@@ -2190,6 +2423,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 			return fmt.Errorf("%s WebDriver session unavailable: %w", errCriticalError, err)
 		}
 	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
 
 	// Locate the anchor by the extracted href. ByLinkText expects visible link
 	// text, which is not normally the URL, so it cannot implement human link
@@ -2197,6 +2433,12 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	element, err := findLinkElement(processCtx.wd, url.Link)
 	if err != nil {
 		return processCtx.classifyClickOperationError("human link lookup", err)
+	}
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
 	}
 
 	// The queued href can be relative. Resolve it against the parent document
@@ -2223,6 +2465,14 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		return fmt.Errorf("%w: click destination is empty", errRobotsDestinationUnresolved)
 	}
 
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
+	windowBefore := safeWindowHandle(processCtx.wd)
+	handlesBefore := safeWindowHandles(processCtx.wd)
 	processCtx.beginPageNavigationEvidence()
 	// Click the element
 	err = element.Click()
@@ -2248,6 +2498,15 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if currentErr != nil {
 		processCtx.quarantineSession("human click landing session unavailable")
 		return fmt.Errorf("%s WebDriver session unavailable: %w", errCriticalError, currentErr)
+	}
+	windowAfter := safeWindowHandle(processCtx.wd)
+	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
+		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
+		return errClickNewWindow
+	}
+	if windowBefore != "" && windowAfter != "" && windowBefore != windowAfter {
+		restoreWindowHandle(processCtx.wd, windowBefore)
+		return errClickNewWindow
 	}
 	if processCtx.finalURLScopeEnforced() {
 		if !processCtx.finalURLAllowed(destination, currentURL) {
@@ -2279,6 +2538,12 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	}
 
 	// Execute Action Rules against the effective clicked document.
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
 	processActionRules(&processCtx.wd, processCtx, currentURL)
 
 	// Re-Get current URL (because some Action Rules may change the URL)
@@ -2307,6 +2572,21 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if err := processCtx.checkCrawlFence(); err != nil {
 		return err
 	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
+	windowAfter = safeWindowHandle(processCtx.wd)
+	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
+		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
+		return errClickNewWindow
+	}
+	if landingErr := classifyClickLanding(pageURL, currentURL, windowBefore, windowAfter); landingErr != nil {
+		if landingErr == errClickNewWindow {
+			restoreWindowHandle(processCtx.wd, windowBefore)
+		}
+		return landingErr
+	}
+	processCtx.refreshDocumentOutcomeAfterActions(destination, currentURL)
 
 	// Get docType (because some Action Rules may change the URL)
 	docType := inferDocumentType(currentURL, &processCtx.wd)
@@ -2640,6 +2920,10 @@ func collectNavigationMetrics(wd *vdi.WebDriver, pageInfo *PageInfo) {
 
 // CollectXHR collects the XHR requests from the browser
 func collectXHR(ctx *ProcessContext, pageInfo *PageInfo) {
+	if err := ctx.requireSessionCommand(); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping XHR collection after quarantine: %v", err)
+		return
+	}
 	// Send a KeepSessionAlive to prevent session timeout
 	err := KeepSessionAlive(ctx.wd)
 	if err != nil {
@@ -3181,6 +3465,9 @@ func collectXHRLogs(ctx *ProcessContext, collectedResponses []map[string]interfa
 
 // Collect All Requests
 func collectCDPRequests(ctx *ProcessContext, maxItems int) ([]map[string]interface{}, error) {
+	if err := ctx.requireSessionCommand(); err != nil {
+		return nil, err
+	}
 	cmn.DebugMsg(cmn.DbgLvlDebug5, "Collecting request logs...")
 	const (
 		rbee = "http://127.0.0.1:3000/v1/rb"

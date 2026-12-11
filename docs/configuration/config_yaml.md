@@ -595,6 +595,24 @@ Rotation changes the upstream sticky-session identifier. It does not guarantee a
 different public IP. See [Sticky sessions and per-source proxies](../sticky-sessions.md)
 for the complete operational contract, troubleshooting and limitations.
 
+## VDI slot quarantine and operator recovery
+
+A browser session is returned to the available VDI pool only when its
+termination is proven, or when the remote session is confirmed already ended.
+If `Close`/`Quit` fails with an ambiguous transport error, or a navigation
+timeout leaves an outstanding remote command, the engine withholds the slot
+and logs a quarantine reason. It does not hand that browser to another crawl.
+
+The withheld slot reduces capacity until it is recovered by the deployment's
+normal pool/container lifecycle. For a Compose deployment, identify the
+affected VDI and restart its container (and any per-VDI microproxy process)
+during a maintenance window, then restart the engine worker that owned it. For
+orchestrated deployments, replace the affected VDI instance through the
+orchestrator's normal reconciliation path. Do not point another engine at the
+same Selenium endpoint while the old session may still be alive, and do not
+reuse a quarantined slot manually. Quarantine logs contain a reason category,
+not credentials, session IDs, sticky tokens or page content.
+
 ## Adding configuration validation in VSCode
 
 To add the CROWler configuration validation in VSCode, you can use the

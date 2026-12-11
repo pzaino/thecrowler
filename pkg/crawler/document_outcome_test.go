@@ -157,3 +157,151 @@ func TestBoundedOutcomeURLRedactsSensitiveQuery(t *testing.T) {
 		t.Fatalf("redaction marker missing: %s", got)
 	}
 }
+
+func TestClassifyDocumentOutcomeUsesRedirectResponse(t *testing.T) {
+	outcome := &DocumentOutcome{EffectiveURL: "https://example.test/target"}
+	params := responseParams("frame-1", "loader-1", "https://example.test/target", 200, "text/html", nil)
+	params["response"].(map[string]interface{})["redirectResponse"] = map[string]interface{}{
+		"url":    "https://example.test/go",
+		"status": 302,
+	}
+	entries := []log.Message{documentLogMessage(t, "Network.responseReceived", params)}
+	classifyDocumentOutcome(entries, outcome, "frame-1", "loader-1")
+	if !outcome.HTTPStatusKnown || outcome.HTTPStatus != 200 {
+		t.Fatalf("status = %+v", outcome)
+	}
+	if outcome.Redirects != 1 {
+		t.Fatalf("redirects = %d, want 1", outcome.Redirects)
+	}
+}
+
+func TestClassifyDocumentOutcomeRejectsMissingFrameIdentity(t *testing.T) {
+	outcome := &DocumentOutcome{EffectiveURL: "https://example.test/page"}
+	params := responseParams("", "", "https://example.test/page", 200, "text/html", nil)
+	entries := []log.Message{documentLogMessage(t, "Network.responseReceived", params)}
+	classifyDocumentOutcome(entries, outcome, "frame-1", "loader-1")
+	if outcome.HTTPStatusKnown {
+		t.Fatalf("missing frame identity was attached to top-level document: %+v", outcome)
+	}
+	if outcome.Evidence != "performance_log_no_document_response" {
+		t.Fatalf("evidence = %q", outcome.Evidence)
+	}
+}
+
+func TestClassifyDocumentOutcomeURLOnlyEvidence(t *testing.T) {
+	outcome := &DocumentOutcome{EffectiveURL: "https://example.test/page"}
+	params := responseParams("", "", "https://example.test/page", 200, "text/html", nil)
+	entries := []log.Message{documentLogMessage(t, "Network.responseReceived", params)}
+	classifyDocumentOutcome(entries, outcome, "", "")
+	if !outcome.HTTPStatusKnown || outcome.HTTPStatus != 200 {
+		t.Fatalf("URL-only outcome = %+v", outcome)
+	}
+	if outcome.Evidence != "performance_log_url_only" {
+		t.Fatalf("evidence = %q", outcome.Evidence)
+	}
+}
+
+func TestDocumentValidationDiagnosticsDistinguishOutcomes(t *testing.T) {
+	ctx := &ProcessContext{}
+	ctx.setCurrentDocumentOutcome(&DocumentOutcome{})
+	ctx.setCurrentDocumentValidation(ValidationStatus{Valid: true})
+	if got := ctx.currentDocumentOutcomeSnapshot().Validation; got != "not_configured" {
+		t.Fatalf("not configured = %q", got)
+	}
+	ctx.setCurrentDocumentOutcome(&DocumentOutcome{})
+	ctx.setCurrentDocumentValidation(ValidationStatus{Valid: true, Configured: true})
+	if got := ctx.currentDocumentOutcomeSnapshot().Validation; got != "passed" {
+		t.Fatalf("passed = %q", got)
+	}
+	ctx.setCurrentDocumentOutcome(&DocumentOutcome{})
+	ctx.setCurrentDocumentValidation(ValidationStatus{Valid: true, Configured: true, Reason: "validation evaluation error; fail-open"})
+	if got := ctx.currentDocumentOutcomeSnapshot().Validation; got != "fail_open" {
+		t.Fatalf("fail-open = %q", got)
+	}
+	ctx.setCurrentDocumentOutcome(&DocumentOutcome{})
+	ctx.setCurrentDocumentValidation(ValidationStatus{Valid: true, Configured: true, Action: VALogOnly})
+	if got := ctx.currentDocumentOutcomeSnapshot().Validation; got != "log_only" {
+		t.Fatalf("log-only = %q", got)
+	}
+	for action, want := range map[ValidationAction]string{
+		VASkip:  "failed_skip",
+		VAFail:  "failed_fail",
+		VARetry: "failed_retry",
+		VANone:  "failed",
+	} {
+		ctx.setCurrentDocumentOutcome(&DocumentOutcome{})
+		ctx.setCurrentDocumentValidation(ValidationStatus{Valid: false, Configured: true, Action: action})
+		if got := ctx.currentDocumentOutcomeSnapshot().Validation; got != want {
+			t.Fatalf("validation action %q = %q, want %q", action, got, want)
+		}
+	}
+}
+
+func TestRefreshDocumentOutcomeDoesNotCarryStatusToActionDestination(t *testing.T) {
+	ctx := &ProcessContext{wd: &validationFlowDriver{}}
+	ctx.setCurrentDocumentOutcome(&DocumentOutcome{
+		RequestedURL:     "https://example.test/start",
+		EffectiveURL:     "https://example.test/start",
+		HTTPStatus:       200,
+		HTTPStatusKnown:  true,
+		Validation:       "passed",
+		ValidationReason: "",
+	})
+	ctx.refreshDocumentOutcomeAfterActions("https://example.test/start", "https://example.test/action-target")
+	got := ctx.currentDocumentOutcomeSnapshot()
+	if got == nil {
+		t.Fatal("outcome missing after refresh")
+	}
+	if got.HTTPStatusKnown {
+		t.Fatalf("previous status leaked to action destination: %+v", got)
+	}
+	if got.Validation != "not_applicable_after_actions" {
+		t.Fatalf("validation = %q, want not_applicable_after_actions", got.Validation)
+	}
+}
+
+func TestBoundedOutcomeURLRemovesUserInfoWithoutQuery(t *testing.T) {
+	got := boundedOutcomeURL("https://user:pass@example.test/page")
+	if strings.Contains(got, "user") || strings.Contains(got, "pass") || strings.Contains(got, "@") {
+		t.Fatalf("userinfo survived outcome redaction: %q", got)
+	}
+	if got != "https://example.test/page" {
+		t.Fatalf("unexpected redacted URL: %q", got)
+	}
+}
+
+func TestClassifyDocumentOutcomeDoesNotDoubleCountRedirectChain(t *testing.T) {
+	outcome := &DocumentOutcome{EffectiveURL: "https://example.test/target"}
+	redirect := responseParams("frame-1", "loader-1", "https://example.test/go", 302, "text/html", nil)
+	redirect["response"].(map[string]interface{})["requestId"] = "req-1"
+	final := responseParams("frame-1", "loader-1", "https://example.test/target", 200, "text/html", nil)
+	final["response"].(map[string]interface{})["requestId"] = "req-1"
+	final["response"].(map[string]interface{})["redirectResponse"] = map[string]interface{}{
+		"url": "https://example.test/go", "status": 302,
+	}
+	entries := []log.Message{
+		documentLogMessage(t, "Network.responseReceived", redirect),
+		documentLogMessage(t, "Network.responseReceived", final),
+	}
+	classifyDocumentOutcome(entries, outcome, "frame-1", "loader-1")
+	if outcome.Redirects != 1 {
+		t.Fatalf("redirects = %d, want 1", outcome.Redirects)
+	}
+}
+
+func TestClassifyDocumentOutcomeDoesNotReportRedirectAsFinalDocument(t *testing.T) {
+	outcome := &DocumentOutcome{EffectiveURL: "https://example.test/target"}
+	entries := []log.Message{
+		documentLogMessage(t, "Network.responseReceived", responseParams("frame-1", "loader-1", "https://example.test/go", 302, "text/html", nil)),
+	}
+	classifyDocumentOutcome(entries, outcome, "frame-1", "loader-1")
+	if outcome.HTTPStatusKnown {
+		t.Fatalf("redirect was reported as the final document status: %+v", outcome)
+	}
+	if outcome.Redirects != 1 {
+		t.Fatalf("redirects = %d, want 1", outcome.Redirects)
+	}
+	if outcome.Evidence != "performance_log_no_document_response" {
+		t.Fatalf("evidence = %q", outcome.Evidence)
+	}
+}

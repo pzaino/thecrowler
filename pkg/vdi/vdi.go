@@ -2000,7 +2000,9 @@ func ReturnVDIInstance(_ *sync.WaitGroup, pCtx ProcessContextInterface, sel *Sel
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Quitting VDI session before returning instance...")
 	if !QuitSeleniumVerified(pCtx) {
 		reason := "webdriver termination could not be verified"
-		if quarantiner, ok := pCtx.(interface{ QuarantineSession(string) }); ok {
+		if quarantiner, ok := pCtx.(interface{ QuarantineUnsettledSession(string) }); ok {
+			quarantiner.QuarantineUnsettledSession(reason)
+		} else if quarantiner, ok := pCtx.(interface{ QuarantineSession(string) }); ok {
 			quarantiner.QuarantineSession(reason)
 		}
 		cmn.DebugMsg(cmn.DbgLvlError,
@@ -2033,11 +2035,20 @@ func QuitSeleniumVerified(ctx ProcessContextInterface) bool {
 	if ctx == nil {
 		return false
 	}
+	tracker, _ := ctx.(interface {
+		VDITerminationVerified() bool
+		MarkVDITerminationVerified()
+	})
+	if tracker != nil && tracker.VDITerminationVerified() {
+		return true
+	}
 	// Get process VDI Close flag
 	pVDIClosed := ctx.GetVDIClosedFlag() // ctx.SelClosed
 
 	if *pVDIClosed {
-		return true
+		// A previous attempt is not proof of termination. Returning true here
+		// would turn an ambiguous cleanup into a successful one.
+		return false
 	}
 	*pVDIClosed = true
 
@@ -2046,6 +2057,9 @@ func QuitSeleniumVerified(ctx ProcessContextInterface) bool {
 
 	if wd == nil || *wd == nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Attempted to quit nil WebDriver session!")
+		if tracker != nil {
+			tracker.MarkVDITerminationVerified()
+		}
 		return true
 	}
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Checking WebDriver session before quitting...")
@@ -2054,6 +2068,9 @@ func QuitSeleniumVerified(ctx ProcessContextInterface) bool {
 	// Always attempt Close and Quit so a surviving browser cannot keep a
 	// microproxy tunnel or profile alive after the VDI slot is released.
 	verified := quitWebDriverSessionOutcome(*wd, time.Sleep)
+	if verified && tracker != nil {
+		tracker.MarkVDITerminationVerified()
+	}
 
 	// Drop the tracked identity-script registration for the ended session.
 	// Best-effort bookkeeping; it changes nothing about the quit path.

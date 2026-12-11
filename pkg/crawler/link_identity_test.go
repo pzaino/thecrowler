@@ -122,3 +122,20 @@ func TestResolveRightClickDestinationUsesEscapedSelector(t *testing.T) {
 }
 
 var _ vdi.WebDriver = (*rightClickSelectorDriver)(nil)
+
+func TestExtractLinksIgnoresNonHTTPSBase(t *testing.T) {
+	base := cfg.NewConfig()
+	base.Crawler.BrowsingMode = optBrowsingRecu
+	ctx := &ProcessContext{config: *base}
+	markup := `<html><head><base href="ftp://files.example.test/assets/"></head><body><a href="child/">child</a></body></html>`
+	links := extractLinks(ctx, markup, "https://example.test/docs/page.html")
+	if len(links) != 1 {
+		t.Fatalf("links = %d", len(links))
+	}
+	if links[0].ResolvedLink != "https://example.test/docs/child/" {
+		t.Fatalf("non-HTTP base retargeted HTML resolution: %#v", links[0])
+	}
+	if links[0].Link != "child/" {
+		t.Fatalf("raw href changed: %#v", links[0])
+	}
+}

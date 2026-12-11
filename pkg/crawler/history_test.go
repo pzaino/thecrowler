@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-auxiliaries/selenium"
 
@@ -13,11 +14,22 @@ import (
 
 type historyDriver struct {
 	selenium.WebDriver
-	current string
-	back    int
-	ready   string
-	urlErr  error
-	backErr error
+	current  string
+	back     int
+	getCalls int
+	getErr   error
+	ready    string
+	urlErr   error
+	backErr  error
+}
+
+func (d *historyDriver) Get(target string) error {
+	d.getCalls++
+	if d.getErr != nil {
+		return d.getErr
+	}
+	d.current = target
+	return nil
 }
 
 func (d *historyDriver) SessionID() string { return "history-test" }
@@ -89,5 +101,48 @@ func TestGoBackToReportsSessionFailure(t *testing.T) {
 	}
 	if driver.back != 1 {
 		t.Fatalf("history.back calls = %d", driver.back)
+	}
+}
+
+func TestGoBackToFallsBackToDirectParentRestoration(t *testing.T) {
+	previous := historyRestoreTimeout
+	historyRestoreTimeout = 50 * time.Millisecond
+	defer func() { historyRestoreTimeout = previous }()
+
+	driver := &historyDriver{current: "https://example.test/child"}
+	ctx := &ProcessContext{
+		config: cfg.Config{Crawler: cfg.Crawler{Interval: "0"}},
+		wd:     driver,
+	}
+	if err := goBackTo(ctx, "https://example.test/parent"); err != nil {
+		t.Fatalf("goBackTo: %v", err)
+	}
+	if driver.back != 1 || driver.getCalls != 1 {
+		t.Fatalf("history steps=%d direct=%d, want 1/1", driver.back, driver.getCalls)
+	}
+	if driver.current != "https://example.test/parent" {
+		t.Fatalf("restored URL = %q", driver.current)
+	}
+}
+
+func TestGoBackToDirectRestorationStopsAfterFenceLoss(t *testing.T) {
+	previous := historyRestoreTimeout
+	historyRestoreTimeout = 1 * time.Millisecond
+	defer func() { historyRestoreTimeout = previous }()
+
+	driver := &historyDriver{current: "https://example.test/child"}
+	crawlCtx, cancel := context.WithCancel(context.Background())
+	ctx := &ProcessContext{
+		config:   cfg.Config{Crawler: cfg.Crawler{Interval: "0"}},
+		wd:       driver,
+		crawlCtx: crawlCtx,
+	}
+	cancel()
+	err := goBackTo(ctx, "https://example.test/parent")
+	if !errors.Is(err, errCrawlFenced) {
+		t.Fatalf("error = %v, want errCrawlFenced", err)
+	}
+	if driver.getCalls != 0 {
+		t.Fatalf("direct restoration navigated after fence loss: %d", driver.getCalls)
 	}
 }

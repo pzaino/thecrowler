@@ -40,6 +40,10 @@ func processActionRules(wd *vdi.WebDriver, ctx *ProcessContext, url string) {
 		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping action rules after crawl fence loss: %v", err)
 		return
 	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping action rules after session quarantine: %v", err)
+		return
+	}
 	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-ProcActionRules] Starting to search and process CROWler Action rules...")
 	// Run Action Rules if any
 	if ctx.source.Config != nil {

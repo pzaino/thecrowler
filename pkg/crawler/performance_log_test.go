@@ -64,3 +64,22 @@ func TestPerformanceLogSnapshotIngestsFreshEntriesAndDeduplicates(t *testing.T) 
 		t.Fatalf("new-boundary snapshot = %d, %v; want only the new event", len(afterNew), ok)
 	}
 }
+
+func TestPerformanceLogDeduplicationRetentionIsBounded(t *testing.T) {
+	store := &performanceLogStore{}
+	base := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < performanceLogSeenLimit+500; i++ {
+		store.appendUnique([]log.Message{perfMessage(base.Add(time.Duration(i)*time.Nanosecond), `{"message":{"method":"Network.requestWillBeSent"}}`)})
+	}
+	if len(store.seen) > performanceLogSeenLimit {
+		t.Fatalf("seen map = %d, limit %d", len(store.seen), performanceLogSeenLimit)
+	}
+	if len(store.seenOrder) > performanceLogSeenLimit {
+		t.Fatalf("seen order = %d, limit %d", len(store.seenOrder), performanceLogSeenLimit)
+	}
+	for key := range store.seen {
+		if len(key) != 64 {
+			t.Fatalf("dedupe key is not a compact digest: %q", key)
+		}
+	}
+}

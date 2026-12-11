@@ -76,8 +76,12 @@ func (ctx *ProcessContext) setCurrentDocumentValidation(status ValidationStatus)
 		return
 	}
 	switch {
+	case !status.Configured:
+		ctx.currentDocument.Validation = "not_configured"
 	case status.Valid && status.Action == VALogOnly:
 		ctx.currentDocument.Validation = "log_only"
+	case status.Valid && strings.Contains(strings.ToLower(status.Reason), "fail-open"):
+		ctx.currentDocument.Validation = "fail_open"
 	case status.Valid:
 		ctx.currentDocument.Validation = "passed"
 	case status.Action == VASkip:
@@ -119,12 +123,42 @@ func (ctx *ProcessContext) captureCurrentDocumentOutcome(requestedURL, effective
 	ctx.setCurrentDocumentOutcome(outcome)
 }
 
+// refreshDocumentOutcomeAfterActions re-reads telemetry after Action Rules.
+// Validation is carried forward only when the effective document did not
+// change; otherwise it is explicitly marked not applicable rather than being
+// attributed to a different document.
+func (ctx *ProcessContext) refreshDocumentOutcomeAfterActions(requestedURL, effectiveURL string) {
+	if ctx == nil {
+		return
+	}
+	previous := ctx.currentDocumentOutcomeSnapshot()
+	ctx.captureCurrentDocumentOutcome(requestedURL, effectiveURL, urlPurposePage)
+	current := ctx.currentDocumentOutcomeSnapshot()
+	if previous == nil || current == nil {
+		return
+	}
+	if strings.TrimSpace(previous.Validation) == "" {
+		return
+	}
+	sameDocument := previous.EffectiveURL != "" &&
+		(current.EffectiveURL == previous.EffectiveURL ||
+			sameNavigationResource(previous.EffectiveURL, current.EffectiveURL))
+	if sameDocument {
+		current.Validation = previous.Validation
+		current.ValidationReason = previous.ValidationReason
+	} else {
+		current.Validation = "not_applicable_after_actions"
+		current.ValidationReason = "document changed after action rules"
+	}
+	ctx.setCurrentDocumentOutcome(current)
+}
+
 func (ctx *ProcessContext) captureNavigationFailureOutcome(requestedURL, category string) {
 	if ctx == nil {
 		return
 	}
 	ctx.setCurrentDocumentOutcome(&DocumentOutcome{
-		RequestedURL:     strings.TrimSpace(requestedURL),
+		RequestedURL:     boundedOutcomeURL(requestedURL),
 		TransportFailure: boundedOutcomeText(category, maxOutcomeHeaderValue),
 		Evidence:         "selenium_error",
 	})
@@ -145,11 +179,19 @@ type documentLogEvent struct {
 				URL string `json:"url"`
 			} `json:"request"`
 			Response struct {
-				URL        string            `json:"url"`
-				Status     int               `json:"status"`
-				StatusText string            `json:"statusText"`
-				MimeType   string            `json:"mimeType"`
-				Headers    map[string]string `json:"headers"`
+				RequestID        string            `json:"requestId"`
+				URL              string            `json:"url"`
+				Status           int               `json:"status"`
+				StatusText       string            `json:"statusText"`
+				MimeType         string            `json:"mimeType"`
+				Headers          map[string]string `json:"headers"`
+				RedirectResponse *struct {
+					URL        string            `json:"url"`
+					Status     int               `json:"status"`
+					StatusText string            `json:"statusText"`
+					MimeType   string            `json:"mimeType"`
+					Headers    map[string]string `json:"headers"`
+				} `json:"redirectResponse"`
 			} `json:"response"`
 		} `json:"params"`
 	} `json:"message"`
@@ -170,6 +212,7 @@ func classifyDocumentOutcome(entries []log.Message, outcome *DocumentOutcome, fr
 	var loaderOnly *candidate
 	var failure string
 	redirects := 0
+	nestedRedirects := 0
 
 	for _, entry := range entries {
 		var event documentLogEvent
@@ -180,14 +223,21 @@ func classifyDocumentOutcome(entries []log.Message, outcome *DocumentOutcome, fr
 		if !strings.EqualFold(params.Type, "Document") {
 			continue
 		}
-		frameMatch := frameID == "" || params.FrameID == "" || params.FrameID == frameID
-		loaderMatch := loaderID == "" || params.LoaderID == "" || params.LoaderID == loaderID
-		if !frameMatch {
+		// When a frame/loader identity is available, require the event to
+		// carry the same identity. Missing identifiers make the association
+		// unproven; they must not turn an iframe or a previous document into a
+		// top-level response.
+		frameMatch := frameID == "" || (params.FrameID != "" && params.FrameID == frameID)
+		loaderMatch := loaderID == "" || (params.LoaderID != "" && params.LoaderID == loaderID)
+		if !frameMatch || !loaderMatch {
 			continue
 		}
 
 		switch event.Message.Method {
 		case "Network.responseReceived":
+			if params.RequestID != "" && params.Response.RequestID != "" && params.RequestID != params.Response.RequestID {
+				continue
+			}
 			observedURL := strings.TrimSpace(params.Response.URL)
 			if observedURL == "" {
 				observedURL = strings.TrimSpace(params.Request.URL)
@@ -196,8 +246,16 @@ func classifyDocumentOutcome(entries []log.Message, outcome *DocumentOutcome, fr
 			if status <= 0 {
 				continue
 			}
-			if loaderMatch && status >= 300 && status < 400 {
+			if status >= 300 && status < 400 {
 				redirects++
+			} else if params.Response.RedirectResponse != nil &&
+				params.Response.RedirectResponse.Status >= 300 &&
+				params.Response.RedirectResponse.Status < 400 {
+				// The nested response is a fallback for a truncated log that
+				// starts after the redirect event. It is counted only when no
+				// explicit 3xx event was observed, so a complete chain is not
+				// double counted.
+				nestedRedirects++
 			}
 			cand := &candidate{
 				url:         observedURL,
@@ -211,7 +269,9 @@ func classifyDocumentOutcome(entries []log.Message, outcome *DocumentOutcome, fr
 			if observedURL != "" && (strings.TrimSpace(outcome.EffectiveURL) == observedURL ||
 				sameNavigationResource(outcome.EffectiveURL, observedURL)) {
 				exact = cand
-			} else if loaderMatch {
+			} else if loaderMatch && !(status >= 300 && status < 400) {
+				// A redirect is not the final document response. Do not use it
+				// as a loader fallback when the final response was not logged.
 				loaderOnly = cand
 			}
 		case "Network.loadingFailed":
@@ -221,6 +281,11 @@ func classifyDocumentOutcome(entries []log.Message, outcome *DocumentOutcome, fr
 			failure = transportFailureCategory(params.ErrorText, params.BlockedReason)
 		}
 	}
+
+	if redirects == 0 {
+		redirects = nestedRedirects
+	}
+	outcome.Redirects = redirects
 
 	selected := exact
 	if selected == nil && loaderID != "" {
@@ -233,13 +298,20 @@ func classifyDocumentOutcome(entries []log.Message, outcome *DocumentOutcome, fr
 		outcome.StatusText = selected.statusText
 		outcome.ContentType = selected.contentType
 		outcome.ServerHeader = selected.server
-		outcome.Redirects = redirects
-		outcome.Evidence = "performance_log"
+		if frameID == "" || loaderID == "" {
+			outcome.Evidence = "performance_log_url_only"
+		} else {
+			outcome.Evidence = "performance_log"
+		}
 		return
 	}
 	if failure != "" {
 		outcome.TransportFailure = failure
-		outcome.Evidence = "performance_log"
+		if frameID == "" || loaderID == "" {
+			outcome.Evidence = "performance_log_url_only"
+		} else {
+			outcome.Evidence = "performance_log"
+		}
 		return
 	}
 	outcome.Evidence = "performance_log_no_document_response"
@@ -260,19 +332,31 @@ func boundedOutcomeURL(raw string) string {
 		return ""
 	}
 	parsed, err := url.Parse(raw)
-	if err == nil && parsed != nil && parsed.RawQuery != "" {
-		query := parsed.Query()
-		for key := range query {
-			lower := strings.ToLower(key)
-			if strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
-				strings.Contains(lower, "password") || strings.Contains(lower, "api_key") ||
-				strings.Contains(lower, "apikey") || strings.Contains(lower, "auth") ||
-				strings.Contains(lower, "session") || strings.Contains(lower, "code") {
-				query.Set(key, "REDACTED")
+	if err == nil && parsed != nil {
+		changed := false
+		if parsed.User != nil {
+			parsed.User = nil
+			changed = true
+		}
+		if parsed.RawQuery != "" {
+			query := parsed.Query()
+			for key := range query {
+				lower := strings.ToLower(key)
+				if strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
+					strings.Contains(lower, "password") || strings.Contains(lower, "api_key") ||
+					strings.Contains(lower, "apikey") || strings.Contains(lower, "auth") ||
+					strings.Contains(lower, "session") || strings.Contains(lower, "code") {
+					query.Set(key, "REDACTED")
+					changed = true
+				}
+			}
+			if changed {
+				parsed.RawQuery = query.Encode()
 			}
 		}
-		parsed.RawQuery = query.Encode()
-		raw = parsed.String()
+		if changed {
+			raw = parsed.String()
+		}
 	}
 	if len(raw) > 2048 {
 		raw = raw[:2048] + "...[truncated]"

@@ -237,7 +237,10 @@ validation, DOM readiness checks, cookie reporting, keyword extraction,
 optional performance/page-event collection under the same flags, XHR hook
 installation after navigation, link extraction against the effective URL and
 indexing-error propagation. A history return is attempted only when the click
-actually changed the document, and it is verified against the parent URL.
+actually changed the document, and it is verified against the parent URL. A
+click that does not produce a new document (no-op, intercepted click, download,
+new window or a same-document fragment transition) is reported as a skipped
+target and is not indexed as a successfully visited child.
 
 There are deliberate limitations. A click cannot be replayed automatically to
 satisfy a validation retry. The generic browser setup routine navigates to

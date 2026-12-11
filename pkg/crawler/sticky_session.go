@@ -304,7 +304,7 @@ func (ctx *ProcessContext) rotateStickySession(
 			return response, "cdp", nil
 		}
 		if errors.Is(err, vdi.ErrCDPStickyUnsafeCleanup) {
-			ctx.quarantineSession("sticky rotation temporary browser cleanup failed")
+			ctx.quarantineUnsettledSession("sticky rotation temporary browser cleanup failed")
 			return proxycontrol.RotateResponse{}, "cdp", err
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||

@@ -3357,6 +3357,14 @@ func isRobotsPolicyRefusal(err error) bool {
 	return errors.Is(err, errRobotsDisallowed) || errors.Is(err, errRobotsDestinationUnresolved)
 }
 
+// isClickNoPageNavigation reports a click that did not produce a new document.
+// It is a skipped target, not a successful page and not a transport failure.
+func isClickNoPageNavigation(err error) bool {
+	return errors.Is(err, errClickNoNavigation) ||
+		errors.Is(err, errClickSameDocument) ||
+		errors.Is(err, errClickNewWindow)
+}
+
 // worker is the worker function that is responsible for crawling a page
 func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 	var skippedURLs []LinkItem
@@ -3439,6 +3447,13 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
 			processCtx.Status.TotalPages.Add(1)
 			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s'\n", wid, url.Link)
+		case isClickNoPageNavigation(err):
+			processCtx.Status.TotalSkipped.Add(1)
+			skippedURLs = append(skippedURLs, url)
+			cmn.DebugMsg(cmn.DbgLvlDebug2,
+				"[DEBUG-Worker] %s: URL '%s' did not produce a new page: %v\n",
+				wid, url.Link, err)
+			continue
 		case scopeRefused:
 			// The source opted into final-URL scope enforcement and the
 			// browser landed outside it. This is a deliberate policy refusal,
