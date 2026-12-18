@@ -114,6 +114,7 @@ WHERE
 var sqlWebObjectsBySourceID = `
 SELECT DISTINCT
     COALESCE(s.source_uid, '') AS source_uid,
+    si.page_url,
     wo.object_link,
     wo.created_at,
     wo.last_updated_at,
@@ -126,6 +127,8 @@ FROM
     WebObjects AS wo
 JOIN
     WebObjectsIndex AS woi ON wo.object_id = woi.object_id
+JOIN
+    SearchIndex AS si ON woi.index_id = si.index_id
 JOIN
     SourceSearchIndex AS ssi ON woi.index_id = ssi.index_id
 JOIN
@@ -139,6 +142,7 @@ ORDER BY
 var sqlWebObjectsBySourceUID = `
 SELECT DISTINCT
     s.source_uid,
+    si.page_url,
     wo.object_link,
     wo.created_at,
     wo.last_updated_at,
@@ -151,6 +155,8 @@ FROM
     WebObjects AS wo
 JOIN
     WebObjectsIndex AS woi ON wo.object_id = woi.object_id
+JOIN
+    SearchIndex AS si ON woi.index_id = si.index_id
 JOIN
     SourceSearchIndex AS ssi ON woi.index_id = ssi.index_id
 JOIN

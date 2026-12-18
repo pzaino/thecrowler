@@ -55,6 +55,8 @@ as `title:admin||administrator`.
 | GET/POST | `/v1/search/httpinfo` | HTTP information, detected technologies, and SSL information. |
 | GET/POST | `/v1/search/screenshot` | Screenshot search results. |
 | GET/POST | `/v1/search/webobject` | Web object search results. |
+| GET | `/v1/search/webobjects_by_source` | Web objects associated with an indexed page of one source, selected by `source_id`. |
+| GET | `/v1/search/webobjects_by_source_uid` | Equivalent source web-object associations selected by stable `source_uid`. |
 | GET/POST | `/v1/search/correlated_sites` | Sites correlated with the requested terms. |
 | GET/POST | `/v1/search/collected_data` | Collected/scraped data related to the requested terms. |
 | GET | `/v1/search/correlated_sources` | Typed PostgreSQL correlated-source search. |
@@ -72,6 +74,46 @@ Example:
 
 ```text
 /v1/search/webobject?q=example.com&offset=1
+```
+
+### Source web object results
+
+`GET /v1/search/webobjects_by_source?source_id=<BIGINT>` and
+`GET /v1/search/webobjects_by_source_uid?source_uid=<uid>` return the web
+objects linked to the indexed pages of one source. The two endpoints expose
+equivalent associations and support valid empty results. `source_id` accepts
+the full signed PostgreSQL BIGINT range.
+
+Each item preserves the existing web-object fields (`source_uid`, `link`,
+`created_at`, `last_updated_at`, `type`, `hash`, `content`, `html` and
+`details`) and adds `page_url`:
+
+- `page_url` is the associated indexed page URL from `SearchIndex.page_url`.
+  It is not the source seed URL, the object storage link, or a URL copied from
+  the object's network log.
+- `link` remains `WebObjects.object_link`, the object's storage location (for
+  example `db`).
+
+Results represent distinct source/page/web-object associations. If two indexed
+pages of the same source reference the same deduplicated web object, both
+page associations are returned with their respective `page_url` values. A web
+object shared across sources is attributed only through each source's own
+page associations, and objects belonging exclusively to another source are not
+returned.
+
+```json
+{
+  "source_uid": "source-uid",
+  "page_url": "https://example.com/about",
+  "link": "db",
+  "created_at": "2026-12-18T00:00:00Z",
+  "last_updated_at": "2026-12-18T00:00:00Z",
+  "type": "text/html",
+  "hash": "object-hash",
+  "content": "page content",
+  "html": "<html>...</html>",
+  "details": {}
+}
 ```
 
 ## Console source administration

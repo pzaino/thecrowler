@@ -62,6 +62,42 @@ func TestWebObjectsBySourceIDQueryUsesBIGINTParameter(t *testing.T) {
 	}
 }
 
+func TestSourceWebObjectQueriesJoinSearchIndexForPageURL(t *testing.T) {
+	queries := map[string]string{
+		"source_id":  sqlWebObjectsBySourceID,
+		"source_uid": sqlWebObjectsBySourceUID,
+	}
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			for _, fragment := range []string{
+				"SearchIndex AS si ON woi.index_id = si.index_id",
+				"si.page_url",
+				"wo.object_link",
+				"wo.details",
+			} {
+				if !strings.Contains(query, fragment) {
+					t.Fatalf("%s query missing %q: %s", name, fragment, query)
+				}
+			}
+			if strings.Index(query, "si.page_url") > strings.Index(query, "wo.object_link") {
+				t.Fatalf("%s query projects page_url after object_link: %s", name, query)
+			}
+			if strings.Contains(query, "LEFT JOIN\n    SearchIndex AS si") {
+				t.Fatalf("%s query must require the indexed page association: %s", name, query)
+			}
+		})
+	}
+}
+
+func TestGenericWebObjectQueryProjectionRemainsUnchanged(t *testing.T) {
+	if strings.Contains(sqlWebObjectsBody, "si.page_url") {
+		t.Fatalf("generic webobject projection unexpectedly changed: %s", sqlWebObjectsBody)
+	}
+	if strings.Contains(sqlWebObjectsBody, "page_url") {
+		t.Fatalf("generic webobject projection unexpectedly selects page_url: %s", sqlWebObjectsBody)
+	}
+}
+
 func TestSourceUIDQueriesUseParametersAndReturnStableIdentifier(t *testing.T) {
 	queries := map[string]struct {
 		query     string

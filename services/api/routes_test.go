@@ -526,3 +526,41 @@ func TestSearchFunctionOpenAPIQueryParametersMatchDatabaseFunctions(t *testing.T
 		}
 	}
 }
+
+func TestSourceWebObjectRoutesOpenAPIExposePageURL(t *testing.T) {
+	oldMux := http.DefaultServeMux
+	oldLimiter := limiter
+	oldConfig := config
+	http.DefaultServeMux = http.NewServeMux()
+	limiter = rate.NewLimiter(rate.Inf, 0)
+	config = cfg.Config{}
+	config.API.DisableDefault = false
+	config.API.EnableConsole = false
+	config.API.EnableAPIDocs = true
+	config.API.Plugins.Enabled = false
+	t.Cleanup(func() {
+		http.DefaultServeMux = oldMux
+		limiter = oldLimiter
+		config = oldConfig
+	})
+
+	initAPIv1()
+	spec := cmn.BuildOpenAPISpec(cmn.GetAPIRoutes(), cmn.OpenAPIOptions{Title: "test", Version: "v1"})
+	for _, path := range []string{"/v1/search/webobjects_by_source", "/v1/search/webobjects_by_source_uid"} {
+		operation, ok := spec.Paths[path]["get"]
+		if !ok {
+			t.Fatalf("OpenAPI specification is missing GET %s", path)
+		}
+		schema := operation.Responses["200"].Content["application/json"].Schema
+		if schema == nil {
+			t.Fatalf("OpenAPI response schema is missing for GET %s", path)
+		}
+		encoded, err := json.Marshal(schema)
+		if err != nil {
+			t.Fatalf("marshal OpenAPI response schema for %s: %v", path, err)
+		}
+		if !strings.Contains(string(encoded), `"page_url"`) {
+			t.Fatalf("OpenAPI response schema for %s is missing page_url: %s", path, encoded)
+		}
+	}
+}

@@ -130,7 +130,7 @@ func performWebObjectSearchBySourceID(ctx context.Context, sourceID int64, db *c
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
-	return readWebObjects(result)
+	return readSourceWebObjects(result)
 }
 
 func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db *cdb.Handler) (WebObjectResponse, error) {
@@ -138,16 +138,52 @@ func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
-	return readWebObjects(result)
+	return readSourceWebObjects(result)
 }
 
+// readWebObjects scans the generic /v1/search/webobject projection, which
+// does not select a page URL. Source-specific endpoints use
+// readSourceWebObjects with their 10-column projection.
 func readWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
+	return readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) error {
+		return result.Rows.Scan(
+			&row.SourceUID,
+			&row.ObjectLink,
+			&row.CreatedAt,
+			&row.LastUpdatedAt,
+			&row.ObjectType,
+			&row.ObjectHash,
+			&row.ObjectContent,
+			&row.ObjectHTML,
+			details,
+		)
+	})
+}
+
+func readSourceWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
+	return readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) error {
+		return result.Rows.Scan(
+			&row.SourceUID,
+			&row.PageURL,
+			&row.ObjectLink,
+			&row.CreatedAt,
+			&row.LastUpdatedAt,
+			&row.ObjectType,
+			&row.ObjectHash,
+			&row.ObjectContent,
+			&row.ObjectHTML,
+			details,
+		)
+	})
+}
+
+func readWebObjectRows(result *search.QueryResult, scan func(*WebObjectRow, *[]byte) error) (WebObjectResponse, error) {
 	defer result.Rows.Close() //nolint:errcheck
 	var response WebObjectResponse
 	for result.Rows.Next() {
 		var row WebObjectRow
 		var details []byte
-		if err := result.Rows.Scan(&row.SourceUID, &row.ObjectLink, &row.CreatedAt, &row.LastUpdatedAt, &row.ObjectType, &row.ObjectHash, &row.ObjectContent, &row.ObjectHTML, &details); err != nil {
+		if err := scan(&row, &details); err != nil {
 			return WebObjectResponse{}, err
 		}
 		if !json.Valid(details) {

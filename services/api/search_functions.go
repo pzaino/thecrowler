@@ -115,6 +115,23 @@ type SearchFunctionResponse struct {
 	Items interface{} `json:"items"`
 }
 
+// searchFunctionResponse is the typed OpenAPI response envelope for search
+// functions whose item shape is known at registration time. Runtime handlers
+// keep returning SearchFunctionResponse; the JSON fields are identical.
+type searchFunctionResponse[T any] struct {
+	Kind string `json:"kind"`
+	URL  struct {
+		Type     string `json:"type"`
+		Template string `json:"template"`
+	} `json:"url"`
+	Queries struct {
+		Request []QueryRequest `json:"request"`
+		Limit   int            `json:"limit"`
+		Offset  int            `json:"offset"`
+	} `json:"queries"`
+	Items []T `json:"items"`
+}
+
 type apiCorrelatedSourceSearchResult struct {
 	SourceID  uint64 `json:"source_id"`
 	SourceUID string `json:"source_uid"`
@@ -797,7 +814,11 @@ func nullTimePtr(value sql.NullTime) *time.Time {
 }
 
 func registerSearchFunctionRoute(path string, handler http.HandlerFunc, description string, querySchema interface{}) {
+	registerSearchFunctionRouteWithResponse(path, handler, description, querySchema, SearchFunctionResponse{})
+}
+
+func registerSearchFunctionRouteWithResponse(path string, handler http.HandlerFunc, description string, querySchema, responseSchema interface{}) {
 	tags_none := []string{}
 	http.Handle(path, withPublicMiddlewares(handler))
-	cmn.RegisterAPIRoute(path, []string{"GET"}, description, tags_none, false, false, 200, nil, querySchema, SearchFunctionResponse{})
+	cmn.RegisterAPIRoute(path, []string{"GET"}, description, tags_none, false, false, 200, nil, querySchema, responseSchema)
 }

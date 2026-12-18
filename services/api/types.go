@@ -575,6 +575,7 @@ type WebObjectResponse struct {
 // WebObjectRow represents the structure of the WebObject response
 type WebObjectRow struct {
 	SourceUID     string          `json:"source_uid"`
+	PageURL       string          `json:"page_url"`
 	CreatedAt     string          `json:"created_at"`
 	LastUpdatedAt string          `json:"last_updated_at"`
 	ObjectLink    string          `json:"link"`

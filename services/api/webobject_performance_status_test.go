@@ -53,6 +53,7 @@ func TestPerformWebObjectSearchRetrievesPersistedBrowserResponseStatus(t *testin
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"source_uid",
+			"page_url",
 			"object_link",
 			"created_at",
 			"last_updated_at",
@@ -63,7 +64,8 @@ func TestPerformWebObjectSearchRetrievesPersistedBrowserResponseStatus(t *testin
 			"details",
 		}).AddRow(
 			"source-uid-7",
-			"https://example.test/missing-page",
+			"https://example.test/about",
+			"db",
 			"2026-12-18T00:00:00Z",
 			"2026-12-18T00:00:00Z",
 			"text/html",
@@ -80,6 +82,12 @@ func TestPerformWebObjectSearchRetrievesPersistedBrowserResponseStatus(t *testin
 	}
 	if len(response.Items) != 1 {
 		t.Fatalf("web object items = %d, want 1", len(response.Items))
+	}
+	if got := response.Items[0].PageURL; got != "https://example.test/about" {
+		t.Fatalf("returned page_url = %q, want indexed SearchIndex.page_url", got)
+	}
+	if got := response.Items[0].ObjectLink; got != "db" {
+		t.Fatalf("returned link = %q, want object storage link db", got)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("database expectations: %v", err)

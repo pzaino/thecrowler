@@ -717,9 +717,9 @@ func initAPIv1() {
 
 		registerSearchFunctionRoute("/v1/search/pages", searchPagesFunctionHandler, "Typed PostgreSQL page search endpoint", pagesSearchQuery{})
 
-		registerSearchFunctionRoute("/v1/search/webobjects_by_source", searchWebObjectsBySourceIDHandler, "Web objects collected for a source ID", webObjectsBySourceIDQuery{})
+		registerSearchFunctionRouteWithResponse("/v1/search/webobjects_by_source", searchWebObjectsBySourceIDHandler, "Web objects collected for a source ID", webObjectsBySourceIDQuery{}, searchFunctionResponse[WebObjectRow]{})
 
-		registerSearchFunctionRoute("/v1/search/webobjects_by_source_uid", searchWebObjectsBySourceUIDHandler, "Web objects collected for a source UID", sourceUIDQuery{})
+		registerSearchFunctionRouteWithResponse("/v1/search/webobjects_by_source_uid", searchWebObjectsBySourceUIDHandler, "Web objects collected for a source UID", sourceUIDQuery{}, searchFunctionResponse[WebObjectRow]{})
 
 		registerSearchFunctionRoute("/v1/search/source_status_by_uid", searchSourceStatusByUIDHandler, "Source status lookup by source UID", sourceUIDQuery{})
 
