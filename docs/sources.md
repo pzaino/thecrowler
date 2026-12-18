@@ -242,6 +242,15 @@ click that does not produce a new document (no-op, intercepted click, download,
 new window or a same-document fragment transition) is reported as a skipped
 target and is not indexed as a successfully visited child.
 
+Optional page-event collection under `collect_events` uses the same
+`collectPageLogs()` ingestion for recursive crawling and click-driven
+navigation. Browser `Network.responseReceived` entries persist the native
+numeric `status` property (with a deprecated `statusCode` compatibility alias
+derived from the same value); missing or malformed statuses remain unknown and
+are never defaulted to HTTP 200. Previously stored records that recorded a zero
+status are not rewritten, but they receive correctly collected values when the
+source is refreshed through subsequent crawling.
+
 There are deliberate limitations. A click cannot be replayed automatically to
 satisfy a validation retry. The generic browser setup routine navigates to
 `about:blank`, so it is not rerun between a parent page and an anchor click;

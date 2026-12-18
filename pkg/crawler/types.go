@@ -17,7 +17,10 @@
 package crawler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -214,12 +217,19 @@ type LogParams struct {
 }
 
 // LogResponseInfo represents additional information about a response in network logs.
+//
+// CDP Network.responseReceived events supply the numeric HTTP status in the
+// browser-native `status` property. StatusCode keeps its historical Go name,
+// while the custom JSON codec writes the canonical `status` property and the
+// deprecated `statusCode` compatibility alias from the same field. Decoding
+// accepts either spelling, with canonical `status` taking precedence when both
+// are present.
 type LogResponseInfo struct {
 	BlockedCookies         []BlockedCookie    `json:"blockedCookies,omitempty"`         // The blocked cookies.
 	Headers                map[string]string  `json:"headers,omitempty"`                // The headers of the response.
 	RequestID              string             `json:"requestId"`                        // The ID of the request.
 	ResourceIPAddressSpace string             `json:"resourceIPAddressSpace,omitempty"` // The IP address space of the resource.
-	StatusCode             int                `json:"statusCode"`                       // The status code of the response.
+	StatusCode             int                `json:"status"`                           // The HTTP status reported by the browser.
 	StatusText             string             `json:"statusText"`                       // The status text of the response.
 	MimeType               string             `json:"mimeType,omitempty"`               // The MIME type of the response.
 	Protocol               string             `json:"protocol,omitempty"`               // The protocol of the response.
@@ -231,6 +241,73 @@ type LogResponseInfo struct {
 	Timing                 LogResponseTiming  `json:"timing,omitempty"`                 // Timing information.
 	URL                    string             `json:"url"`                              // The URL of the response.
 	Body                   string             `json:"body,omitempty"`                   // The body of the request.
+}
+
+// logResponseInfoAlias strips the custom codec methods while preserving the
+// struct fields and tags for JSON encoding and decoding.
+type logResponseInfoAlias LogResponseInfo
+
+// UnmarshalJSON decodes a browser response record. Canonical `status` is used
+// when present; historical `statusCode` input is accepted when it is absent.
+// A missing, null or malformed status remains unknown (0) rather than
+// defaulting to a fabricated status or discarding the rest of the response
+// metadata.
+func (r *LogResponseInfo) UnmarshalJSON(data []byte) error {
+	if r == nil {
+		return errors.New("crawler.LogResponseInfo: UnmarshalJSON on nil receiver")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+
+	var decoded logResponseInfoAlias
+	aux := struct {
+		*logResponseInfoAlias
+		CanonicalStatus json.RawMessage `json:"status"`
+		LegacyStatus    json.RawMessage `json:"statusCode"`
+	}{logResponseInfoAlias: &decoded}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	*r = LogResponseInfo(decoded)
+	r.StatusCode = decodeLogResponseStatus(aux.CanonicalStatus, aux.LegacyStatus)
+	return nil
+}
+
+// MarshalJSON writes the canonical browser-native `status` property and the
+// deprecated `statusCode` compatibility alias. Both values are derived from
+// the single StatusCode field so they cannot diverge.
+func (r LogResponseInfo) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		logResponseInfoAlias
+		LegacyStatusCode int `json:"statusCode"`
+	}{
+		logResponseInfoAlias: logResponseInfoAlias(r),
+		LegacyStatusCode:     r.StatusCode,
+	})
+}
+
+func decodeLogResponseStatus(canonical, legacy json.RawMessage) int {
+	if status, present := parseLogResponseStatus(canonical); present {
+		return status
+	}
+	if status, present := parseLogResponseStatus(legacy); present {
+		return status
+	}
+	return 0
+}
+
+func parseLogResponseStatus(raw json.RawMessage) (int, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var status int
+	if err := json.Unmarshal(trimmed, &status); err != nil {
+		return 0, true
+	}
+	return status, true
 }
 
 // LogRequestInfo represents additional information about a request in network logs.

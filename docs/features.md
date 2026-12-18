@@ -209,8 +209,10 @@ See [Email source API payloads](api/email-sources.md) and [Email crawling archit
 - **Page Event Collection**: Can collect browser and JavaScript page events for analysis and event generation.
   - *Benefits*: Helps identify callbacks, dynamic behavior, and security-relevant activity.
 
-- **Page Performance Metrics**: Can persist page-level performance measurements during crawling.
-  - *Benefits*: Supports content-performance analysis alongside the collected page data.
+- **Page Performance Metrics**: Can persist page-level performance measurements and browser network response events during crawling.
+  - *Benefits*: Supports content-performance analysis and downstream tooling such as OWASP AMASS alongside the collected page data.
+  - *Response status*: Each `Network.responseReceived` entry preserves its browser-native numeric `status` property (for example `404`) together with URL, status text, headers, timing, and security details. The deprecated `statusCode` compatibility alias is derived from the same value and cannot diverge from it. Missing or malformed status data remains unknown rather than being defaulted to HTTP 200.
+  - *Existing records*: Previously persisted records with a zero status are left untouched by this patch; affected sources obtain correctly collected response statuses when refreshed through subsequent crawling, and a database migration or global rewrite is not required.
 
 See [Using the `json_query` library plugin](plugins_api/UsingJSONQuery.md).
 

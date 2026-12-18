@@ -1175,9 +1175,7 @@ func collectLoadedWebPage(ctx *ProcessContext, wd vdi.WebDriver, pageURL string,
 	}
 	_ = vdi.Refresh(ctx)
 
-	if ctx.config.Crawler.CollectPageEvents {
-		collectPageLogs(ctx, pageInfo)
-	}
+	collectPageLogsIfEnabled(ctx, pageInfo)
 	if ctx.RefreshCrawlingTimer != nil {
 		ctx.RefreshCrawlingTimer()
 	}
@@ -2050,9 +2048,7 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if processCtx.config.Crawler.CollectPerfMetrics {
 		collectNavigationMetrics(&processCtx.wd, &pageCache)
 	}
-	if processCtx.config.Crawler.CollectPageEvents {
-		collectPageLogs(processCtx, &pageCache)
-	}
+	collectPageLogsIfEnabled(processCtx, &pageCache)
 
 	// Collect XHR
 	if processCtx.config.Crawler.CollectXHR {
@@ -2647,9 +2643,7 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if processCtx.config.Crawler.CollectPerfMetrics {
 		collectNavigationMetrics(&processCtx.wd, &pageCache)
 	}
-	if processCtx.config.Crawler.CollectPageEvents {
-		collectPageLogs(processCtx, &pageCache)
-	}
+	collectPageLogsIfEnabled(processCtx, &pageCache)
 
 	// Collect XHR
 	if processCtx.config.Crawler.CollectXHR {
@@ -2960,6 +2954,15 @@ func collectXHR(ctx *ProcessContext, pageInfo *PageInfo) {
 	//	cmn.DebugMsg(cmn.DbgLvlError, "marshalling XHR data to JSON: %v", err)
 	//}
 	//cmn.DebugMsg(cmn.DbgLvlDebug5, "XHR Data Captured: %s", jsonData)
+}
+
+// collectPageLogsIfEnabled applies the source/global collect_events gate at
+// every browser-backed collection path before ingesting optional page logs.
+func collectPageLogsIfEnabled(ctx *ProcessContext, pageInfo *PageInfo) {
+	if ctx == nil || pageInfo == nil || !ctx.config.Crawler.CollectPageEvents {
+		return
+	}
+	collectPageLogs(ctx, pageInfo)
 }
 
 // Collects the page logs from the browser
