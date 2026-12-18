@@ -115,9 +115,12 @@ func tokenize(input string) tokens {
 
 			// Only reserved search modifiers start a control token. Other
 			// ampersands commonly occur in URL query strings and must remain
-			// part of the search value.
+			// part of the search value. A token that already contains a '?'
+			// is a literal URL (or similar query string); its query
+			// parameters named limit/offset belong to that value, not to
+			// CROWler pagination controls.
 			remainder := string(runes[i:])
-			if !hasControlModifierPrefix(remainder) {
+			if !hasControlModifierPrefix(remainder) || looksLikeLiteralURLToken(currentToken.String()) {
 				currentToken.WriteRune(r)
 				continue
 			}
@@ -142,7 +145,7 @@ func tokenize(input string) tokens {
 				specType = 0
 				continue
 			}
-		case (r == ';' || r == '+') && (!inQuotes && !inEscape):
+		case (r == ';' || r == '+') && (!inQuotes && !inEscape) && !looksLikeLiteralURLToken(currentToken.String()):
 			handleLogicalAnd(&tokens, &currentToken, specType)
 			specType = 0
 		default:
@@ -152,6 +155,15 @@ func tokenize(input string) tokens {
 	handleRemainingToken(&tokens, &currentToken, specType)
 
 	return tokens
+}
+
+// looksLikeLiteralURLToken reports whether the in-progress token is part of a
+// literal URL. Reserved characters and query parameters inside such a token
+// must remain search text rather than becoming CROWler controls or logical
+// operators. A control modifier separated by whitespace starts a fresh token
+// and is therefore still recognized.
+func looksLikeLiteralURLToken(token string) bool {
+	return strings.Contains(token, "?") || strings.Contains(token, "://")
 }
 
 func hasControlModifierPrefix(value string) bool {
@@ -294,6 +306,14 @@ func (s *Searcher) getDefaultFields() []string {
 // ParseAdvancedQuery interpret the "dorcking" query language and returns the SQL query and its parameters.
 // queryBody represent the SQL query body, while input is the "raw" dorking input.
 func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingType string) (ParsedQuery, error) {
+	return s.ParseAdvancedQueryWithPage(queryBody, input, parsingType, PageOverride{})
+}
+
+// ParseAdvancedQueryWithPage parses a dorking query and applies explicit API
+// pagination overrides after embedded modifiers have been parsed. Explicit
+// parameters always take precedence over embedded modifiers and parser
+// defaults.
+func (s *Searcher) ParseAdvancedQueryWithPage(queryBody string, input string, parsingType string, page PageOverride) (ParsedQuery, error) {
 	defaultFields := s.getDefaultFields()
 	tokensData := tokenize(input)
 	var SQLQuery ParsedQuery
@@ -325,9 +345,16 @@ func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingTyp
 		// Extract control modifiers before treating the remainder as search
 		// text. The tokenizer emits both spaced ("term &offset:2") and
 		// attached ("term&offset=2") forms as a token containing the complete
-		// modifier.
-		tokenData.tValue, limit = extractControlModifier(tokenData.tValue, "limit", limit)
-		tokenData.tValue, offset = extractControlModifier(tokenData.tValue, "offset", offset)
+		// modifier. A literal URL query parameter must remain search text.
+		var err error
+		tokenData.tValue, limit, err = extractControlModifier(tokenData.tValue, "limit", limit)
+		if err != nil {
+			return ParsedQuery{}, err
+		}
+		tokenData.tValue, offset, err = extractControlModifier(tokenData.tValue, "offset", offset)
+		if err != nil {
+			return ParsedQuery{}, err
+		}
 
 		// Process the token
 		switch {
@@ -394,15 +421,17 @@ func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingTyp
 
 			currentField = jsonFieldQuery // Set the JSON field as the current field
 
-		case tokenData.tValue == "&offset:":
+		case tokenData.tValue == "&offset:" || tokenData.tValue == "&offset=":
 			if len(tokensData) > i+1 {
 				nextVal := tokensData[i+1].tValue
 				if strings.Contains(nextVal, "&") {
 					parts := strings.SplitN(nextVal, "&", 2)
 					if len(parts) > 0 {
-						if n, err := strconv.Atoi(parts[0]); err == nil {
-							offset = n
+						n, err := parseControlModifierValue("offset", parts[0])
+						if err != nil {
+							return ParsedQuery{}, err
 						}
+						offset = n
 					}
 					if len(parts) == 2 {
 						tokensData[i+1].tValue = "&" + parts[1]
@@ -411,24 +440,28 @@ func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingTyp
 					}
 					skipNextToken = false
 				} else {
-					if n, err := strconv.Atoi(nextVal); err == nil {
-						offset = n
+					n, err := parseControlModifierValue("offset", nextVal)
+					if err != nil {
+						return ParsedQuery{}, err
 					}
+					offset = n
 					tokensData[i+1].tValue = ""
 					skipNextToken = true
 				}
 			}
 			continue
 
-		case tokenData.tValue == "&limit:":
+		case tokenData.tValue == "&limit:" || tokenData.tValue == "&limit=":
 			if len(tokensData) > i+1 {
 				nextVal := tokensData[i+1].tValue
 				if strings.Contains(nextVal, "&") {
 					parts := strings.SplitN(nextVal, "&", 2)
 					if len(parts) > 0 {
-						if n, err := strconv.Atoi(parts[0]); err == nil {
-							limit = n
+						n, err := parseControlModifierValue("limit", parts[0])
+						if err != nil {
+							return ParsedQuery{}, err
 						}
+						limit = n
 					}
 					if len(parts) == 2 {
 						tokensData[i+1].tValue = "&" + parts[1]
@@ -437,9 +470,11 @@ func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingTyp
 					}
 					skipNextToken = false
 				} else {
-					if n, err := strconv.Atoi(nextVal); err == nil {
-						limit = n
+					n, err := parseControlModifierValue("limit", nextVal)
+					if err != nil {
+						return ParsedQuery{}, err
 					}
+					limit = n
 					tokensData[i+1].tValue = ""
 					skipNextToken = true
 				}
@@ -546,6 +581,15 @@ func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingTyp
 		combinedQuery = buildCombinedQuery(queryBody, queryParts)
 	}
 
+	// Explicit API pagination parameters take precedence over embedded
+	// modifiers and parser defaults. Normalize the effective page window before
+	// adding the bound SQL parameters.
+	var err error
+	limit, offset, err = ApplyPageOverride(limit, offset, page)
+	if err != nil {
+		return ParsedQuery{}, err
+	}
+
 	// Add the limit and offset to the list of parameters:
 	queryParams = append(queryParams, limit, offset)
 
@@ -558,19 +602,44 @@ func (s *Searcher) ParseAdvancedQuery(queryBody string, input string, parsingTyp
 	return SQLQuery, nil
 }
 
-func extractControlModifier(value, name string, current int) (string, int) {
+func extractControlModifier(value, name string, current int) (string, int, error) {
 	for _, separator := range []string{":", "="} {
 		marker := "&" + name + separator
 		if index := strings.Index(value, marker); index >= 0 {
-			modifierValue := value[index+len(marker):]
-			if parsed, err := strconv.Atoi(modifierValue); err == nil {
-				current = parsed
-				value = value[:index]
+			// A marker inside a literal URL query string or URL token belongs
+			// to that URL, not to CROWler pagination controls.
+			if looksLikeLiteralURLToken(value[:index]) {
+				break
 			}
-			break
+			modifierValue := value[index+len(marker):]
+			if modifierValue == "" {
+				// Spaced forms (&limit: 25) are handled by the dedicated
+				// token branch below.
+				break
+			}
+			parsed, err := parseControlModifierValue(name, modifierValue)
+			if err != nil {
+				return value, current, err
+			}
+			return value[:index], parsed, nil
 		}
 	}
-	return value, current
+	return value, current, nil
+}
+
+func parseControlModifierValue(name, raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, invalidPagination("%s modifier requires an integer value", name)
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, invalidPagination("%s modifier must be an integer", name)
+	}
+	if parsed < 0 {
+		return 0, invalidPagination("%s modifier must be non-negative", name)
+	}
+	return parsed, nil
 }
 
 func buildCombinedQuery(queryBody string, queryParts [][]string) string {

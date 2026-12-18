@@ -45,7 +45,7 @@ func TestSearchFunctionWrapperAppliesPaginationOutsideFunctionCall(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "stop after capture") {
 		t.Fatalf("expected captured query error, got %v", err)
 	}
-	if fake.lastQuery != "SELECT * FROM search_pages($1, $2) LIMIT $3 OFFSET $4" {
+	if fake.lastQuery != "SELECT * FROM search_pages($1, $2) ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC LIMIT $3 OFFSET $4" {
 		t.Fatalf("unexpected query: %s", fake.lastQuery)
 	}
 	if len(fake.lastArgs) != 4 || fake.lastArgs[0] != "nginx" || fake.lastArgs[1] != "english" || fake.lastArgs[2] != 25 || fake.lastArgs[3] != 50 {
@@ -61,7 +61,7 @@ func TestSearchFunctionSourceFilterAppliesBeforeLimit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop after capture") {
 		t.Fatalf("expected captured query error, got %v", err)
 	}
-	want := "SELECT * FROM search_pages($1, $2) WHERE source_uid = $3 LIMIT $4"
+	want := "SELECT * FROM search_pages($1, $2) WHERE source_uid = $3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC LIMIT $4"
 	if fake.lastQuery != want {
 		t.Fatalf("filter must precede limit, got: %s", fake.lastQuery)
 	}
@@ -80,7 +80,7 @@ func TestSearchFunctionSourceFilterWithOffset(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop after capture") {
 		t.Fatalf("expected captured query error, got %v", err)
 	}
-	want := "SELECT * FROM search_pages($1, $2) WHERE source_uid = $3 LIMIT $4 OFFSET $5"
+	want := "SELECT * FROM search_pages($1, $2) WHERE source_uid = $3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC LIMIT $4 OFFSET $5"
 	if fake.lastQuery != want {
 		t.Fatalf("unexpected query: %s", fake.lastQuery)
 	}
@@ -99,7 +99,7 @@ func TestSearchFunctionEmptySourceFilterLeavesQueryUnchanged(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop after capture") {
 		t.Fatalf("expected captured query error, got %v", err)
 	}
-	if fake.lastQuery != "SELECT * FROM search_pages($1, $2) LIMIT $3" {
+	if fake.lastQuery != "SELECT * FROM search_pages($1, $2) ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC LIMIT $3" {
 		t.Fatalf("empty filter must not alter the query: %s", fake.lastQuery)
 	}
 	if len(fake.lastArgs) != 3 {
@@ -115,7 +115,7 @@ func TestSearchArtifactsFieldsUsesJSONBCast(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop after capture") {
 		t.Fatalf("expected captured query error, got %v", err)
 	}
-	if fake.lastQuery != "SELECT * FROM search_artifacts_fields($1::jsonb) LIMIT $2" {
+	if fake.lastQuery != "SELECT * FROM search_artifacts_fields($1::jsonb) ORDER BY rank DESC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, created_at DESC, last_updated_at DESC LIMIT $2" {
 		t.Fatalf("unexpected query: %s", fake.lastQuery)
 	}
 	if len(fake.lastArgs) != 2 || fake.lastArgs[0] != `{"server":"nginx"}` || fake.lastArgs[1] != 5 {

@@ -25,16 +25,33 @@ import (
 // SearchFunctionOptions controls pagination applied by the Go wrappers around
 // PostgreSQL search functions. The database functions themselves do not accept
 // pagination arguments, so non-zero Limit and Offset values are appended outside
-// the function call. A zero Limit means "no LIMIT".
+// the function call. A zero Limit means "no LIMIT" for internal callers.
 //
 // SourceUID optionally restricts results to one source. Every search function
 // output carries a source_uid column, so the filter is applied in the same
-// outer query before LIMIT/OFFSET. An empty SourceUID leaves the query
-// byte-identical to the unfiltered form.
+// outer query before ORDER BY/LIMIT/OFFSET. An empty SourceUID leaves the
+// source filter absent.
 type SearchFunctionOptions struct {
 	Limit     int
 	Offset    int
 	SourceUID string
+}
+
+// searchFunctionOrderBy defines trusted, endpoint-specific deterministic outer
+// ordering for each PostgreSQL search function. The first expression preserves
+// the function's relevance/primary ordering; the remaining identifiers break
+// ties so offset pagination is stable across repeated requests.
+var searchFunctionOrderBy = map[string]string{
+	"find_correlated_sources_by_domain": "source_id ASC, source_uid ASC, url ASC",
+	"search_pages":                      "rank DESC, index_id DESC, source_uid ASC, page_url ASC",
+	"search_scraped_data":               "rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC",
+	"search_scraped_data_field":         "rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC",
+	"search_artifacts":                  "rank DESC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC",
+	"search_artifacts_field":            "rank DESC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC",
+	"search_artifacts_fields":           "rank DESC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, created_at DESC, last_updated_at DESC",
+	"search_artifacts_by_attribute":     "rank DESC, attribute_key ASC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, attribute_value ASC, attribute_type ASC, created_at DESC, last_updated_at DESC",
+	"search_objects_by_attribute":       "rank DESC, source_type ASC, object_id DESC, source_uid ASC, page_url ASC, created_at DESC, last_updated_at DESC",
+	"search_objects_by_attributes":      "rank DESC, source_type ASC, object_id DESC, source_uid ASC, page_url ASC, created_at DESC, last_updated_at DESC",
 }
 
 // CorrelatedSourceSearchResult represents one row returned by
@@ -464,12 +481,17 @@ func queryPostgresSearchFunction(ctx context.Context, db *Handler, functionName 
 	if opts.Limit < 0 || opts.Offset < 0 {
 		return nil, fmt.Errorf("limit and offset must be non-negative")
 	}
+	orderBy, ok := searchFunctionOrderBy[functionName]
+	if !ok {
+		return nil, fmt.Errorf("missing deterministic ordering for PostgreSQL search function %s", functionName)
+	}
 
 	query := fmt.Sprintf("SELECT * FROM %s(%s)", functionName, joinFunctionArgs(functionArgs))
 	if opts.SourceUID != "" {
 		args = append(args, opts.SourceUID)
 		query += fmt.Sprintf(" WHERE source_uid = $%d", len(args))
 	}
+	query += " ORDER BY " + orderBy
 	if opts.Limit > 0 {
 		args = append(args, opts.Limit)
 		query += fmt.Sprintf(" LIMIT $%d", len(args))

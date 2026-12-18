@@ -3,112 +3,157 @@ package search
 
 // Base query used for SearchIndex search.
 var sqlSearchIndexBody = `
-SELECT DISTINCT
-    COALESCE(s.source_uid, '') AS source_uid,
-    si.title,
-    si.page_url,
-    si.summary,
-    si.detected_type,
-    si.detected_lang,
-    wo.object_content AS content
-FROM
-    SearchIndex si
-LEFT JOIN
-    WebObjectsIndex woi ON si.index_id = woi.index_id
-LEFT JOIN
-    WebObjects wo ON woi.object_id = wo.object_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-LEFT JOIN
-    SourceSearchIndex ssi ON si.index_id = ssi.index_id
-LEFT JOIN
-    Sources s ON ssi.source_id = s.source_id
-WHERE
+SELECT
+    source_uid,
+    title,
+    page_url,
+    summary,
+    detected_type,
+    detected_lang,
+    content
+FROM (
+    SELECT
+        COALESCE(s.source_uid, '') AS source_uid,
+        si.title,
+        si.page_url,
+        si.summary,
+        si.detected_type,
+        si.detected_lang,
+        wo.object_content AS content,
+        MIN(si.created_at) AS created_at,
+        MIN(si.index_id) AS index_id
+    FROM
+        SearchIndex si
+    LEFT JOIN
+        WebObjectsIndex woi ON si.index_id = woi.index_id
+    LEFT JOIN
+        WebObjects wo ON woi.object_id = wo.object_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    LEFT JOIN
+        SourceSearchIndex ssi ON si.index_id = ssi.index_id
+    LEFT JOIN
+        Sources s ON ssi.source_id = s.source_id
+    WHERE
 `
 
 // Same as above but without returning content.
 var sqlSearchIndexBodyNoContent = `
-SELECT DISTINCT
-    COALESCE(s.source_uid, '') AS source_uid,
-    si.title,
-    si.page_url,
-    si.summary,
-    si.detected_type,
-    si.detected_lang,
-    '' AS content
-FROM
-    SearchIndex si
-LEFT JOIN
-    WebObjectsIndex woi ON si.index_id = woi.index_id
-LEFT JOIN
-    WebObjects wo ON woi.object_id = wo.object_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-LEFT JOIN
-    SourceSearchIndex ssi ON si.index_id = ssi.index_id
-LEFT JOIN
-    Sources s ON ssi.source_id = s.source_id
-WHERE
+SELECT
+    source_uid,
+    title,
+    page_url,
+    summary,
+    detected_type,
+    detected_lang,
+    content
+FROM (
+    SELECT
+        COALESCE(s.source_uid, '') AS source_uid,
+        si.title,
+        si.page_url,
+        si.summary,
+        si.detected_type,
+        si.detected_lang,
+        '' AS content,
+        MIN(si.created_at) AS created_at,
+        MIN(si.index_id) AS index_id
+    FROM
+        SearchIndex si
+    LEFT JOIN
+        WebObjectsIndex woi ON si.index_id = woi.index_id
+    LEFT JOIN
+        WebObjects wo ON woi.object_id = wo.object_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    LEFT JOIN
+        SourceSearchIndex ssi ON si.index_id = ssi.index_id
+    LEFT JOIN
+        Sources s ON ssi.source_id = s.source_id
+    WHERE
 `
 
 var sqlScreenshotBody = `
-SELECT DISTINCT
-    COALESCE(src.source_uid, '') AS source_uid,
-    s.screenshot_link,
-    s.created_at,
-    s.last_updated_at,
-    s.type,
-    s.format,
-    s.width,
-    s.height,
-    s.byte_size
-FROM
-    Screenshots AS s
-JOIN
-    SearchIndex AS si ON s.index_id = si.index_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-LEFT JOIN
-    SourceSearchIndex ssi ON si.index_id = ssi.index_id
-LEFT JOIN
-    Sources src ON ssi.source_id = src.source_id
-WHERE
-    s.screenshot_link != '' AND s.screenshot_link IS NOT NULL AND
+SELECT
+    source_uid,
+    screenshot_link,
+    created_at,
+    last_updated_at,
+    type,
+    format,
+    width,
+    height,
+    byte_size
+FROM (
+    SELECT DISTINCT
+        COALESCE(src.source_uid, '') AS source_uid,
+        s.screenshot_link,
+        s.created_at,
+        s.last_updated_at,
+        s.type,
+        s.format,
+        s.width,
+        s.height,
+        s.byte_size
+    FROM
+        Screenshots AS s
+    JOIN
+        SearchIndex AS si ON s.index_id = si.index_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    LEFT JOIN
+        SourceSearchIndex ssi ON si.index_id = ssi.index_id
+    LEFT JOIN
+        Sources src ON ssi.source_id = src.source_id
+    WHERE
+        s.screenshot_link != '' AND s.screenshot_link IS NOT NULL AND
 `
 
 var sqlWebObjectsBody = `
-SELECT DISTINCT
-    COALESCE(s.source_uid, '') AS source_uid,
-    wo.object_link,
-    wo.created_at,
-    wo.last_updated_at,
-    wo.object_type,
-    wo.object_hash,
-    wo.object_content,
-    wo.object_html,
-    wo.details
-FROM
-    WebObjects AS wo
-JOIN
-    WebObjectsIndex AS woi ON wo.object_id = woi.object_id
-JOIN
-    SearchIndex AS si ON woi.index_id = si.index_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-LEFT JOIN
-    SourceSearchIndex ssi ON si.index_id = ssi.index_id
-LEFT JOIN
-    Sources s ON ssi.source_id = s.source_id
-WHERE
-    wo.object_link != '' AND wo.object_link IS NOT NULL AND
+SELECT
+    source_uid,
+    object_link,
+    created_at,
+    last_updated_at,
+    object_type,
+    object_hash,
+    object_content,
+    object_html,
+    details
+FROM (
+    SELECT
+        COALESCE(s.source_uid, '') AS source_uid,
+        wo.object_link,
+        wo.created_at,
+        wo.last_updated_at,
+        wo.object_type,
+        wo.object_hash,
+        wo.object_content,
+        wo.object_html,
+        wo.details,
+        MIN(wo.object_id) AS object_id
+    FROM
+        WebObjects AS wo
+    JOIN
+        WebObjectsIndex AS woi ON wo.object_id = woi.object_id
+    JOIN
+        SearchIndex AS si ON woi.index_id = si.index_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    LEFT JOIN
+        SourceSearchIndex ssi ON si.index_id = ssi.index_id
+    LEFT JOIN
+        Sources s ON ssi.source_id = s.source_id
+    WHERE
+        wo.object_link != '' AND wo.object_link IS NOT NULL AND
 `
 
 var sqlWebObjectsBySourceID = `
@@ -265,39 +310,49 @@ var sqlSourceUIDByName = `
 SELECT source_uid, name, url
 FROM Sources
 WHERE LOWER(name) = LOWER($1)
-ORDER BY source_id;
+ORDER BY source_id
+LIMIT $2 OFFSET $3;
 `
 
 var sqlSourceUIDByURL = `
 SELECT source_uid, name, url
 FROM Sources
 WHERE LOWER(url) = LOWER($1)
-ORDER BY source_id;
+ORDER BY source_id
+LIMIT $2 OFFSET $3;
 `
 
 var sqlScrapedDataBody = `
-SELECT DISTINCT
-    ss.source_id,
-    COALESCE(s.source_uid, '') AS source_uid,
-    si.page_url AS url,
-    sd.last_updated_at AS collected_at,
-    sd.details->'scraped_data' AS scraped_data
-FROM
-    WebObjects AS sd
-JOIN
-    WebObjectsIndex AS woi ON sd.object_id = woi.object_id
-JOIN
-    SearchIndex AS si ON woi.index_id = si.index_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-LEFT JOIN
-    SourceSearchIndex ss ON si.index_id = ss.index_id
-LEFT JOIN
-    Sources s ON ss.source_id = s.source_id
-WHERE
-    si.page_url != '' AND si.page_url IS NOT NULL AND
+SELECT
+    source_id,
+    source_uid,
+    url,
+    collected_at,
+    scraped_data
+FROM (
+    SELECT
+        ss.source_id,
+        COALESCE(s.source_uid, '') AS source_uid,
+        si.page_url AS url,
+        sd.last_updated_at AS collected_at,
+        sd.details->'scraped_data' AS scraped_data,
+        MIN(sd.object_id) AS order_object_id
+    FROM
+        WebObjects AS sd
+    JOIN
+        WebObjectsIndex AS woi ON sd.object_id = woi.object_id
+    JOIN
+        SearchIndex AS si ON woi.index_id = si.index_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    LEFT JOIN
+        SourceSearchIndex ss ON si.index_id = ss.index_id
+    LEFT JOIN
+        Sources s ON ss.source_id = s.source_id
+    WHERE
+        si.page_url != '' AND si.page_url IS NOT NULL AND
 `
 
 var sqlCorrelatedSitesBody = `
@@ -341,47 +396,61 @@ FROM
 `
 
 var sqlNetInfoBody = `
-SELECT DISTINCT
-    COALESCE(s.source_uid, '') AS source_uid,
-    ni.created_at,
-    ni.last_updated_at,
-    ni.details
-FROM
-    NetInfo ni
-JOIN
-    NetInfoIndex nii ON ni.netinfo_id = nii.netinfo_id
-JOIN
-    SearchIndex si ON nii.index_id = si.index_id
-LEFT JOIN
-    SourceSearchIndex ssi ON si.index_id = ssi.index_id
-LEFT JOIN
-    Sources s ON ssi.source_id = s.source_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-WHERE
+SELECT
+    source_uid,
+    created_at,
+    last_updated_at,
+    details
+FROM (
+    SELECT
+        COALESCE(s.source_uid, '') AS source_uid,
+        ni.created_at,
+        ni.last_updated_at,
+        ni.details,
+        MIN(ni.netinfo_id) AS netinfo_id
+    FROM
+        NetInfo ni
+    JOIN
+        NetInfoIndex nii ON ni.netinfo_id = nii.netinfo_id
+    JOIN
+        SearchIndex si ON nii.index_id = si.index_id
+    LEFT JOIN
+        SourceSearchIndex ssi ON si.index_id = ssi.index_id
+    LEFT JOIN
+        Sources s ON ssi.source_id = s.source_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    WHERE
 `
 
 var sqlHTTPInfoBody = `
-SELECT DISTINCT
-    COALESCE(s.source_uid, '') AS source_uid,
-    hi.created_at,
-    hi.last_updated_at,
-    hi.details
-FROM
-    HTTPInfo hi
-JOIN
-    HTTPInfoIndex hii ON hi.httpinfo_id = hii.httpinfo_id
-JOIN
-    SearchIndex si ON hii.index_id = si.index_id
-LEFT JOIN
-    SourceSearchIndex ssi ON si.index_id = ssi.index_id
-LEFT JOIN
-    Sources s ON ssi.source_id = s.source_id
-LEFT JOIN
-    KeywordIndex ki ON si.index_id = ki.index_id
-LEFT JOIN
-    Keywords k ON ki.keyword_id = k.keyword_id
-WHERE
+SELECT
+    source_uid,
+    created_at,
+    last_updated_at,
+    details
+FROM (
+    SELECT
+        COALESCE(s.source_uid, '') AS source_uid,
+        hi.created_at,
+        hi.last_updated_at,
+        hi.details,
+        MIN(hi.httpinfo_id) AS httpinfo_id
+    FROM
+        HTTPInfo hi
+    JOIN
+        HTTPInfoIndex hii ON hi.httpinfo_id = hii.httpinfo_id
+    JOIN
+        SearchIndex si ON hii.index_id = si.index_id
+    LEFT JOIN
+        SourceSearchIndex ssi ON si.index_id = ssi.index_id
+    LEFT JOIN
+        Sources s ON ssi.source_id = s.source_id
+    LEFT JOIN
+        KeywordIndex ki ON si.index_id = ki.index_id
+    LEFT JOIN
+        Keywords k ON ki.keyword_id = k.keyword_id
+    WHERE
 `

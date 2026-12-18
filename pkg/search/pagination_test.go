@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -42,8 +43,11 @@ func TestNormalizeObjectPageOptions(t *testing.T) {
 	}{
 		{name: "zero limit uses default", in: FunctionOptions{}, want: FunctionOptions{Limit: 10, Offset: 0}},
 		{name: "explicit page", in: FunctionOptions{Limit: 25, Offset: 7}, want: FunctionOptions{Limit: 25, Offset: 7}},
-		{name: "max limit", in: FunctionOptions{Limit: 100, Offset: 3}, want: FunctionOptions{Limit: 100, Offset: 3}},
-		{name: "over max", in: FunctionOptions{Limit: 101}, wantErr: true},
+		{name: "accepts 101", in: FunctionOptions{Limit: 101, Offset: 3}, want: FunctionOptions{Limit: 101, Offset: 3}},
+		{name: "accepts 1000", in: FunctionOptions{Limit: 1000}, want: FunctionOptions{Limit: 1000}},
+		{name: "accepts 1000000", in: FunctionOptions{Limit: 1000000}, want: FunctionOptions{Limit: 1000000}},
+		{name: "rejects look-ahead overflow", in: FunctionOptions{Limit: math.MaxInt}, wantErr: true},
+		{name: "rejects offset plus limit overflow", in: FunctionOptions{Limit: 10, Offset: math.MaxInt - 9}, wantErr: true},
 		{name: "negative limit", in: FunctionOptions{Limit: -1}, wantErr: true},
 		{name: "negative offset", in: FunctionOptions{Offset: -1}, wantErr: true},
 	}
@@ -157,7 +161,7 @@ func TestSourceWebObjectPaginationExecutesBoundedParameterizedSQL(t *testing.T) 
 		handler := &objectPaginationTestHandler{db: db}
 		var dbHandler cdb.Handler = handler
 		engine := NewSearcher(&dbHandler, cfgWithNoAPI())
-		for _, opts := range []FunctionOptions{{Limit: 101}, {Limit: -1}, {Offset: -1}} {
+		for _, opts := range []FunctionOptions{{Limit: math.MaxInt}, {Limit: -1}, {Offset: -1}} {
 			if _, err := engine.SearchWebObjectsBySourceIDContext(context.Background(), 7, opts); err == nil {
 				t.Fatalf("invalid options %+v were accepted", opts)
 			}
@@ -216,8 +220,8 @@ func TestGenericObjectQueriesRemainBoundedByDefault(t *testing.T) {
 			if len(handler.lastArgs) < 2 {
 				t.Fatalf("object query args missing pagination: %#v", handler.lastArgs)
 			}
-			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != DefaultObjectPageLimit {
-				t.Fatalf("default limit bound = %#v, want %d", got, DefaultObjectPageLimit)
+			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != DefaultObjectPageLimit+1 {
+				t.Fatalf("default look-ahead limit bound = %#v, want %d", got, DefaultObjectPageLimit+1)
 			}
 			if got := handler.lastArgs[len(handler.lastArgs)-1]; got != 0 {
 				t.Fatalf("default offset bound = %#v, want 0", got)

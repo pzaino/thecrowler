@@ -39,6 +39,7 @@ import (
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
+	search "github.com/pzaino/thecrowler/v2/pkg/search"
 	ws "github.com/pzaino/thecrowler/v2/pkg/ws"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -693,25 +694,25 @@ func initAPIv1() {
 		// Search query handlers
 
 		http.Handle("/v1/search/general", withPublicMiddlewares(searchHandler))
-		cmn.RegisterAPIRoute("/v1/search/general", []string{"GET"}, "General search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, SearchResult{})
+		cmn.RegisterAPIRoute("/v1/search/general", []string{"GET", "POST"}, "General search endpoint", tagsNone, false, false, 200, generalSearchRequest{}, cmn.StdAPIQuery{}, SearchResult{})
 
 		http.Handle("/v1/search/netinfo", withPublicMiddlewares(netInfoHandler))
-		cmn.RegisterAPIRoute("/v1/search/netinfo", []string{"GET"}, "Network information search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, NetInfoResponse{})
+		cmn.RegisterAPIRoute("/v1/search/netinfo", []string{"GET", "POST"}, "Network information search endpoint", tagsNone, false, false, 200, titleSearchRequest{}, cmn.StdAPIQuery{}, NetInfoResponse{})
 
 		http.Handle("/v1/search/httpinfo", withPublicMiddlewares(httpInfoHandler))
-		cmn.RegisterAPIRoute("/v1/search/httpinfo", []string{"GET"}, "HTTP information search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, HTTPInfoResponse{})
+		cmn.RegisterAPIRoute("/v1/search/httpinfo", []string{"GET", "POST"}, "HTTP information search endpoint", tagsNone, false, false, 200, titleSearchRequest{}, cmn.StdAPIQuery{}, HTTPInfoResponse{})
 
 		http.Handle("/v1/search/screenshot", withPublicMiddlewares(scrImgSrchHandler))
-		cmn.RegisterAPIRoute("/v1/search/screenshot", []string{"GET"}, "Screenshot search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, ScreenshotResponse{})
+		cmn.RegisterAPIRoute("/v1/search/screenshot", []string{"GET", "POST"}, "Screenshot search endpoint", tagsNone, false, false, 200, ScreenshotRequest{}, cmn.StdAPIQuery{}, ScreenshotResponse{})
 
 		http.Handle("/v1/search/webobject", withPublicMiddlewares(webObjectHandler))
-		cmn.RegisterAPIRoute("/v1/search/webobject", []string{"GET"}, "Web object search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, WebObjectResponse{})
+		cmn.RegisterAPIRoute("/v1/search/webobject", []string{"GET", "POST"}, "Web object search endpoint", tagsNone, false, false, 200, WebObjectRequest{}, cmn.StdAPIQuery{}, WebObjectResponse{})
 
 		http.Handle("/v1/search/correlated_sites", withPublicMiddlewares(webCorrelatedSitesHandler))
-		cmn.RegisterAPIRoute("/v1/search/correlated_sites", []string{"GET"}, "Correlated sites search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, CorrelatedSitesResponse{})
+		cmn.RegisterAPIRoute("/v1/search/correlated_sites", []string{"GET", "POST"}, "Correlated sites search endpoint", tagsNone, false, false, 200, CorrelatedSitesRequest{}, cmn.StdAPIQuery{}, CorrelatedSitesResponse{})
 
 		http.Handle("/v1/search/collected_data", withPublicMiddlewares(webScrapedDataHandler))
-		cmn.RegisterAPIRoute("/v1/search/collected_data", []string{"GET"}, "Collected data search endpoint", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, ScrapedDataResponse{})
+		cmn.RegisterAPIRoute("/v1/search/collected_data", []string{"GET", "POST"}, "Collected data search endpoint", tagsNone, false, false, 200, ScrapedDataRequest{}, cmn.StdAPIQuery{}, ScrapedDataResponse{})
 
 		registerSearchFunctionRoute("/v1/search/correlated_sources", searchCorrelatedSourcesByDomainHandler, "Typed PostgreSQL correlated-source search endpoint", correlatedSourcesSearchQuery{})
 
@@ -857,13 +858,13 @@ func initAPIv1() {
 		cmn.RegisterAPIRoute("/v1/source/vacuum", []string{"GET"}, "Vacuum source endpoint (console)", tagsNone, true, false, 204, nil, StdAPIBasicQuery{}, nil)
 
 		http.Handle("/v1/source/status", singleURLstatusHandlerWithMiddlewares)
-		cmn.RegisterAPIRoute("/v1/source/status", []string{"GET"}, "Single URL status endpoint (console)", tagsNone, true, false, 200, nil, cmn.StdAPIQuery{}, SourcesStatusResponse{})
+		cmn.RegisterAPIRoute("/v1/source/status", []string{"GET"}, "Single URL status endpoint (console)", tagsNone, true, false, 200, nil, sourceStatusQuery{}, SourcesStatusResponse{})
 
 		http.Handle("/v1/source/statuses", allURLstatusHandlerWithMiddlewares)
-		cmn.RegisterAPIRoute("/v1/source/statuses", []string{"GET"}, "All URLs status endpoint (console)", tagsNone, true, false, 200, nil, nil, SourcesStatusResponse{})
+		cmn.RegisterAPIRoute("/v1/source/statuses", []string{"GET"}, "All URLs status endpoint (console)", tagsNone, true, false, 200, nil, sourceStatusListQuery{}, SourcesStatusResponse{})
 
 		http.Handle("/v1/source/statuses/filter", filteredURLstatusHandlerWithMiddlewares)
-		cmn.RegisterAPIRoute("/v1/source/statuses/filter", []string{"GET"}, "Filtered URLs status endpoint (console)", tagsNone, true, false, 200, nil, cmn.StdAPIQuery{}, SourcesStatusResponse{})
+		cmn.RegisterAPIRoute("/v1/source/statuses/filter", []string{"GET"}, "Filtered URLs status endpoint (console)", tagsNone, true, false, 200, nil, sourceStatusQuery{}, SourcesStatusResponse{})
 
 		// Configuration inspection endpoints
 
@@ -1382,18 +1383,23 @@ func searchHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performSearch(r.Context(), query, &dbHandler)
+	results, err := performSearch(r.Context(), query, &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
 	results.SetHeaderFields(
 		"customsearch#search",
 		jsonResponse,
-		GetQueryTemplate("search", "v1", r.Method),
+		GetQueryTemplate("general", "v1/search", r.Method),
 		[]QueryRequest{
 			{
 				"search",
@@ -1408,13 +1414,8 @@ func searchHandler(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 	)
-	if err != nil {
-		totalErrors.Add(1)
-	} else {
-		totalSuccess.Add(1)
-	}
-
-	handleErrorAndRespond(w, err, results, "Error performing search: %v", http.StatusInternalServerError, successCode)
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing search: %v", http.StatusInternalServerError, successCode)
 }
 
 func webObjectHandler(w http.ResponseWriter, r *http.Request) {
@@ -1424,50 +1425,50 @@ func webObjectHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in webobject search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performWebObjectSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performWebObjectSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing webobject search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
+	results.SetHeaderFields(
+		"webobject#search",
+		jsonResponse,
+		GetQueryTemplate("webobject", "v1/search", r.Method),
+		[]QueryRequest{
+			{
+				"search",
+				len(results.Items),
+				query,
+				len(results.Items),
+				results.Queries.Offset,
+				"utf8",
+				"utf8",
+				"off",
+				"0",
+			},
+		},
+	)
 	if results.IsEmpty() {
-		var retCode int
+		retCode := successCode
 		if config.API.Return404 {
 			retCode = http.StatusNotFound
 			totalErrors.Add(1)
 		} else {
-			retCode = successCode
 			totalSuccess.Add(1)
 		}
-		handleErrorAndRespond(w, err, results, "Error performing webobject search: %v", http.StatusNotFound, retCode)
-	} else {
-		results.SetHeaderFields(
-			"webobject#search",
-			jsonResponse,
-			GetQueryTemplate("webobject", "v1", r.Method),
-			[]QueryRequest{
-				{
-					"search",
-					len(results.Items),
-					query,
-					len(results.Items),
-					results.Queries.Offset,
-					"utf8",
-					"utf8",
-					"off",
-					"0",
-				},
-			},
-		)
-		if err != nil {
-			totalErrors.Add(1)
-		} else {
-			totalSuccess.Add(1)
-		}
-		handleErrorAndRespond(w, err, results, "Error performing webobject search: %v", http.StatusInternalServerError, successCode)
+		handleErrorAndRespond(w, nil, results, "Error performing webobject search: %v", http.StatusNotFound, retCode)
+		return
 	}
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing webobject search: %v", http.StatusInternalServerError, successCode)
 }
 
 func webCorrelatedSitesHandler(w http.ResponseWriter, r *http.Request) {
@@ -1477,50 +1478,50 @@ func webCorrelatedSitesHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in correlatedsites search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performCorrelatedSitesSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performCorrelatedSitesSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing correlatedsites search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
+	results.SetHeaderFields(
+		"correlatedsites#search",
+		jsonResponse,
+		GetQueryTemplate("correlated_sites", "v1/search", r.Method),
+		[]QueryRequest{
+			{
+				"search",
+				len(results.Items),
+				query,
+				len(results.Items),
+				results.Queries.Offset,
+				"utf8",
+				"utf8",
+				"off",
+				"0",
+			},
+		},
+	)
 	if results.IsEmpty() {
-		var retCode int
+		retCode := successCode
 		if config.API.Return404 {
 			retCode = http.StatusNotFound
 			totalErrors.Add(1)
 		} else {
-			retCode = successCode
 			totalSuccess.Add(1)
 		}
-		handleErrorAndRespond(w, err, results, "Error performing correlatedsites search: %v", http.StatusNotFound, retCode)
-	} else {
-		results.SetHeaderFields(
-			"correlatedsites#search",
-			jsonResponse,
-			GetQueryTemplate("correlatedsites", "v1", r.Method),
-			[]QueryRequest{
-				{
-					"search",
-					len(results.Items),
-					query,
-					len(results.Items),
-					results.Queries.Offset,
-					"utf8",
-					"utf8",
-					"off",
-					"0",
-				},
-			},
-		)
-		if err != nil {
-			totalErrors.Add(1)
-		} else {
-			totalSuccess.Add(1)
-		}
-		handleErrorAndRespond(w, err, results, "Error performing correlatedsites search: %v", http.StatusInternalServerError, successCode)
+		handleErrorAndRespond(w, nil, results, "Error performing correlatedsites search: %v", http.StatusNotFound, retCode)
+		return
 	}
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing correlatedsites search: %v", http.StatusInternalServerError, successCode)
 }
 
 // webScrapedDataHandler handles the search requests for scraped data
@@ -1531,50 +1532,50 @@ func webScrapedDataHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in scraped_data search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performScrapedDataSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performScrapedDataSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing scraped_data search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
+	results.SetHeaderFields(
+		"scraped_data#search",
+		jsonResponse,
+		GetQueryTemplate("collected_data", "v1/search", r.Method),
+		[]QueryRequest{
+			{
+				"search",
+				len(results.Items),
+				query,
+				len(results.Items),
+				results.Queries.Offset,
+				"utf8",
+				"utf8",
+				"off",
+				"0",
+			},
+		},
+	)
 	if results.IsEmpty() {
-		var retCode int
+		retCode := successCode
 		if config.API.Return404 {
 			retCode = http.StatusNotFound
 			totalErrors.Add(1)
 		} else {
-			retCode = successCode
 			totalSuccess.Add(1)
 		}
-		handleErrorAndRespond(w, err, results, "Error performing scraped_data search: %v", http.StatusNotFound, retCode)
-	} else {
-		results.SetHeaderFields(
-			"scraped_data#search",
-			jsonResponse,
-			GetQueryTemplate("scraped_data", "v1", r.Method),
-			[]QueryRequest{
-				{
-					"search",
-					len(results.Items),
-					query,
-					len(results.Items),
-					results.Queries.Offset,
-					"utf8",
-					"utf8",
-					"off",
-					"0",
-				},
-			},
-		)
-		if err != nil {
-			totalErrors.Add(1)
-		} else {
-			totalSuccess.Add(1)
-		}
-		handleErrorAndRespond(w, err, results, "Error performing correlatedsites search: %v", http.StatusInternalServerError, successCode)
+		handleErrorAndRespond(w, nil, results, "Error performing scraped_data search: %v", http.StatusNotFound, retCode)
+		return
 	}
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing scraped_data search: %v", http.StatusInternalServerError, successCode)
 }
 
 // scrImgSrchHandler handles the search requests for screenshot images
@@ -1585,32 +1586,50 @@ func scrImgSrchHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in screenshot search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performScreenshotSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
-	if results == (ScreenshotResponse{}) {
-		var retCode int
+	results, err := performScreenshotSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing screenshot search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
+	results.SetHeaderFields(
+		"screenshot#search",
+		jsonResponse,
+		GetQueryTemplate("screenshot", "v1/search", r.Method),
+		[]QueryRequest{
+			{
+				"search",
+				len(results.Items),
+				query,
+				len(results.Items),
+				results.Queries.Offset,
+				"utf8",
+				"utf8",
+				"off",
+				"0",
+			},
+		},
+	)
+	if results.IsEmpty() {
+		retCode := successCode
 		if config.API.Return404 {
 			retCode = http.StatusNotFound
 			totalErrors.Add(1)
 		} else {
-			retCode = successCode
 			totalSuccess.Add(1)
 		}
-		handleErrorAndRespond(w, err, results, "Error performing screenshot search: %v", http.StatusInternalServerError, retCode)
-	} else {
-		if err != nil {
-			totalErrors.Add(1)
-		} else {
-			totalSuccess.Add(1)
-		}
-		handleErrorAndRespond(w, err, results, "Error performing screenshot search: %v", http.StatusInternalServerError, successCode)
+		handleErrorAndRespond(w, nil, results, "Error performing screenshot search: %v", http.StatusNotFound, retCode)
+		return
 	}
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing screenshot search: %v", http.StatusInternalServerError, successCode)
 }
 
 // netInfoHandler handles the network information requests
@@ -1621,50 +1640,50 @@ func netInfoHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in netinfo search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performNetInfoSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performNetInfoSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing netinfo search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
+	results.SetHeaderFields(
+		"netinfo#search",
+		jsonResponse,
+		GetQueryTemplate("netinfo", "v1/search", r.Method),
+		[]QueryRequest{
+			{
+				"search",
+				len(results.Items),
+				query,
+				len(results.Items),
+				results.Queries.Offset,
+				"utf8",
+				"utf8",
+				"off",
+				"0",
+			},
+		},
+	)
 	if results.isEmpty() {
-		var retCode int
+		retCode := successCode
 		if config.API.Return404 {
 			retCode = http.StatusNotFound
 			totalErrors.Add(1)
 		} else {
-			retCode = successCode
 			totalSuccess.Add(1)
 		}
-		handleErrorAndRespond(w, err, results, "Error performing netinfo search: %v", http.StatusNotFound, retCode)
-	} else {
-		results.SetHeaderFields(
-			"netinfo#search",
-			jsonResponse,
-			GetQueryTemplate("netinfo", "v1", r.Method),
-			[]QueryRequest{
-				{
-					"search",
-					len(results.Items),
-					query,
-					len(results.Items),
-					results.Queries.Offset,
-					"utf8",
-					"utf8",
-					"off",
-					"0",
-				},
-			},
-		)
-		if err != nil {
-			totalErrors.Add(1)
-		} else {
-			totalSuccess.Add(1)
-		}
-		handleErrorAndRespond(w, err, results, "Error performing netinfo search: %v", http.StatusInternalServerError, successCode)
+		handleErrorAndRespond(w, nil, results, "Error performing netinfo search: %v", http.StatusNotFound, retCode)
+		return
 	}
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing netinfo search: %v", http.StatusInternalServerError, successCode)
 }
 
 // httpInfoHandler handles the http information requests
@@ -1675,50 +1694,50 @@ func httpInfoHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, page, err := extractSearchQueryOrBody(r)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in httpinfo search request", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performHTTPInfoSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performHTTPInfoSearch(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, page)
+	if err != nil {
+		totalErrors.Add(1)
+		handleErrorAndRespond(w, err, nil, "Error performing httpinfo search: %v", searchRequestErrorStatus(err), successCode)
+		return
+	}
+	results.SetHeaderFields(
+		"httpinfo#search",
+		jsonResponse,
+		GetQueryTemplate("httpinfo", "v1/search", r.Method),
+		[]QueryRequest{
+			{
+				"search",
+				len(results.Items),
+				query,
+				len(results.Items),
+				results.Queries.Offset,
+				"utf8",
+				"utf8",
+				"off",
+				"0",
+			},
+		},
+	)
 	if results.IsEmpty() {
-		var retCode int
+		retCode := successCode
 		if config.API.Return404 {
 			retCode = http.StatusNotFound
 			totalErrors.Add(1)
 		} else {
-			retCode = successCode
 			totalSuccess.Add(1)
 		}
-		handleErrorAndRespond(w, err, results, "Error performing httpinfo search: %v", http.StatusNotFound, retCode)
-	} else {
-		results.SetHeaderFields(
-			"httpinfo#search",
-			jsonResponse,
-			GetQueryTemplate("httpinfo", "v1", r.Method),
-			[]QueryRequest{
-				{
-					"search",
-					len(results.Items),
-					query,
-					len(results.Items),
-					results.Queries.Offset,
-					"utf8",
-					"utf8",
-					"off",
-					"0",
-				},
-			},
-		)
-		if err != nil {
-			totalErrors.Add(1)
-		} else {
-			totalSuccess.Add(1)
-		}
-		handleErrorAndRespond(w, err, results, "Error performing httpinfo search: %v", http.StatusInternalServerError, successCode)
+		handleErrorAndRespond(w, nil, results, "Error performing httpinfo search: %v", http.StatusNotFound, retCode)
+		return
 	}
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing httpinfo search: %v", http.StatusInternalServerError, successCode)
 }
 
 // addSourceHandler handles the addition of new sources
@@ -1827,6 +1846,29 @@ func vacuumSourceHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // singleURLstatusHandler handles the status requests
+func sourceStatusPageOptionsForRequest(r *http.Request, requireQuery bool) (string, search.FunctionOptions, error) {
+	if requireQuery {
+		query, page, err := extractSearchQueryOrBody(r)
+		if err != nil {
+			return "", search.FunctionOptions{}, err
+		}
+		opts, err := search.NormalizeObjectPageOptions(search.FunctionOptions{Limit: page.Limit, Offset: page.Offset})
+		if err != nil {
+			return "", search.FunctionOptions{}, newSearchRequestBadRequest("%v", err)
+		}
+		return query, opts, nil
+	}
+	page, err := parsePaginationQueryValues(r.URL.Query())
+	if err != nil {
+		return "", search.FunctionOptions{}, newSearchRequestBadRequest("%v", err)
+	}
+	opts, err := search.NormalizeObjectPageOptions(search.FunctionOptions{Limit: page.Limit, Offset: page.Offset})
+	if err != nil {
+		return "", search.FunctionOptions{}, newSearchRequestBadRequest("%v", err)
+	}
+	return "", opts, nil
+}
+
 func singleURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	if !acquireDBAdmission(w, true) {
 		return
@@ -1834,20 +1876,21 @@ func singleURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, opts, err := sourceStatusPageOptionsForRequest(r, true)
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in status request", http.StatusBadRequest, successCode)
+		handleErrorAndRespond(w, err, nil, "Invalid status request: %v", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performGetURLStatusContext(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performGetURLStatusPageContext(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, opts)
 	if err != nil {
 		totalErrors.Add(1)
-	} else {
-		totalSuccess.Add(1)
+		handleErrorAndRespond(w, err, results, "Error performing status: %v", searchRequestErrorStatus(err), successCode)
+		return
 	}
-	handleErrorAndRespond(w, err, results, "Error performing status: %v", http.StatusInternalServerError, successCode)
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing status: %v", http.StatusInternalServerError, successCode)
 }
 
 // filteredURLstatusHandler handles status requests for sources whose URL contains the q filter.
@@ -1858,19 +1901,21 @@ func filteredURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
-	query, err := extractQueryOrBody(r)
+	query, opts, err := sourceStatusPageOptionsForRequest(r, true)
+	defer r.Body.Close() // nolint: errcheck
 	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Missing parameter 'q' in filtered statuses request", http.StatusBadRequest, successCode)
+		handleErrorAndRespond(w, err, nil, "Invalid filtered statuses request: %v", http.StatusBadRequest, successCode)
 		return
 	}
 
-	results, err := performGetFilteredURLStatusContext(r.Context(), query, getQTypeFromName(r.Method), &dbHandler)
+	results, err := performGetFilteredURLStatusPageContext(r.Context(), query, getQTypeFromName(r.Method), &dbHandler, opts)
 	if err != nil {
 		totalErrors.Add(1)
-	} else {
-		totalSuccess.Add(1)
+		handleErrorAndRespond(w, err, results, "Error performing filtered status: %v", searchRequestErrorStatus(err), successCode)
+		return
 	}
-	handleErrorAndRespond(w, err, results, "Error performing filtered status: %v", http.StatusInternalServerError, successCode)
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing filtered status: %v", http.StatusInternalServerError, successCode)
 }
 
 // allURLstatusHandler handles the status requests for all sources
@@ -1881,14 +1926,20 @@ func allURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	defer dbAdmission.Release()
 
 	successCode := http.StatusOK
+	_, opts, err := sourceStatusPageOptionsForRequest(r, false)
+	if err != nil {
+		handleErrorAndRespond(w, err, nil, "Invalid status pagination: %v", http.StatusBadRequest, successCode)
+		return
+	}
 
-	results, err := performGetAllURLStatusContext(r.Context(), getQTypeFromName(r.Method), &dbHandler)
+	results, err := performGetAllURLStatusPageContext(r.Context(), opts, &dbHandler)
 	if err != nil {
 		totalErrors.Add(1)
-	} else {
-		totalSuccess.Add(1)
+		handleErrorAndRespond(w, err, results, "Error performing status: %v", searchRequestErrorStatus(err), successCode)
+		return
 	}
-	handleErrorAndRespond(w, err, results, "Error performing status: %v", http.StatusInternalServerError, successCode)
+	totalSuccess.Add(1)
+	handleErrorAndRespond(w, nil, results, "Error performing status: %v", http.StatusInternalServerError, successCode)
 }
 
 func parseInformationSeedIDFromRequest(r *http.Request) (uint64, error) {

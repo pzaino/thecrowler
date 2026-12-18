@@ -41,109 +41,182 @@ The Event API can also be customized via the plugin system, however, given that 
 
 ## Search endpoints
 
-Search endpoints are enabled unless `api.disable_default` is true. They accept a
-`q` query parameter for GET requests and the equivalent JSON body for POST
-requests through the shared search handler. Use `limit` and `offset` for
-pagination where the backing handler supports them. The `q` parameter supports
-CROWler dorking operators such as `title:admin` and logical OR expressions such
-as `title:admin||administrator`.
+Search endpoints are enabled unless `api.disable_default` is true. Collection
+endpoints are bounded by default and accept `limit` and `offset` parameters for
+deterministic offset pagination. Only the singular source-status lookup by UID
+is not a collection; it does not accept pagination parameters.
 
 | Method | Endpoint | Result focus |
 | --- | --- | --- |
 | GET/POST | `/v1/search/general` | General search results from the CROWler index. |
 | GET/POST | `/v1/search/netinfo` | Network information for matching sites. |
 | GET/POST | `/v1/search/httpinfo` | HTTP information, detected technologies, and SSL information. |
-| GET/POST | `/v1/search/screenshot` | Screenshot search results. |
+| GET/POST | `/v1/search/screenshot` | Screenshot search results; `items` contains every selected screenshot row. |
 | GET/POST | `/v1/search/webobject` | Web object search results. |
-| GET | `/v1/search/webobjects_by_source` | Web objects associated with an indexed page of one source, selected by `source_id`. |
-| GET | `/v1/search/webobjects_by_source_uid` | Equivalent source web-object associations selected by stable `source_uid`. |
+| GET/POST | `/v1/search/webobjects_by_source` | Web objects associated with an indexed page of one source, selected by `source_id`. |
+| GET/POST | `/v1/search/webobjects_by_source_uid` | Equivalent source web-object associations selected by stable `source_uid`. |
 | GET/POST | `/v1/search/correlated_sites` | Sites correlated with the requested terms. |
 | GET/POST | `/v1/search/collected_data` | Collected/scraped data related to the requested terms. |
-| GET | `/v1/search/correlated_sources` | Typed PostgreSQL correlated-source search. |
-| GET | `/v1/search/pages` | Typed PostgreSQL page search. |
-| GET | `/v1/search/scraped_data` | Typed PostgreSQL scraped-data search. |
-| GET | `/v1/search/scraped_data_field` | Typed PostgreSQL scraped-data field search. |
-| GET | `/v1/search/artifacts` | Typed PostgreSQL artifact search. |
-| GET | `/v1/search/artifacts_field` | Typed PostgreSQL artifact field search. |
-| GET | `/v1/search/artifacts_fields` | Typed PostgreSQL multi-field artifact search. |
-| GET | `/v1/search/artifacts_attribute` | Typed PostgreSQL artifact-attribute search. |
-| GET | `/v1/search/objects_attribute` | Typed PostgreSQL object-attribute search. |
-| GET | `/v1/search/objects_attributes` | Typed PostgreSQL multi-attribute object search. |
+| GET/POST | `/v1/search/correlated_sources` | Typed PostgreSQL correlated-source search. |
+| GET/POST | `/v1/search/pages` | Typed PostgreSQL page search. |
+| GET/POST | `/v1/search/source_status_by_uid` | Singular source-status lookup by unique `source_uid` (no pagination). |
+| GET/POST | `/v1/search/source_uid_by_name` | Paginated source UID lookup by name. |
+| GET/POST | `/v1/search/source_uid_by_url` | Paginated source UID lookup by URL. |
+| GET/POST | `/v1/search/scraped_data` | Typed PostgreSQL scraped-data search. |
+| GET/POST | `/v1/search/scraped_data_field` | Typed PostgreSQL scraped-data field search. |
+| GET/POST | `/v1/search/artifacts` | Typed PostgreSQL artifact search. |
+| GET/POST | `/v1/search/artifacts_field` | Typed PostgreSQL artifact field search. |
+| GET/POST | `/v1/search/artifacts_fields` | Typed PostgreSQL multi-field artifact search. |
+| GET/POST | `/v1/search/artifacts_attribute` | Typed PostgreSQL artifact-attribute search. |
+| GET/POST | `/v1/search/objects_attribute` | Typed PostgreSQL object-attribute search. |
+| GET/POST | `/v1/search/objects_attributes` | Typed PostgreSQL multi-attribute object search. |
 
-Example:
+### Search pagination contract
+
+Ordinary collection endpoints use a bounded default page size of **10**:
+
+| Collection | Default page size |
+| --- | ---: |
+| General search | 10 |
+| WebObjects, WebObjects by source ID/UID | 10 |
+| NetInfo | 10 |
+| HTTPInfo | 10 |
+| Screenshots | 10 |
+| Correlated sites | 10 |
+| Collected data | 10 |
+| Typed PostgreSQL search functions | 10 |
+| Source UID lookups by name/URL | 10 |
+| Source status collections | 10 |
+
+Pagination parameters have the same semantics across these endpoints:
+
+- `limit` omitted or `limit=0` uses the endpoint default (10 for ordinary
+  collections).
+- A positive `limit` is honoured as requested. There is no arbitrary hard-coded
+  maximum page size; explicitly large pages are limited only by integer
+  representation, ordinary database/server resources, cancellation and the
+  configured request/database timeouts.
+- `offset` omitted or `offset=0` starts at the beginning. Positive offsets are
+  zero-based and skip that many matching results.
+- Negative, non-numeric, overflowing and non-representable values return HTTP
+  `400`. A value that would overflow the internal `limit + 1` continuation
+  look-ahead or `offset + count` next-offset calculation (for example
+  `limit=9223372036854775807`) is rejected with a clear validation error rather
+  than truncating the requested page.
+- Empty result pages return `"items": []`, never a missing or null collection.
+- Pagination is applied at the database level using bound parameters before
+  payload transfer where applicable. The database fetches at most one
+  lightweight/bounded look-ahead result to determine continuation.
+- Offset pagination operates on the current live collection, not an immutable
+  historical snapshot. Concurrent crawls or object changes between requests may
+  shift, add or remove rows across pages.
+
+Search response envelopes report the effective pagination values in
+`queries`:
+
+- `queries.limit` and `queries.offset` are the normalized values used.
+- `queries.has_more` is `true` only when additional matching results exist.
+- `queries.next_offset`, when present, equals `offset + count` for the next
+  request. It is omitted on the final page, including when the collection size
+  is an exact multiple of `limit` and when the result is empty.
+- `queries.request[0].count` and the existing
+  `queries.request[0].totalResults` report the number of items returned in
+  this page; they are not a full-result database count. `startIndex` is the
+  effective offset.
+- Search GET URL templates reference the actual registered endpoint path and
+  its typed selector(s) (for example `q`, `source_id`, `source_uid`, `domain`,
+  `field_name`, `field_value` or `filters`) together with `{limit}` and
+  `{offset}`. POST templates identify the POST endpoint path.
+
+### GET, POST and CROWler dorking syntax
+
+Legacy search endpoints support GET query parameters and structured JSON POST
+bodies:
+
+| Endpoint | GET selector | POST JSON selector and pagination |
+| --- | --- | --- |
+| `/v1/search/general` | `q` | `{"q":"...","limit":10,"offset":0}`; a raw dorking-expression string POST body is also accepted for legacy clients |
+| `/v1/search/netinfo`, `/v1/search/httpinfo` | `q` | `{"title":"...","limit":10,"offset":0}` |
+| `/v1/search/screenshot` | `q` | `{"url":"...","limit":10,"offset":0}` plus existing screenshot options |
+| `/v1/search/webobject` | `q` | `{"url":"...","limit":10,"offset":0}` |
+| `/v1/search/correlated_sites` | `q` | `{"url":"...","limit":10,"offset":0}` |
+| `/v1/search/collected_data` | `q` | `{"url":"...","limit":10,"offset":0}` |
+
+Typed search-function endpoints accept the parameters documented by their
+OpenAPI schema as GET query parameters or as an equivalent JSON POST body. For
+example, `{"title":"example.com","limit":5,"offset":20}` on POST to NetInfo
+uses limit 5 and offset 20. Malformed or invalid pagination values return HTTP
+`400` for both GET and POST.
+
+The general search expression supports CROWler dorking operators such as
+`title:admin`, quoted phrases and logical OR/AND expressions. Embedded
+pagination modifiers (`&limit:25`, `&limit=25`, `&offset:5`, `&offset=5`) remain
+supported. Explicit API `limit`/`offset` parameters take precedence per
+parameter over embedded modifiers and parser defaults; explicit `limit=0` or
+`offset=0` overrides an embedded modifier with the endpoint default or zero.
+A `limit` or `offset` query parameter that is part of a literal URL is treated
+as part of that literal search value, not as a CROWler pagination control.
+Percent-encoded search values are decoded once and preserved.
+
+Example GET requests:
 
 ```text
-/v1/search/webobject?q=example.com&offset=1
+GET /v1/search/webobject?q=example.com&offset=1
+GET /v1/search/netinfo?q=example.com&limit=10&offset=20
+GET /v1/search/httpinfo?q=example.com&limit=1000&offset=0
+GET /v1/search/webobjects_by_source?source_id=123&limit=1000&offset=0
+GET /v1/search/source_uid_by_name?source_name=Example&limit=10&offset=0
 ```
+
+### Deterministic ordering
+
+All paginated collection queries preserve their existing primary ordering and
+add deterministic identifier/result tie-breakers:
+
+- Source web-object associations: `created_at DESC`, `object_id DESC`,
+  `index_id DESC`.
+- Generic WebObjects: `created_at DESC`, `object_id DESC`, `source_uid ASC`,
+  `object_hash ASC`.
+- NetInfo and HTTPInfo: `created_at DESC`, record ID (`netinfo_id` or
+  `httpinfo_id`) `DESC`, `source_uid ASC`, `last_updated_at DESC`.
+- Screenshots: `created_at DESC` followed by the remaining selected
+  screenshot fields as stable tie-breakers.
+- General search: `created_at DESC`, `index_id DESC`, `source_uid ASC`,
+  `page_url ASC`.
+- Correlated sites: `created_at DESC`, `source_id DESC`, `url ASC`.
+- Collected data: `collected_at DESC`, `source_id DESC`, `source_uid ASC`,
+  `url ASC`, with the aggregated object identifier as the final tie-breaker.
+- Typed PostgreSQL search functions preserve relevance `rank DESC` and use
+  endpoint-specific identifiers/fields as tie-breakers.
+- Source UID lookups and source status collections use `source_id ASC`.
 
 ### Source web object results
 
-`GET /v1/search/webobjects_by_source?source_id=<BIGINT>` and
-`GET /v1/search/webobjects_by_source_uid?source_uid=<uid>` return bounded
+`GET/POST /v1/search/webobjects_by_source?source_id=<BIGINT>` and
+`GET/POST /v1/search/webobjects_by_source_uid?source_uid=<uid>` return bounded
 pages of the web objects linked to the indexed pages of one source. The two
 endpoints expose equivalent associations and semantics. `source_id` accepts
 the full signed PostgreSQL BIGINT range.
 
-#### Pagination parameters
+Pagination follows the shared contract above: default limit 10, default offset
+0, `limit=0` uses the default, and explicit positive limits are honoured
+without an arbitrary maximum. Negative, malformed, overflowing or
+non-representable values return HTTP `400`. Without parameters the response is
+bounded to at most 10 associations rather than returning every object in the
+source.
 
-- `source_id` or `source_uid` is required and identifies the source.
-- `limit` is an optional positive integer. It defaults to **10** and its
-  maximum is **100**. Omitting `limit` or passing `limit=0` uses the default.
-- `offset` is an optional non-negative integer and defaults to **0**.
-- Negative values, non-numeric values, integer overflow, and `limit > 100`
-  return HTTP `400` with the standard error response.
-- The default response is bounded: omitting pagination parameters returns at
-  most 10 associations rather than every object in the source. This is a
-  deliberate behavioral change from the previous unbounded response.
-
-Example requests:
-
-```text
-GET /v1/search/webobjects_by_source?source_id=123
-GET /v1/search/webobjects_by_source?source_id=123&limit=10&offset=0
-GET /v1/search/webobjects_by_source?source_id=123&limit=10&offset=10
-GET /v1/search/webobjects_by_source_uid?source_uid=example-uid&limit=10&offset=0
-```
-
-#### Response metadata
-
-Each response keeps the existing `kind`, `url`, `queries` and `items`
-envelope. Pagination metadata reports the effective values:
-
-- `queries.limit` and `queries.offset` are the normalized values actually used
-  by the database query.
-- `queries.has_more` is `true` when another association exists beyond the
-  returned page. The database checks for this with at most one look-ahead
-  association, without returning it or loading its large payload.
-- `queries.next_offset` is present when `queries.has_more` is `true` and
-  equals `offset + count` for the next request. It is omitted on the last
-  page, including when the collection size is an exact multiple of `limit`.
-- `queries.request[0].count` and the existing
-  `queries.request[0].totalResults` both report the number of items returned
-  in this page. `totalResults` does not represent the total number of
-  available rows.
-- An empty page, including an offset beyond the end of the collection,
-  returns `"items": []` with `has_more: false` and no `next_offset`.
-
-The GET URL template uses the appropriate `source_id={source_id}` or
-`source_uid={source_uid}` selector together with `{limit}` and `{offset}`, not
-the generic `{q}` placeholder.
-
-#### Ordering and row semantics
+The response keeps the `kind`, `url`, `queries` and `items` envelope and
+reports effective `queries.limit`, `queries.offset`, `queries.has_more` and
+`queries.next_offset` (omitted on the last/empty page). Continuation is checked
+with at most one lightweight look-ahead association without loading or
+returning its large payload. `queries.request[0].count` and `totalResults`
+report only the returned page count.
 
 Results are distinct source/page/web-object associations ordered
 deterministically by `WebObjects.created_at DESC`, `WebObjects.object_id DESC`
-and `SearchIndex.index_id DESC`. The identifier tie-breakers keep page order
-stable when timestamps collide, when multiple pages reference the same
-deduplicated object, or when different associations share an object hash.
-
-Offset pagination operates on the current live collection and is not a
-historical snapshot. Concurrent crawls or object changes between requests may
-shift, add, or remove rows across pages.
-
-Each item preserves the existing web-object fields (`source_uid`, `link`,
-`created_at`, `last_updated_at`, `type`, `hash`, `content`, `html` and
-`details`) and adds `page_url`:
+and `SearchIndex.index_id DESC`. Each item preserves the existing web-object
+fields (`source_uid`, `link`, `created_at`, `last_updated_at`, `type`, `hash`,
+`content`, `html` and `details`) and adds `page_url`:
 
 - `page_url` is the associated indexed page URL from `SearchIndex.page_url`.
   It is not the source seed URL, the object storage link, or a URL copied from
@@ -219,6 +292,56 @@ limits. Clients that need to handle very large objects can request
 `limit=1`. Byte-budgeted responses or a dedicated individual-object retrieval
 endpoint are separate follow-up work, not part of this pagination change.
 
+### Generic WebObject page URL semantics
+
+The generic `/v1/search/webobject` endpoint retains its existing object model
+and search result cardinality without selecting a single arbitrary page URL for
+a deduplicated object that may be linked to multiple pages. Its response omits
+`page_url` when no page association is part of that query; use the
+source-specific `/v1/search/webobjects_by_source` or
+`/v1/search/webobjects_by_source_uid` endpoints when page-associated results
+are required.
+
+### Screenshot search results
+
+`GET/POST /v1/search/screenshot` returns every selected screenshot row in the
+`items` array in deterministic order. Pagination follows the shared contract
+(default limit 10, default offset 0) and `limit`/`offset` apply to the returned
+rows. The response reports pagination metadata both in `queries` and in the
+legacy top-level `limit`, `offset`, `count`, `has_more` and `next_offset`
+fields. The previous top-level screenshot fields (`source_uid`,
+`screenshot_link`, `created_at`, `updated_at`, `type`, `format`, `width`,
+`height` and `byte_size`) remain for compatibility and mirror the first item
+on the current page (or zero values for an empty page). Empty results are
+detected from `items` and returned as `"items": []`.
+
+### Source UID lookups and singular source status
+
+`GET/POST /v1/search/source_uid_by_name?source_name=<name>&limit=10&offset=0`
+and `GET/POST /v1/search/source_uid_by_url?source_url=<url>&limit=10&offset=0`
+perform case-insensitive exact source name/URL matching and return a bounded,
+`source_id`-ordered page of matching source UIDs. Both endpoints support
+structured POST JSON bodies with the same fields, default to limit 10, honour
+explicit positive limits without an arbitrary maximum, and report accurate
+`has_more`/`next_offset` metadata.
+
+`GET/POST /v1/search/source_status_by_uid?source_uid=<uid>` is a singular lookup
+for a unique source UID. It does not support pagination: OpenAPI does not
+advertise `limit` or `offset`, and explicitly supplying either parameter over
+GET or POST returns HTTP `400` instead of being silently ignored.
+
+### Typed PostgreSQL search functions
+
+Typed PostgreSQL search endpoints use the shared bounded default of 10 at the
+public API boundary and honour explicitly requested positive limits without an
+arbitrary maximum. The shared database helper's zero-limit semantics remain
+unchanged for internal callers. Each endpoint applies source filters before
+pagination, preserves relevance `rank` ordering with deterministic
+endpoint-specific tie-breakers, uses LIMIT+1 look-ahead for accurate
+`has_more`/`next_offset` metadata, and returns empty JSON arrays for empty
+pages. Public request schemas document each endpoint's actual selector fields
+and supported GET/POST methods.
+
 ## Console source administration
 
 Console endpoints are registered only when `api.enable_console` is true. Treat
@@ -232,9 +355,34 @@ Internet.
 | GET | `/v1/source/remove` | Remove a source and related crawled data. |
 | POST | `/v1/source/update` | Update a source. Email payloads are documented in [email source payloads](./api/email-sources.md). |
 | GET | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. |
-| GET | `/v1/source/status` | Return status for one URL/source. |
-| GET | `/v1/source/statuses` | Return statuses for all known URLs/sources. |
+| GET | `/v1/source/status` | Return a bounded, paginated status collection matching one URL using the existing LIKE lookup. |
+| GET | `/v1/source/statuses` | Return a bounded, paginated collection of statuses for all known URLs/sources. |
+| GET | `/v1/source/statuses/filter` | Return a bounded, paginated status collection whose URL contains the literal `q` filter. |
 | GET | `/v1/console/source/pages` | Bounded source-wide current page results. |
+
+### Source status collections
+
+`GET /v1/source/status?q=<url>&limit=10&offset=0`,
+`GET /v1/source/statuses?limit=10&offset=0` and
+`GET /v1/source/statuses/filter?q=<url-fragment>&limit=10&offset=0` return
+bounded, deterministic status collections ordered by `source_id ASC`. They use
+the shared pagination validation contract: default limit 10, default offset 0,
+`limit=0` uses the default, explicit positive limits are honoured without an
+arbitrary maximum, and negative, malformed, overflowing or non-representable
+values return HTTP `400`.
+
+Pagination is parsed and validated separately from the URL or URL filter.
+`limit` and `offset` are never appended to the literal SQL LIKE filter, and a
+URL supplied through `q` that contains its own query parameters named `limit`
+or `offset` is matched literally. Pagination is applied in SQL before email
+status enrichment; the look-ahead row is not enriched, and the enrichment query
+is restricted to the selected page's source IDs. Responses include the existing
+`message` and `items` fields plus effective `limit`, `offset`, `count`,
+`has_more` and `next_offset` metadata. `/v1/source/status` retains its actual
+multi-row LIKE semantics and therefore supports pagination even though its
+historical name describes a single URL lookup. Source status queries preserve
+portable SQL placeholder conventions for PostgreSQL, MySQL and SQLite
+backends.
 
 ### Source page results
 

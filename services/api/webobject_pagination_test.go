@@ -106,7 +106,6 @@ func TestWebObjectPaginationRequestValidation(t *testing.T) {
 				{name: "negative offset", path: endpoint.path + "?" + endpoint.selector + "&offset=-1"},
 				{name: "nonnumeric limit", path: endpoint.path + "?" + endpoint.selector + "&limit=abc"},
 				{name: "nonnumeric offset", path: endpoint.path + "?" + endpoint.selector + "&offset=abc"},
-				{name: "excessive limit", path: endpoint.path + "?" + endpoint.selector + "&limit=101"},
 				{name: "overflow limit", path: endpoint.path + "?" + endpoint.selector + "&limit=999999999999999999999999999"},
 				{name: "overflow offset", path: endpoint.path + "?" + endpoint.selector + "&offset=999999999999999999999999999"},
 			}
@@ -142,7 +141,7 @@ func TestWebObjectPaginationRequestValidation(t *testing.T) {
 
 	t.Run("POST excessive and negative validation", func(t *testing.T) {
 		for _, body := range []string{
-			`{"source_id":7,"limit":101}`,
+			`{"source_id":7,"limit":9223372036854775807}`,
 			`{"source_id":7,"offset":-1}`,
 			`{"source_id":7,"limit":"bad"}`,
 			`{"source_id":7,"limit":999999999999999999999999999}`,
@@ -269,12 +268,12 @@ func TestWebObjectPaginationResponseMetadataAndArguments(t *testing.T) {
 			wantTemplate:   "source_uid={source_uid}&limit={limit}&offset={offset}",
 		},
 		{
-			name:         "maximum limit is accepted",
-			path:         "/v1/search/webobjects_by_source?source_id=7&limit=100&offset=5",
+			name:         "explicit large limit is accepted",
+			path:         "/v1/search/webobjects_by_source?source_id=7&limit=1000000&offset=5",
 			handler:      searchWebObjectsBySourceIDHandler,
-			expectArgs:   []driver.Value{int64(7), 101, 5},
+			expectArgs:   []driver.Value{int64(7), 1000001, 5},
 			rows:         func() *sqlmock.Rows { return paginatedSourceWebObjectRows(1, false) },
-			wantLimit:    100,
+			wantLimit:    1000000,
 			wantOffset:   5,
 			wantHasMore:  false,
 			wantItems:    1,

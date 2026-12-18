@@ -11,7 +11,7 @@ func TestAgentToolLoopExecutesMetadataTool(t *testing.T) {
 	_, mock, handler, _ := newSQLMockRuntime(t)
 
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WithArgs("price", "42", "uid-7", 5).WillReturnRows(metadataScrapedRows())
 
 	provider := &scriptedProvider{name: "scripted", responses: []any{
@@ -83,7 +83,7 @@ func TestAgentGoalRunNewNativeToolEvidence(t *testing.T) {
 
 	_, mock, handler, _ := newSQLMockRuntime(t)
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WithArgs("price", "42", "uid-7", 5).WillReturnRows(metadataScrapedRows())
 
 	result, err := (&AgentGoalRunAction{}).Execute(goalActionParams(spec, goalTestIdentity(), handler, nil))

@@ -154,8 +154,8 @@ See [Email source API payloads](api/email-sources.md) and [Email crawling archit
 - **High-Performance Search API**: Exposes indexed data through versioned General API search endpoints.
   - *Benefits*: Makes collected data available to applications, dashboards, analysts, agents, and integration pipelines.
 
-- **Advanced Query Syntax**: Supports field-oriented dorking, exact phrases, logical expressions, pagination, and content-aware queries.
-  - *Benefits*: Enables precise searches across large collections.
+- **Advanced Query Syntax**: Supports field-oriented dorking, exact phrases, logical expressions, pagination, and content-aware queries. API collection searches use bounded defaults, explicit client-controlled limits, deterministic ordering, accurate continuation metadata, and database-level pagination without arbitrary page-size ceilings.
+  - *Benefits*: Enables precise searches across large collections while keeping small responses efficient and allowing integrations to request larger result sets when needed.
 
 - **Specialized Search Views**: Includes searches for general pages, network information, HTTP information, screenshots, web objects, correlated sites, and collected data.
   - *Benefits*: Lets clients query the most relevant representation instead of parsing one generic response.
