@@ -794,25 +794,6 @@ func chromeBlinkSettingsValue(requestImages, requestCSS, requestScripts, request
 		requestImages, requestCSS, requestScripts, requestPlugins)
 }
 
-// resolveEffectiveProxyURL applies the existing source-vs-VDI proxy
-// precedence without changing its semantics: an absent source key (ok=false,
-// including source-JSON unmarshal failure at the caller) or an empty source
-// value inherits the VDI default; the exact sentinel "no_proxy" forces a
-// direct connection; otherwise the trimmed source value wins.
-func resolveEffectiveProxyURL(sourceProxy string, ok bool, vdiProxy string) string {
-	if !ok {
-		return vdiProxy
-	}
-	trimmed := strings.TrimSpace(sourceProxy)
-	if trimmed == "" {
-		return vdiProxy
-	}
-	if trimmed == "no_proxy" {
-		return ""
-	}
-	return trimmed
-}
-
 // proxyBypassList returns the hosts that bypass the proxy: always
 // localhost, plus the detected local network when available. Shared by the
 // Chromium CLI bypass flag and the Firefox proxy capability so both agree.
@@ -891,46 +872,18 @@ func firefoxProxyCapability(effectiveProxy string) (*selenium.Proxy, error) {
 	return proxy, nil
 }
 
-// customSeleniumProxyURL returns the per-source proxy override merged from
-// custom.vdi for the VDI with the given name, or "" when absent.
-// The merge is positional, so the leased instance is matched by name against
-// the current process configuration; a missing name (or empty process list)
-// safely yields no override. Callers treat "" as "no override".
-func customSeleniumProxyURL(processCfg cfg.Config, vdiName string) string {
-	vdiName = strings.TrimSpace(vdiName)
-	if vdiName == "" {
-		return ""
-	}
-	for _, sel := range processCfg.Selenium {
-		if strings.TrimSpace(sel.Name) == vdiName {
-			return strings.TrimSpace(sel.ProxyURL)
+// firefoxProxyCapabilityForDecision extends firefoxProxyCapability with the
+// explicit direct decision. An unspecified empty proxy keeps the historical
+// nil capability; an explicit source no_proxy decision produces the W3C direct
+// proxy capability so the browser cannot inherit an ambient proxy.
+func firefoxProxyCapabilityForDecision(effectiveProxy string, explicitDirect bool) (*selenium.Proxy, error) {
+	if explicitDirect {
+		if strings.TrimSpace(effectiveProxy) != "" {
+			return nil, fmt.Errorf("explicit direct decision conflicts with a non-empty proxy URL")
 		}
+		return &selenium.Proxy{Type: selenium.Direct}, nil
 	}
-	return ""
-}
-
-// effectiveSessionProxy composes the three legacy proxy layers without
-// changing their individual semantics: the top-level source proxy_url wins
-// when present (value or no_proxy sentinel); otherwise the merged custom.vdi
-// override applies; otherwise the VDI default. An unparseable source document
-// behaves like an absent top-level key.
-//
-// It is a compatibility wrapper around the single shared resolver in
-// pkg/config; the source-start sticky hook and ConnectVDI use the same
-// precedence code.
-func effectiveSessionProxy(sourceProxy string, sourceOK bool, customProxy, vdiProxy string) string {
-	customProxy = strings.TrimSpace(customProxy)
-	resolution, err := cfg.ResolveEffectiveProxy(cfg.EffectiveProxyInput{
-		LegacyProxy:        sourceProxy,
-		LegacyProxyPresent: sourceOK,
-		CustomProxy:        customProxy,
-		CustomProxyPresent: customProxy != "",
-		VDIProxy:           vdiProxy,
-	})
-	if err != nil {
-		return ""
-	}
-	return resolution.URL
+	return firefoxProxyCapability(effectiveProxy)
 }
 
 // redactProxyURL removes authentication secrets from a proxy URL for
@@ -1038,7 +991,8 @@ func buildChromeCapabilities(args []string, prefs map[string]interface{}) chrome
 //     every hostname to a fixed destination instead of selecting a resolver,
 //     and the second entry was malformed); --dns-prefetch-disable is retained
 //     and proxy egress still carries DNS when configured.
-func buildLaunchArgs(browser, selType, userAgent string, crawler cfg.Crawler, effectiveProxy string) []string {
+func buildLaunchArgs(browser, selType, userAgent string, crawler cfg.Crawler, effectiveProxy string, explicitDirect ...bool) []string {
+	directRequested := len(explicitDirect) > 0 && explicitDirect[0]
 	var args []string
 
 	// Base map entries (window size, maximized, gpu, headless, javascript,
@@ -1070,6 +1024,11 @@ func buildLaunchArgs(browser, selType, userAgent string, crawler cfg.Crawler, ef
 		args = append(args, "--proxy-server="+effectiveProxy)
 		args = append(args, "--force-proxy-for-all")
 		args = append(args, "--proxy-bypass-list="+strings.Join(proxyBypassList(), ","))
+	} else if directRequested && (browser == BrowserChrome || browser == BrowserChromium) {
+		// An explicit source-level no_proxy decision must disable proxying in
+		// the browser itself, not merely omit CROWler's proxy flag. Keep this
+		// Chromium-only; other browsers use their W3C direct capability.
+		args = append(args, "--no-proxy-server")
 	}
 
 	// General settings
@@ -1182,12 +1141,17 @@ func resolveSessionProxy(ctx ProcessContextInterface, pConfig *cfg.Config, sel S
 	}
 	effectiveProxy := ""
 	proxyProvenance := ""
+	storedDecision := false
 	if provider, ok := ctx.(EffectiveProxyProvider); ok {
 		if resolved, set := provider.GetEffectiveProxy(); set {
 			effectiveProxy, proxyProvenance = resolved, provider.GetEffectiveProxySource()
+			storedDecision = true
 		}
 	}
-	if proxyProvenance == "" {
+	if proxyProvenance == string(cfg.ProxySourceNoProxy) && strings.TrimSpace(effectiveProxy) != "" {
+		return "", "", fmt.Errorf("stored explicit direct proxy decision conflicts with a non-empty proxy URL")
+	}
+	if !storedDecision {
 		if ctx.GetSource() == nil {
 			// Application-owned browser sessions (for example Information Seed
 			// browser providers) are not Source crawls and have no source-start
@@ -1318,12 +1282,14 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 	if err != nil {
 		return nil, err
 	}
+	explicitDirect := strings.TrimSpace(effectiveProxy) == "" &&
+		proxyProvenance == string(cfg.ProxySourceNoProxy)
 
 	// Assemble the browser launch arguments with the shared builder so
 	// multi-value switches stay coherent (single --disable-features and
 	// --blink-settings values) and every fix is unit-testable without a live
 	// Selenium server. (before I used sel.Config.Type for the 2nd parameter here, but I think using browser is a better idea)
-	args := buildLaunchArgs(browser, browser, userAgent, pConfig.Crawler, effectiveProxy)
+	args := buildLaunchArgs(browser, browser, userAgent, pConfig.Crawler, effectiveProxy, explicitDirect)
 
 	// CDP Config for Chrome/Chromium
 	var cdpActive bool
@@ -1389,8 +1355,13 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 			caps.AddProxy(selProxy)
 			cmn.DebugMsg(cmn.DbgLvlDebug, "Proxy settings: %v\n", selProxy)
 		*/
+	} else if explicitDirect {
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-ConnectVDI] Proxy mode: direct for '%s' (reason: explicit source no_proxy override, source '%s')",
+			sel.Config.Name, proxyProvenance)
 	} else {
-		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-ConnectVDI] No proxy settings for '%s'", sel.Config.Name)
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-ConnectVDI] No proxy settings for '%s' (source '%s')", sel.Config.Name, proxyProvenance)
 	}
 
 	// Configure the download directory
@@ -1490,7 +1461,7 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		// (geckodriver translates it into network.proxy.* preferences); the
 		// binary has no --proxy-server switch. A nil capability preserves
 		// existing direct behavior.
-		proxyCaps, proxyErr := firefoxProxyCapability(effectiveProxy)
+		proxyCaps, proxyErr := firefoxProxyCapabilityForDecision(effectiveProxy, explicitDirect)
 		if proxyErr != nil {
 			return nil, fmt.Errorf(
 				"configuring Firefox proxy for VDI %q: %w",
@@ -1594,11 +1565,14 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		// a session without it would navigate with a partially configured
 		// identity, so establishment fails here and the caller retries via
 		// the existing session-recovery paths. Firefox has no CDP bridge,
-		// so injection stays best-effort there (unchanged behavior).
+		// so injection stays best-effort there (unchanged behavior). Clear
+		// the transient error so a successful best-effort connection is not
+		// returned as a failed one.
 		if browser == BrowserChrome || browser == BrowserChromium {
 			abortFailedSession(wd)
 			return nil, fmt.Errorf("injecting identity patches on '%s': %w", sel.Config.Name, err)
 		}
+		err = nil
 	}
 
 	// Apply the selected identity to the network layer before the first

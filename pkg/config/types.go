@@ -1077,12 +1077,17 @@ type ExtDetectProviderConfig struct {
 
 // SourceConfig represents the source configuration
 type SourceConfig struct {
-	Version        string                 `json:"version" yaml:"version" validate:"required,version_format"`               // Version of the source configuration
-	FormatVersion  string                 `json:"format_version" yaml:"format_version" validate:"required,version_format"` // Regex for version format validation
-	Author         string                 `json:"author,omitempty" yaml:"author,omitempty"`
-	CreatedAt      time.Time              `json:"created_at,omitempty" yaml:"created_at,omitempty" validate:"datetime_format"` // Date-time formatted as string
-	Description    string                 `json:"description,omitempty" yaml:"description,omitempty"`
-	SourceName     string                 `json:"source_name" yaml:"source_name" validate:"required"`
+	Version       string    `json:"version" yaml:"version" validate:"required,version_format"`               // Version of the source configuration
+	FormatVersion string    `json:"format_version" yaml:"format_version" validate:"required,version_format"` // Regex for version format validation
+	Author        string    `json:"author,omitempty" yaml:"author,omitempty"`
+	CreatedAt     time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty" validate:"datetime_format"` // Date-time formatted as string
+	Description   string    `json:"description,omitempty" yaml:"description,omitempty"`
+	SourceName    string    `json:"source_name" yaml:"source_name" validate:"required"`
+	// ProxyURL is the historical root-level source proxy_url spelling. It is
+	// retained for already-stored and plugin-generated documents and keeps its
+	// lower precedence than crawling_config.proxy. New configurations must use
+	// crawling_config.proxy.
+	ProxyURL       string                 `json:"proxy_url,omitempty" yaml:"proxy_url,omitempty"`
 	CrawlingConfig CrawlingConfig         `json:"crawling_config" yaml:"crawling_config" validate:"required"`
 	ExecutionPlan  []ExecutionPlanItem    `json:"execution_plan,omitempty" yaml:"execution_plan,omitempty"`
 	RuleParameters RuleParameters         `json:"rule_parameters,omitempty" yaml:"rule_parameters,omitempty"`
@@ -1129,8 +1134,13 @@ type CrawlingConfig struct {
 	// Proxy selects the downstream browser proxy for this source. Non-empty
 	// values are validated before browser launch and must be an absolute
 	// http, https or socks5 listener URL with a host and port and no
-	// credentials. A blank value inherits the next layer.
+	// credentials, or the exact lowercase sentinel no_proxy for an explicit
+	// direct connection. A blank value inherits the next layer.
 	Proxy string `json:"proxy,omitempty" yaml:"proxy,omitempty"`
+	// ProxyURL is the deprecated nested compatibility alias for Proxy. It is
+	// accepted on decoding, validated with the same rules and normalized into
+	// Proxy; serialization emits only the canonical Proxy field.
+	ProxyURL string `json:"proxy_url,omitempty" yaml:"proxy_url,omitempty"`
 	// StickySession is an explicit source override of the effective VDI
 	// decision. true requires sticky rotation using the effective selected
 	// profile and fails closed if the profile is missing/incomplete or an
@@ -1212,6 +1222,8 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 		CheckForRobots       json.RawMessage `json:"check_for_robots"`
 		StickySession        json.RawMessage `json:"sticky_session"`
 		LoadValidation       json.RawMessage `json:"load_validation"`
+		Proxy                json.RawMessage `json:"proxy"`
+		ProxyURL             json.RawMessage `json:"proxy_url"`
 	}{plain: (*plain)(c)}
 
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -1249,9 +1261,23 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 		}
 		loadValidation = &decoded
 	}
+	proxy, err := parseOptionalStrictString(aux.Proxy, "crawling_config.proxy")
+	if err != nil {
+		return err
+	}
+	proxyAlias, err := parseOptionalStrictString(aux.ProxyURL, "crawling_config.proxy_url")
+	if err != nil {
+		return err
+	}
+	proxyValue, err := canonicalSourceProxyAlias(proxy, proxyAlias)
+	if err != nil {
+		return err
+	}
 	// The embedded alias never receives these keys: the outer fields have the
 	// same JSON names at a shallower depth and therefore win the decoder's
 	// conflict resolution.
+	c.Proxy = proxyValue
+	c.ProxyURL = ""
 	c.Incognito = incognito
 	c.FollowRedirects = followRedirects
 	c.EnforceFinalURLScope = enforceFinalURLScope
@@ -1259,6 +1285,93 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	c.StickySession = stickySession
 	c.LoadValidation = loadValidation
 	return nil
+}
+
+// MarshalJSON serializes the canonical crawling_config.proxy spelling and
+// never duplicates the deprecated proxy_url alias in persisted documents.
+func (c CrawlingConfig) MarshalJSON() ([]byte, error) {
+	type plain CrawlingConfig
+	normalized := c
+	proxy, err := canonicalSourceProxyAlias(c.Proxy, c.ProxyURL)
+	if err != nil {
+		return nil, err
+	}
+	normalized.Proxy = proxy
+	normalized.ProxyURL = ""
+	return json.Marshal(plain(normalized))
+}
+
+// UnmarshalYAML accepts both the canonical proxy field and the deprecated
+// proxy_url alias and normalizes them with the same rules as JSON decoding.
+// The signature matches the compatibility unmarshaler accepted by yaml.v2 and
+// yaml.v3.
+func (c *CrawlingConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	type plain CrawlingConfig
+	var decoded plain
+	if err := unmarshal(&decoded); err != nil {
+		return err
+	}
+	// Inspect the raw mapping as well so an explicit YAML null or non-string
+	// value is rejected instead of being coerced by the YAML decoder.
+	var raw map[string]interface{}
+	if err := unmarshal(&raw); err == nil {
+		for _, field := range []struct {
+			key   string
+			value *string
+		}{
+			{"proxy", &decoded.Proxy},
+			{"proxy_url", &decoded.ProxyURL},
+		} {
+			rawValue, present := raw[field.key]
+			if !present {
+				continue
+			}
+			if rawValue == nil {
+				return fmt.Errorf("crawling_config.%s must be a string; null is not accepted", field.key)
+			}
+			if _, ok := rawValue.(string); !ok {
+				return fmt.Errorf("crawling_config.%s must be a string", field.key)
+			}
+		}
+	}
+	proxy, err := canonicalSourceProxyAlias(decoded.Proxy, decoded.ProxyURL)
+	if err != nil {
+		return err
+	}
+	decoded.Proxy = proxy
+	decoded.ProxyURL = ""
+	*c = CrawlingConfig(decoded)
+	return nil
+}
+
+// MarshalYAML serializes only the canonical nested proxy spelling.
+func (c CrawlingConfig) MarshalYAML() (interface{}, error) {
+	type plain CrawlingConfig
+	normalized := c
+	proxy, err := canonicalSourceProxyAlias(c.Proxy, c.ProxyURL)
+	if err != nil {
+		return nil, err
+	}
+	normalized.Proxy = proxy
+	normalized.ProxyURL = ""
+	return plain(normalized), nil
+}
+
+// parseOptionalStrictString decodes one optional strict string. An absent
+// value yields ""; explicit JSON null and any non-string scalar or compound
+// value is an error.
+func parseOptionalStrictString(raw json.RawMessage, field string) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if strings.TrimSpace(string(raw)) == "null" {
+		return "", fmt.Errorf("%s must be a string; null is not accepted", field)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("%s must be a string", field)
+	}
+	return value, nil
 }
 
 // parseOptionalStrictBool decodes one optional strict boolean. An absent value
@@ -1287,7 +1400,7 @@ func parseOptionalStrictBool(raw json.RawMessage, field string) (*bool, error) {
 func (c CrawlingConfig) IsEmpty() bool {
 	return c.Site == "" && c.URLReferrer == "" && len(c.AlternativeLinks) == 0 &&
 		c.RetriesOnRedirect == 0 && len(c.UnwantedURLs) == 0 && c.SourceType == "" &&
-		c.Proxy == "" && c.EnforceFinalURLScope == nil && c.CheckForRobots == nil && c.StickySession == nil &&
+		c.Proxy == "" && c.ProxyURL == "" && c.EnforceFinalURLScope == nil && c.CheckForRobots == nil && c.StickySession == nil &&
 		c.LoadValidation == nil
 }
 

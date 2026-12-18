@@ -2136,7 +2136,8 @@ func (sc *SourceConfig) IsEmpty() bool {
 		sc.FormatVersion != "" ||
 		sc.Author != "" ||
 		sc.Description != "" ||
-		sc.SourceName != "" {
+		sc.SourceName != "" ||
+		sc.ProxyURL != "" {
 		return false
 	}
 

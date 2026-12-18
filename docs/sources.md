@@ -294,13 +294,19 @@ defaults.
 
 ### `proxy`
 
-`crawling_config.proxy` is the canonical per-source downstream browser proxy
-listener. It must be an absolute `http`, `https` or `socks5` URL with a host and
-an explicit port. It must not contain credentials, a path, a query or a
-fragment. Authentication belongs to the proxy itself, not to the browser
-listener URL. Chromium/Chrome accept HTTP, HTTPS and SOCKS5; Firefox accepts
-HTTP and SOCKS5 only, so an HTTPS listener is rejected for a Firefox VDI before
-the browser starts.
+`crawling_config.proxy` is the canonical, source-wide downstream browser proxy
+configuration. It accepts either:
+
+- a valid proxy listener URL: an absolute `http`, `https` or `socks5` URL with a
+  host and an explicit port, without credentials, a path, a query or a fragment;
+  or
+- the exact lowercase sentinel `no_proxy` (surrounding whitespace is trimmed)
+  to request an explicit direct browser connection.
+
+Authentication belongs to the proxy itself, not to the browser listener URL.
+Chromium/Chrome accept HTTP, HTTPS and SOCKS5; Firefox accepts HTTP and SOCKS5
+only, so an HTTPS listener is rejected for a Firefox VDI before the browser
+starts.
 
 ```yaml
 crawling_config:
@@ -308,28 +314,62 @@ crawling_config:
   proxy: "http://regular-proxy:3128"
 ```
 
+To disable the configured proxy for one Source without knowing which VDI will
+process it:
+
+```yaml
+crawling_config:
+  site: "https://example.net/"
+  proxy: "no_proxy"
+```
+
+This decision applies to whichever VDI is assigned to the Source at runtime. It
+is scoped to that Source's browser session; it does not modify the global VDI
+configuration, and later Sources inherit the VDI default again.
+
 For a source that does not use sticky sessions, the documented precedence is:
 
 1. `crawling_config.proxy`, when non-empty;
-2. the historical top-level source `proxy_url` for already-stored documents;
-3. an explicit `custom.vdi[].proxy_url` for the leased VDI;
-4. the global `vdi[].proxy_url`;
-5. otherwise a direct connection.
+2. the deprecated nested compatibility alias `crawling_config.proxy_url`;
+3. the historical top-level source `proxy_url`;
+4. an explicit `custom.vdi[].proxy_url` for the leased VDI;
+5. the global `vdi[].proxy_url`;
+6. otherwise a direct connection.
 
-The top-level `proxy_url` is **not** a supported schema field. It is read only
-for backward compatibility with documents created before
-`crawling_config.proxy` was completed at runtime. New source documents must use
-`crawling_config.proxy`.
+The first applicable non-empty value wins. When that value is `no_proxy`,
+resolution terminates with an explicit direct decision and does not continue to
+lower-priority layers. Blank or whitespace-only values inherit the next layer.
+A malformed value, an unsupported URL scheme, credentials/path/query/fragment
+in a listener URL, or the uppercase spelling `NO_PROXY` is rejected rather than
+silently treated as direct.
 
-The exact lowercase sentinel `no_proxy` still disables proxying at the legacy
-top-level and `custom.vdi` layers. It is not a valid value for
-`crawling_config.proxy`; omit the canonical field to inherit the next layer.
-A non-empty malformed `crawling_config.proxy` fails the crawl instead of
-silently falling back to direct egress. Blank values inherit.
+`crawling_config.proxy_url` is accepted as a deprecated compatibility alias for
+`crawling_config.proxy` and is normalized to the canonical field when newly
+created or updated Sources are serialized. Equivalent canonical and alias
+values are accepted; contradictory non-empty values are rejected. The
+historical root-level `proxy_url` property remains supported for already
+stored and plugin-generated documents and keeps its lower precedence. New
+configurations should use `crawling_config.proxy`.
 
 The value is resolved once at the source-crawl boundary and the same value is
-used to configure Chromium or Firefox. Two sources using different proxies on
-the same VDI pool slot do not share a proxy decision.
+used to configure Chromium or Firefox. An explicit `no_proxy` decision launches
+Chromium/Chrome with browser proxy disabling (`--no-proxy-server`) and gives
+Firefox the W3C `direct` proxy capability, rather than merely omitting CROWler's
+proxy flag. Direct mode controls the downstream browser proxy configured by
+CROWler; it does not bypass operating-system routing, transparent infrastructure
+proxies, administrative browser policies or other external network controls.
+Two sources using different proxies on the same VDI pool slot do not share a
+proxy decision.
+
+An engine plugin can persist the canonical decision as follows:
+
+```javascript
+if (noProxy) {
+    config.crawling_config.proxy = "no_proxy";
+}
+
+var sourceID = createSource(source, config);
+```
 
 ### `sticky_session`
 
@@ -339,12 +379,19 @@ overrides the effective VDI decision for this source:
 - omitted: inherit the effective decision. A VDI whose ordinary `proxy_url`
   selects its sticky listener rotates automatically; a standby profile requires
   an explicit opt-in or an approved source profile. A source selecting a known
-  sticky listener through an ordinary proxy override also rotates.
+  sticky listener through an ordinary proxy override also rotates. An explicit
+  `crawling_config.proxy: no_proxy` selects direct browsing and suppresses
+  inherited sticky mode without contacting the sticky management API.
 - `true`: require one rotation using the effective complete profile. A missing
   profile or a conflicting explicit source proxy fails closed.
-- `false`: disable inherited sticky mode. If the effective proxy is still a
-  known sticky listener, validation fails; choose a conventional or direct
-  proxy for this source.
+- `false`: disable inherited sticky mode. This is valid with
+  `crawling_config.proxy: no_proxy` and results in direct browsing without
+  rotation. If the effective proxy is still a known sticky listener, validation
+  fails; choose a conventional or direct proxy for this source.
+- `no_proxy` cannot be combined with an explicitly requested sticky session
+  (`sticky_session: true`, `custom.vdi[].sticky_session`, or an explicit sticky
+  proxy listener); that contradiction is rejected before rotation or browser
+  creation.
 - an explicit `null`, string, number, array or object is rejected.
 
 ```yaml

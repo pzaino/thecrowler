@@ -35,11 +35,17 @@ type ProxySource string
 const (
 	// ProxySourceDirect means no downstream proxy is configured.
 	ProxySourceDirect ProxySource = "direct"
+	// ProxySourceNoProxy is the exact source-level sentinel requesting a
+	// direct browser connection. It is distinct from ProxySourceDirect so
+	// diagnostics and browser launchers can tell an explicit decision from
+	// an unspecified/empty layer.
+	ProxySourceNoProxy ProxySource = "no_proxy"
 	// ProxySourceCanonical is the schema-supported source field
 	// crawling_config.proxy.
 	ProxySourceCanonical ProxySource = "crawling_config.proxy"
 	// ProxySourceLegacy is the historical top-level source proxy_url. It is
-	// read for already-stored documents but is not a supported schema field.
+	// retained for compatibility with already-stored and plugin-generated
+	// documents and keeps its lower precedence than crawling_config.proxy.
 	ProxySourceLegacy ProxySource = "source.proxy_url"
 	// ProxySourceCustomVDI is an explicitly source-supplied
 	// custom.vdi[].proxy_url for the selected VDI.
@@ -51,10 +57,18 @@ const (
 	ProxySourceSticky ProxySource = "vdi.sticky_session.proxy_url"
 )
 
+// ProxySourceNoProxySentinel is the exact lowercase source-level sentinel
+// that explicitly requests direct browsing.
+const ProxySourceNoProxySentinel = "no_proxy"
+
 // ProxyResolution is the exact downstream proxy the browser must use.
 type ProxyResolution struct {
 	URL    string
 	Source ProxySource
+	// ExplicitDirect is true when a source-level no_proxy sentinel selected
+	// direct browsing. It distinguishes that decision from an empty URL that
+	// merely inherited no proxy.
+	ExplicitDirect bool
 }
 
 // EffectiveProxyInput is the complete, provenance-aware proxy input set.
@@ -82,9 +96,10 @@ type EffectiveProxyInput struct {
 //	sticky:     the trusted vdi.sticky_session.proxy_url listener, with any
 //	            explicit source override required to match it exactly
 //
-// The legacy and custom layers preserve their historical sentinel semantics
-// (the exact lowercase value "no_proxy" selects a direct connection). A
-// malformed canonical proxy is an error rather than a silent direct fallback.
+// The exact lowercase sentinel "no_proxy" at any source layer terminates
+// resolution with an explicit direct decision (ProxySourceNoProxy and
+// ExplicitDirect), without consulting lower layers. A malformed canonical
+// proxy is an error rather than a silent direct fallback.
 func ResolveEffectiveProxy(in EffectiveProxyInput) (ProxyResolution, error) {
 	if in.Sticky {
 		return resolveStickyProxy(in)
@@ -94,6 +109,9 @@ func ResolveEffectiveProxy(in EffectiveProxyInput) (ProxyResolution, error) {
 
 func resolveNonStickyProxy(in EffectiveProxyInput) (ProxyResolution, error) {
 	if canonical := strings.TrimSpace(in.SourceProxy); canonical != "" {
+		if canonical == ProxySourceNoProxySentinel {
+			return ProxyResolution{URL: "", Source: ProxySourceNoProxy, ExplicitDirect: true}, nil
+		}
 		normalized, err := NormalizeSourceProxyURL(canonical)
 		if err != nil {
 			return ProxyResolution{}, fmt.Errorf("crawling_config.proxy: %w", err)
@@ -101,33 +119,29 @@ func resolveNonStickyProxy(in EffectiveProxyInput) (ProxyResolution, error) {
 		return ProxyResolution{URL: normalized, Source: ProxySourceCanonical}, nil
 	}
 
-	effective := in.VDIProxy
-	source := ProxySourceVDI
-
-	if custom := strings.TrimSpace(in.CustomProxy); in.CustomProxyPresent && custom != "" {
-		if custom == "no_proxy" {
-			effective = ""
-		} else {
-			effective = custom
-		}
-		source = ProxySourceCustomVDI
-	}
-
+	// The legacy root-level proxy_url retains its precedence over the
+	// explicit custom.vdi layer. An explicit no_proxy sentinel terminates
+	// resolution with a direct decision without searching lower layers.
 	if in.LegacyProxyPresent {
 		if legacy := strings.TrimSpace(in.LegacyProxy); legacy != "" {
-			if legacy == "no_proxy" {
-				effective = ""
-			} else {
-				effective = legacy
+			if legacy == ProxySourceNoProxySentinel {
+				return ProxyResolution{URL: "", Source: ProxySourceNoProxy, ExplicitDirect: true}, nil
 			}
-			source = ProxySourceLegacy
+			return ProxyResolution{URL: legacy, Source: ProxySourceLegacy}, nil
 		}
 	}
 
-	if strings.TrimSpace(effective) == "" {
-		return ProxyResolution{URL: "", Source: ProxySourceDirect}, nil
+	if custom := strings.TrimSpace(in.CustomProxy); in.CustomProxyPresent && custom != "" {
+		if custom == ProxySourceNoProxySentinel {
+			return ProxyResolution{URL: "", Source: ProxySourceNoProxy, ExplicitDirect: true}, nil
+		}
+		return ProxyResolution{URL: custom, Source: ProxySourceCustomVDI}, nil
 	}
-	return ProxyResolution{URL: effective, Source: source}, nil
+
+	if vdi := strings.TrimSpace(in.VDIProxy); vdi != "" {
+		return ProxyResolution{URL: vdi, Source: ProxySourceVDI}, nil
+	}
+	return ProxyResolution{URL: "", Source: ProxySourceDirect}, nil
 }
 
 func resolveStickyProxy(in EffectiveProxyInput) (ProxyResolution, error) {
@@ -153,7 +167,7 @@ func resolveStickyProxy(in EffectiveProxyInput) (ProxyResolution, error) {
 			continue
 		}
 		value := strings.TrimSpace(override.value)
-		if value == "no_proxy" {
+		if value == ProxySourceNoProxySentinel {
 			return ProxyResolution{}, fmt.Errorf(
 				"%s cannot disable the proxy for a sticky_session source", override.name)
 		}
@@ -198,15 +212,73 @@ func NormalizeStickyAPIURL(raw string) (string, error) {
 	})
 }
 
+// validateSourceProxyValue validates one source-level proxy value. The exact
+// lowercase sentinel and empty values are accepted; any other non-empty value
+// must be a valid downstream listener URL.
+func validateSourceProxyValue(field, value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" || value == ProxySourceNoProxySentinel {
+		return nil
+	}
+	if _, err := NormalizeSourceProxyURL(value); err != nil {
+		return fmt.Errorf("%s: %w", field, err)
+	}
+	return nil
+}
+
+// canonicalSourceProxyAlias reconciles the canonical crawling_config.proxy
+// field with the deprecated nested crawling_config.proxy_url alias. Both are
+// validated with the canonical rules. Equivalent non-empty spellings are
+// accepted and normalized to the canonical value; contradictory non-empty
+// values are rejected. The returned string is the canonical effective value.
+func canonicalSourceProxyAlias(proxy, alias string) (string, error) {
+	canonical := strings.TrimSpace(proxy)
+	compatibility := strings.TrimSpace(alias)
+	if err := validateSourceProxyValue("crawling_config.proxy", canonical); err != nil {
+		return "", err
+	}
+	if err := validateSourceProxyValue("crawling_config.proxy_url", compatibility); err != nil {
+		return "", err
+	}
+	if canonical != "" && compatibility != "" && canonical != compatibility {
+		if canonical == ProxySourceNoProxySentinel || compatibility == ProxySourceNoProxySentinel {
+			return "", fmt.Errorf("crawling_config.proxy and crawling_config.proxy_url specify contradictory proxy values")
+		}
+		canonicalNormalized, canonicalErr := NormalizeSourceProxyURL(canonical)
+		compatibilityNormalized, compatibilityErr := NormalizeSourceProxyURL(compatibility)
+		if canonicalErr != nil || compatibilityErr != nil || canonicalNormalized != compatibilityNormalized {
+			return "", fmt.Errorf("crawling_config.proxy and crawling_config.proxy_url specify contradictory proxy values")
+		}
+	}
+	if canonical != "" {
+		return canonical, nil
+	}
+	return compatibility, nil
+}
+
+func normalizeCrawlingProxyAlias(crawling *CrawlingConfig) error {
+	if crawling == nil {
+		return nil
+	}
+	value, err := canonicalSourceProxyAlias(crawling.Proxy, crawling.ProxyURL)
+	if err != nil {
+		return err
+	}
+	crawling.Proxy = value
+	// Persist only the canonical nested spelling; the compatibility alias is
+	// accepted on input and normalized away.
+	crawling.ProxyURL = ""
+	return nil
+}
+
 // ValidateSourceProtocolOptions validates the browser-protocol fields that are
 // shared by source ingest and runtime. It deliberately does not require the
 // complete SourceConfig document, so API update paths can reuse it without
 // changing their partial-update semantics.
 func ValidateSourceProtocolOptions(source SourceConfig) error {
-	if proxy := strings.TrimSpace(source.CrawlingConfig.Proxy); proxy != "" {
-		if _, err := NormalizeSourceProxyURL(proxy); err != nil {
-			return fmt.Errorf("invalid crawling_config.proxy: %w", err)
-		}
+	proxy, err := canonicalSourceProxyAlias(source.CrawlingConfig.Proxy, source.CrawlingConfig.ProxyURL)
+	if err != nil {
+		return fmt.Errorf("invalid crawling_config.proxy: %w", err)
 	}
 	hasCustomSticky, err := SourceCustomVDIHasSticky(source.Custom)
 	if err != nil {
@@ -217,6 +289,13 @@ func ValidateSourceProtocolOptions(source SourceConfig) error {
 		return fmt.Errorf("crawling_config.sticky_session:false conflicts with a custom.vdi[].sticky_session profile")
 	}
 	stickyRequested := hasCustomSticky || (sticky != nil && *sticky)
+	if stickyRequested {
+		if proxy == ProxySourceNoProxySentinel ||
+			strings.TrimSpace(source.ProxyURL) == ProxySourceNoProxySentinel ||
+			customVDIHasNoProxy(source.Custom) {
+			return fmt.Errorf("crawling_config.proxy: %s cannot be combined with an explicit sticky_session request", ProxySourceNoProxySentinel)
+		}
+	}
 	if !stickyRequested {
 		return nil
 	}
@@ -234,6 +313,30 @@ func ValidateSourceProtocolOptions(source SourceConfig) error {
 	return nil
 }
 
+// customVDIHasNoProxy reports whether any positional custom.vdi entry carries
+// the explicit no_proxy sentinel. Sticky sources reject any such override even
+// at a lower precedence layer, matching resolveStickyProxy.
+func customVDIHasNoProxy(custom map[string]interface{}) bool {
+	if custom == nil {
+		return false
+	}
+	entries, ok := custom["vdi"].([]interface{})
+	if !ok {
+		return false
+	}
+	for _, raw := range entries {
+		entry, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if value, ok := entry["proxy_url"].(string); ok &&
+			strings.TrimSpace(value) == ProxySourceNoProxySentinel {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateBrowserProxyCompatibility rejects proxy combinations that the
 // selected browser cannot launch. Firefox has no HTTPS downstream listener
 // support; failing before a sticky rotation avoids consuming a new upstream
@@ -243,7 +346,7 @@ func ValidateBrowserProxyCompatibility(browser, proxy string) error {
 		return nil
 	}
 	trimmed := strings.TrimSpace(proxy)
-	if trimmed == "" || trimmed == "no_proxy" {
+	if trimmed == "" || trimmed == ProxySourceNoProxySentinel {
 		return nil
 	}
 	parsed, err := url.Parse(trimmed)
@@ -421,6 +524,9 @@ func DecodeSourceConfig(raw json.RawMessage) (SourceConfig, error) {
 	if err := json.Unmarshal(raw, &source); err != nil {
 		return SourceConfig{}, err
 	}
+	if err := normalizeCrawlingProxyAlias(&source.CrawlingConfig); err != nil {
+		return SourceConfig{}, err
+	}
 	return source, nil
 }
 
@@ -450,6 +556,9 @@ func DecodeSourceSessionConfig(raw json.RawMessage) (SourceSessionConfig, error)
 	var result SourceSessionConfig
 	if len(envelope.CrawlingConfig) != 0 && strings.TrimSpace(string(envelope.CrawlingConfig)) != "null" {
 		if err := json.Unmarshal(envelope.CrawlingConfig, &result.CrawlingConfig); err != nil {
+			return SourceSessionConfig{}, fmt.Errorf("crawling_config: %w", err)
+		}
+		if err := normalizeCrawlingProxyAlias(&result.CrawlingConfig); err != nil {
 			return SourceSessionConfig{}, fmt.Errorf("crawling_config: %w", err)
 		}
 	}

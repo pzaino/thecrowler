@@ -42,13 +42,53 @@
       "description": "This is the name of the source (URL) that the CROWler will crawl.",
       "type": "string"
     },
+    "proxy_url": {
+      "type": "string",
+      "description": "Historical root-level source proxy_url spelling retained for compatibility with existing stored and plugin-generated documents. It keeps lower precedence than crawling_config.proxy and supports the same no_proxy sentinel and listener URL validation; new configurations should use crawling_config.proxy.",
+      "anyOf": [
+        {
+          "pattern": "^\\s*$"
+        },
+        {
+          "pattern": "^\\s*no_proxy\\s*$"
+        },
+        {
+          "pattern": "^\\s*(?:[Hh][Tt][Tt][Pp][Ss]?|[Ss][Oo][Cc][Kk][Ss]5)://(?:\\[[0-9A-Fa-f:.]+\\]|[^\\[\\]/@?#\\s:]+):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?\\s*$"
+        }
+      ]
+    },
     "crawling_config": {
       "type": "object",
       "properties": {
         "proxy": {
           "type": "string",
-          "format": "uri",
-          "description": "Canonical per-source downstream browser proxy listener. It must be an absolute http, https or socks5 URL with a host and explicit port, and must not contain credentials, a path, a query or a fragment. A blank value inherits the next layer. Precedence for non-sticky sources is crawling_config.proxy, the historical top-level source proxy_url, custom.vdi[].proxy_url for the leased VDI, then vdi[].proxy_url. The exact lowercase sentinel no_proxy is honored only by the legacy and custom.vdi layers; it is not a valid value for this canonical field. For sticky sources this value, when supplied, must equal the selected effective sticky profile's proxy_url listener (the VDI default or an operator-approved custom profile)."
+          "description": "Canonical per-source downstream browser proxy value. Accept the exact lowercase sentinel no_proxy (surrounding whitespace is trimmed) to request an explicit direct browser connection, or an absolute http, https or socks5 listener URL with a host and explicit port and no credentials, path, query or fragment. Blank or whitespace-only values inherit the next layer. Precedence for non-sticky sources is crawling_config.proxy, the deprecated nested crawling_config.proxy_url alias, the historical top-level source proxy_url, custom.vdi[].proxy_url for the leased VDI, then vdi[].proxy_url. An explicit no_proxy decision selects direct browsing regardless of the assigned VDI and suppresses inherited sticky rotation. For sticky sources any explicit proxy override must equal the selected effective sticky profile's proxy_url listener; no_proxy cannot be combined with an explicit sticky_session request. Uppercase NO_PROXY is not a sentinel and is rejected.",
+          "anyOf": [
+            {
+              "pattern": "^\\s*$"
+            },
+            {
+              "pattern": "^\\s*no_proxy\\s*$"
+            },
+            {
+              "pattern": "^\\s*(?:[Hh][Tt][Tt][Pp][Ss]?|[Ss][Oo][Cc][Kk][Ss]5)://(?:\\[[0-9A-Fa-f:.]+\\]|[^\\[\\]/@?#\\s:]+):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?\\s*$"
+            }
+          ]
+        },
+        "proxy_url": {
+          "type": "string",
+          "description": "Deprecated nested compatibility alias for crawling_config.proxy, accepted on decoding and normalized to the canonical proxy field. It supports the same no_proxy sentinel and listener URL validation. When both nested spellings are supplied, equivalent values are accepted and contradictory non-empty values are rejected.",
+          "anyOf": [
+            {
+              "pattern": "^\\s*$"
+            },
+            {
+              "pattern": "^\\s*no_proxy\\s*$"
+            },
+            {
+              "pattern": "^\\s*(?:[Hh][Tt][Tt][Pp][Ss]?|[Ss][Oo][Cc][Kk][Ss]5)://(?:\\[[0-9A-Fa-f:.]+\\]|[^\\[\\]/@?#\\s:]+):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?\\s*$"
+            }
+          ]
         },
         "site": {
           "type": "string",

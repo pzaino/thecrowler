@@ -98,32 +98,6 @@ func TestChromeBlinkSettingsValue(t *testing.T) {
 	}
 }
 
-func TestResolveEffectiveProxyURL(t *testing.T) {
-	tests := []struct {
-		name   string
-		source string
-		ok     bool
-		vdi    string
-		want   string
-	}{
-		{"absent source inherits VDI", "", false, "http://vdi-proxy:8080", "http://vdi-proxy:8080"},
-		{"empty source inherits VDI", "", true, "http://vdi-proxy:8080", "http://vdi-proxy:8080"},
-		{"whitespace source inherits VDI", "   ", true, "http://vdi-proxy:8080", "http://vdi-proxy:8080"},
-		{"no_proxy forces direct", "no_proxy", true, "http://vdi-proxy:8080", ""},
-		{"source overrides VDI", "http://source-proxy:3128", true, "http://vdi-proxy:8080", "http://source-proxy:3128"},
-		{"source value is trimmed", "  http://source-proxy:3128  ", true, "http://vdi-proxy:8080", "http://source-proxy:3128"},
-		{"no VDI proxy stays direct", "", false, "", ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := resolveEffectiveProxyURL(tc.source, tc.ok, tc.vdi); got != tc.want {
-				t.Errorf("resolveEffectiveProxyURL(%q, %t, %q) = %q, want %q",
-					tc.source, tc.ok, tc.vdi, got, tc.want)
-			}
-		})
-	}
-}
-
 func defaultTestCrawler() cfg.Crawler {
 	return cfg.Crawler{
 		RequestImages:  true,
@@ -300,5 +274,70 @@ func TestBuildChromeCapabilitiesSerialization(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "useAutomationExtension") {
 		t.Errorf("serialized capabilities must not mention useAutomationExtension: %s", raw)
+	}
+}
+
+func TestBuildLaunchArgsExplicitDirectProxyDecision(t *testing.T) {
+	conflicting := []string{"--proxy-server=", "--force-proxy-for-all", "--proxy-bypass-list="}
+
+	for _, browser := range []string{BrowserChrome, BrowserChromium} {
+		t.Run(browser+" explicit direct", func(t *testing.T) {
+			args := buildLaunchArgs(browser, browser, "ua", defaultTestCrawler(), "", true)
+			if countFlag(args, "--no-proxy-server") != 1 {
+				t.Fatalf("explicit direct args missing --no-proxy-server: %v", args)
+			}
+			for _, flag := range conflicting {
+				if countFlag(args, flag) != 0 {
+					t.Fatalf("explicit direct args contain conflicting %q: %v", flag, args)
+				}
+			}
+		})
+		t.Run(browser+" ordinary direct preserves historical args", func(t *testing.T) {
+			args := buildLaunchArgs(browser, browser, "ua", defaultTestCrawler(), "")
+			if countFlag(args, "--no-proxy-server") != 0 {
+				t.Fatalf("unspecified direct session gained --no-proxy-server: %v", args)
+			}
+			for _, flag := range conflicting {
+				if countFlag(args, flag) != 0 {
+					t.Fatalf("ordinary direct args contain %q: %v", flag, args)
+				}
+			}
+		})
+		t.Run(browser+" explicit proxy unchanged", func(t *testing.T) {
+			args := buildLaunchArgs(browser, browser, "ua", defaultTestCrawler(), "http://proxy:8080", false)
+			if got, ok := findFlag(args, "--proxy-server="); !ok || got != "--proxy-server=http://proxy:8080" {
+				t.Fatalf("proxy flag = %q, %t", got, ok)
+			}
+			if countFlag(args, "--no-proxy-server") != 0 {
+				t.Fatalf("proxied session contains --no-proxy-server: %v", args)
+			}
+		})
+	}
+
+	t.Run("firefox explicit direct has no chromium proxy flags", func(t *testing.T) {
+		args := buildLaunchArgs(BrowserFirefox, BrowserFirefox, "ua", defaultTestCrawler(), "", true)
+		for _, flag := range append(conflicting, "--no-proxy-server") {
+			if countFlag(args, flag) != 0 {
+				t.Fatalf("firefox explicit direct args contain Chromium-specific %q: %v", flag, args)
+			}
+		}
+	})
+}
+
+func TestSerializedChromeCapabilitiesExplicitDirectProxy(t *testing.T) {
+	args := buildLaunchArgs(BrowserChrome, BrowserChrome, "ua", defaultTestCrawler(), "", true)
+	caps := buildChromeCapabilities(args, map[string]interface{}{"download.default_directory": "/tmp"})
+	raw, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatalf("marshal chrome capabilities: %v", err)
+	}
+	serialized := string(raw)
+	if !strings.Contains(serialized, "--no-proxy-server") {
+		t.Fatalf("serialized chrome capabilities missing --no-proxy-server: %s", serialized)
+	}
+	for _, forbidden := range []string{"--proxy-server=", "--force-proxy-for-all"} {
+		if strings.Contains(serialized, forbidden) {
+			t.Fatalf("serialized chrome capabilities contain conflicting %q: %s", forbidden, serialized)
+		}
 	}
 }

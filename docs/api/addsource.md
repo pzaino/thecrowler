@@ -73,8 +73,12 @@ the supported structure and mode-specific limitations.
 ## Per-source browser proxy and sticky sessions
 
 `crawling_config.proxy` selects an optional per-source downstream browser proxy
-listener. It is resolved once at the source-crawl boundary and the same value is
-used by Chromium or Firefox. `crawling_config.sticky_session` is a strict
+listener or the exact lowercase sentinel `no_proxy` for an explicit direct
+connection. It is resolved once at the source-crawl boundary and the same value
+is used by Chromium or Firefox, regardless of which VDI is assigned. The
+deprecated nested `crawling_config.proxy_url` alias and the historical root-level
+`proxy_url` are accepted for compatibility; new payloads should use
+`crawling_config.proxy`. `crawling_config.sticky_session` is a strict
 optional boolean. When omitted, the effective decision is inherited: a VDI
 whose ordinary `proxy_url` selects its sticky listener rotates automatically,
 while a standby profile requires an explicit opt-in. `true` requires one

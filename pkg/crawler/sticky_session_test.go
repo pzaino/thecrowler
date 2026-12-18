@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1529,4 +1530,255 @@ func (f *orderSourceCrawlCoordinator) ValidateCurrent(context.Context, *cdb.Hand
 }
 func (f *orderSourceCrawlCoordinator) ValidateTx(context.Context, *sql.Tx, *cdb.Handler) error {
 	return nil
+}
+
+func TestStartBrowserCrawlCanonicalNoProxySuppressesInheritedSticky(t *testing.T) {
+	ctx, sel := stickyTestContext(t)
+	sel.Config.ProxyURL = sel.Config.StickySession.ProxyURL // ordinary listener selects global sticky default
+	ctx.config.Selenium[0] = sel.Config
+	originalGlobal := ctx.config.Selenium[0]
+
+	rotator := &recordingRotator{}
+	ctx.stickyRotator = rotator
+	ctx.stickyGetenv = func(string) string { return "token" }
+	ctx.stickyKeyGenerate = func() (string, error) { return "key", nil }
+
+	source := cfg.SourceConfig{CrawlingConfig: cfg.CrawlingConfig{Proxy: "no_proxy"}}
+	connected := false
+	if err := ctx.startBrowserCrawl(sel, source, nil, func() error {
+		connected = true
+		if ctx.SelInstance.Config.ProxyURL != "" {
+			t.Fatalf("browser proxy = %q, want direct", ctx.SelInstance.Config.ProxyURL)
+		}
+		if ctx.SelInstance.Config.StickySession.Configured() {
+			t.Fatalf("sticky profile leaked into direct browser session: %+v", ctx.SelInstance.Config.StickySession)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("startBrowserCrawl: %v", err)
+	}
+	if !connected {
+		t.Fatal("browser connect callback was not invoked")
+	}
+	if rotator.count() != 0 {
+		t.Fatalf("sticky rotation called %d times for explicit direct source", rotator.count())
+	}
+	if got, set := ctx.GetEffectiveProxy(); !set || got != "" {
+		t.Fatalf("effective proxy = (%q,%t), want explicit direct", got, set)
+	}
+	if got := ctx.GetEffectiveProxySource(); got != string(cfg.ProxySourceNoProxy) {
+		t.Fatalf("effective proxy source = %q, want %q", got, cfg.ProxySourceNoProxy)
+	}
+	if !reflect.DeepEqual(ctx.config.Selenium[0], originalGlobal) {
+		t.Fatalf("global VDI configuration was mutated: %+v", ctx.config.Selenium[0])
+	}
+
+	// A subsequent sticky Source using the same VDI still rotates normally.
+	second, secondSel := stickyTestContext(t)
+	second.config.Selenium[0] = sel.Config
+	secondRotator := &recordingRotator{response: proxycontrol.RotateResponse{Status: "rotated", Provider: "residential-sticky", Generation: 1}}
+	second.stickyRotator = secondRotator
+	second.stickyGetenv = func(string) string { return "token" }
+	second.stickyKeyGenerate = func() (string, error) { return "key-2", nil }
+	if err := second.startBrowserCrawl(secondSel, stickySourceConfig(), nil, func() error { return nil }); err != nil {
+		t.Fatalf("subsequent sticky startBrowserCrawl: %v", err)
+	}
+	if secondRotator.count() != 1 {
+		t.Fatalf("subsequent sticky source rotations = %d, want 1", secondRotator.count())
+	}
+	if got, set := second.GetEffectiveProxy(); !set || got != sel.Config.StickySession.ProxyURL {
+		t.Fatalf("subsequent sticky effective proxy = (%q,%t)", got, set)
+	}
+}
+
+func TestStartBrowserCrawlNoProxyAcrossVDIShapes(t *testing.T) {
+	profile := cfg.StickySessionConfig{
+		ProxyURL: "http://microproxy-vdi1:8081", APIURL: "http://microproxy-vdi1:8094",
+		TokenEnv: "MICROPROXY_VDI1_SESSION_API_KEY", Provider: "residential-sticky",
+	}
+	cases := []struct {
+		name string
+		sel  cfg.Selenium
+	}{
+		{
+			name: "ordinary proxied VDI",
+			sel:  cfg.Selenium{Name: "vdi-1", Type: "chrome", Host: "selenium-vdi1", Port: 4444, ProxyURL: "http://ordinary-proxy:3128"},
+		},
+		{
+			name: "inactive standby sticky profile",
+			sel: cfg.Selenium{Name: "vdi-1", Type: "chrome", Host: "selenium-vdi1", Port: 4444,
+				ProxyURL: "http://ordinary-proxy:3128", StickySession: profile},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := stickyTestContext(t)
+			sel := vdi.SeleniumInstance{Config: tc.sel}
+			ctx.config.Selenium[0] = tc.sel
+			rotator := &recordingRotator{}
+			ctx.stickyRotator = rotator
+			ctx.stickyGetenv = func(string) string { return "token" }
+			source := cfg.SourceConfig{CrawlingConfig: cfg.CrawlingConfig{Proxy: "no_proxy"}}
+			connected := false
+			if err := ctx.startBrowserCrawl(sel, source, nil, func() error {
+				connected = true
+				if ctx.SelInstance.Config.ProxyURL != "" {
+					t.Fatalf("browser proxy = %q, want direct", ctx.SelInstance.Config.ProxyURL)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !connected || rotator.count() != 0 {
+				t.Fatalf("connected=%t rotations=%d", connected, rotator.count())
+			}
+			if got := ctx.GetEffectiveProxySource(); got != string(cfg.ProxySourceNoProxy) {
+				t.Fatalf("provenance = %q", got)
+			}
+		})
+	}
+}
+
+func TestStartBrowserCrawlNoProxyRejectsExplicitStickyConflictBeforeBrowser(t *testing.T) {
+	cases := []struct {
+		name   string
+		source cfg.SourceConfig
+	}{
+		{
+			name: "explicit sticky true",
+			source: func() cfg.SourceConfig {
+				enabled := true
+				return cfg.SourceConfig{CrawlingConfig: cfg.CrawlingConfig{Proxy: "no_proxy", StickySession: &enabled}}
+			}(),
+		},
+		{
+			name: "custom sticky profile",
+			source: cfg.SourceConfig{
+				CrawlingConfig: cfg.CrawlingConfig{Proxy: "no_proxy"},
+				Custom: map[string]interface{}{"vdi": []interface{}{map[string]interface{}{
+					"sticky_session": map[string]interface{}{
+						"proxy_url": "http://microproxy-vdi1:8091", "api_url": "http://microproxy-vdi1:8094",
+						"vdi_api_url": "http://127.0.0.1:8094",
+						"token_env":   "MICROPROXY_VDI1_ALT_SESSION_API_KEY", "provider": "replacement",
+					},
+				}}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, sel := stickyTestContext(t)
+			profile := sel.Config.StickySession
+			profile.Provider = "replacement"
+			profile.ProxyURL = "http://microproxy-vdi1:8091"
+			sel.Config.ApprovedStickyProfiles = []cfg.StickySessionConfig{profile}
+			ctx.config.Selenium[0] = sel.Config
+			rotator := &recordingRotator{}
+			ctx.stickyRotator = rotator
+			ctx.stickyGetenv = func(string) string { return "token" }
+			connected := false
+			err := ctx.startBrowserCrawl(sel, tc.source, nil, func() error {
+				connected = true
+				return nil
+			})
+			if err == nil {
+				t.Fatal("direct/sticky conflict was accepted")
+			}
+			if connected {
+				t.Fatal("browser connection was started for a contradictory configuration")
+			}
+			if rotator.count() != 0 {
+				t.Fatalf("sticky rotation was attempted %d times before rejecting the conflict", rotator.count())
+			}
+		})
+	}
+}
+
+func TestStartBrowserCrawlNoProxyWithExplicitStickyOptOut(t *testing.T) {
+	ctx, sel := stickyTestContext(t)
+	sel.Config.ProxyURL = sel.Config.StickySession.ProxyURL
+	ctx.config.Selenium[0] = sel.Config
+	rotator := &recordingRotator{}
+	ctx.stickyRotator = rotator
+	disabled := false
+	source := cfg.SourceConfig{CrawlingConfig: cfg.CrawlingConfig{Proxy: "no_proxy", StickySession: &disabled}}
+	connected := false
+	if err := ctx.startBrowserCrawl(sel, source, nil, func() error {
+		connected = true
+		if ctx.SelInstance.Config.ProxyURL != "" {
+			t.Fatalf("browser proxy = %q, want direct", ctx.SelInstance.Config.ProxyURL)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !connected || rotator.count() != 0 {
+		t.Fatalf("connected=%t rotations=%d", connected, rotator.count())
+	}
+	if got := ctx.GetEffectiveProxySource(); got != string(cfg.ProxySourceNoProxy) {
+		t.Fatalf("provenance = %q", got)
+	}
+}
+
+func TestStartBrowserCrawlConcurrentSourcesKeepProxyDecisionsIsolated(t *testing.T) {
+	baseCtx, sel := stickyTestContext(t)
+	sourceDirect := cfg.SourceConfig{CrawlingConfig: cfg.CrawlingConfig{Proxy: "no_proxy"}}
+	sourceProxy := cfg.SourceConfig{CrawlingConfig: cfg.CrawlingConfig{Proxy: "http://other-proxy:3128"}}
+	ctxDirect, _ := stickyTestContext(t)
+	ctxProxy, _ := stickyTestContext(t)
+	ctxDirect.config = cfg.Config{Selenium: []cfg.Selenium{baseCtx.config.Selenium[0]}}
+	ctxProxy.config = cfg.Config{Selenium: []cfg.Selenium{baseCtx.config.Selenium[0]}}
+
+	type result struct {
+		proxy string
+		src   string
+		err   error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	run := func(ctx *ProcessContext, source cfg.SourceConfig, want string) {
+		defer wg.Done()
+		<-start
+		err := ctx.startBrowserCrawl(sel, source, nil, func() error {
+			if ctx.SelInstance.Config.ProxyURL != want {
+				return fmt.Errorf("browser proxy = %q, want %q", ctx.SelInstance.Config.ProxyURL, want)
+			}
+			return nil
+		})
+		proxy, _ := ctx.GetEffectiveProxy()
+		results <- result{proxy: proxy, src: ctx.GetEffectiveProxySource(), err: err}
+	}
+	wg.Add(2)
+	go run(ctxDirect, sourceDirect, "")
+	go run(ctxProxy, sourceProxy, "http://other-proxy:3128")
+	close(start)
+	wg.Wait()
+	close(results)
+	seenDirect, seenProxy := 0, 0
+	for res := range results {
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		switch res.proxy {
+		case "":
+			if res.src != string(cfg.ProxySourceNoProxy) {
+				t.Fatalf("direct provenance = %q", res.src)
+			}
+			seenDirect++
+		case "http://other-proxy:3128":
+			if res.src != string(cfg.ProxySourceCanonical) {
+				t.Fatalf("proxy provenance = %q", res.src)
+			}
+			seenProxy++
+		default:
+			t.Fatalf("unexpected proxy %q", res.proxy)
+		}
+	}
+	if seenDirect != 1 || seenProxy != 1 {
+		t.Fatalf("decisions direct=%d proxy=%d, want one each", seenDirect, seenProxy)
+	}
+	if baseCtx.config.Selenium[0].ProxyURL != "http://microproxy-vdi1:8080" {
+		t.Fatalf("shared global VDI proxy changed: %q", baseCtx.config.Selenium[0].ProxyURL)
+	}
 }

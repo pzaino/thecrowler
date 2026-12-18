@@ -7,11 +7,12 @@ import (
 
 func TestResolveEffectiveProxyNonStickyPrecedence(t *testing.T) {
 	tests := []struct {
-		name    string
-		in      EffectiveProxyInput
-		wantURL string
-		wantSrc ProxySource
-		wantErr bool
+		name         string
+		in           EffectiveProxyInput
+		wantURL      string
+		wantSrc      ProxySource
+		wantExplicit bool
+		wantErr      bool
 	}{
 		{
 			name:    "no override inherits VDI",
@@ -66,7 +67,7 @@ func TestResolveEffectiveProxyNonStickyPrecedence(t *testing.T) {
 			wantSrc: ProxySourceLegacy,
 		},
 		{
-			name: "legacy no_proxy selects direct",
+			name: "legacy no_proxy selects explicit direct",
 			in: EffectiveProxyInput{
 				LegacyProxy:        "no_proxy",
 				LegacyProxyPresent: true,
@@ -74,18 +75,31 @@ func TestResolveEffectiveProxyNonStickyPrecedence(t *testing.T) {
 				CustomProxyPresent: true,
 				VDIProxy:           "http://vdi:8080",
 			},
-			wantURL: "",
-			wantSrc: ProxySourceDirect,
+			wantURL:      "",
+			wantSrc:      ProxySourceNoProxy,
+			wantExplicit: true,
 		},
 		{
-			name: "custom no_proxy selects direct",
+			name: "legacy padded no_proxy selects explicit direct",
+			in: EffectiveProxyInput{
+				LegacyProxy:        "  no_proxy  ",
+				LegacyProxyPresent: true,
+				VDIProxy:           "http://vdi:8080",
+			},
+			wantURL:      "",
+			wantSrc:      ProxySourceNoProxy,
+			wantExplicit: true,
+		},
+		{
+			name: "custom no_proxy selects explicit direct",
 			in: EffectiveProxyInput{
 				CustomProxy:        "no_proxy",
 				CustomProxyPresent: true,
 				VDIProxy:           "http://vdi:8080",
 			},
-			wantURL: "",
-			wantSrc: ProxySourceDirect,
+			wantURL:      "",
+			wantSrc:      ProxySourceNoProxy,
+			wantExplicit: true,
 		},
 		{
 			name: "uppercase sentinel is a value",
@@ -132,9 +146,63 @@ func TestResolveEffectiveProxyNonStickyPrecedence(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "canonical rejects no_proxy sentinel",
-			in:      EffectiveProxyInput{SourceProxy: "no_proxy"},
+			name:         "canonical no_proxy selects explicit direct",
+			in:           EffectiveProxyInput{SourceProxy: "no_proxy", VDIProxy: "http://vdi:8080"},
+			wantURL:      "",
+			wantSrc:      ProxySourceNoProxy,
+			wantExplicit: true,
+		},
+		{
+			name:         "canonical padded no_proxy selects explicit direct",
+			in:           EffectiveProxyInput{SourceProxy: "  no_proxy  ", VDIProxy: "http://vdi:8080"},
+			wantURL:      "",
+			wantSrc:      ProxySourceNoProxy,
+			wantExplicit: true,
+		},
+		{
+			name: "canonical no_proxy overrides legacy and custom layers",
+			in: EffectiveProxyInput{
+				SourceProxy:        "no_proxy",
+				LegacyProxy:        "http://legacy:8888",
+				LegacyProxyPresent: true,
+				CustomProxy:        "http://custom:9999",
+				CustomProxyPresent: true,
+				VDIProxy:           "http://vdi:8080",
+			},
+			wantURL:      "",
+			wantSrc:      ProxySourceNoProxy,
+			wantExplicit: true,
+		},
+		{
+			name: "canonical empty inherits legacy",
+			in: EffectiveProxyInput{
+				SourceProxy:        "",
+				LegacyProxy:        "http://legacy:8888",
+				LegacyProxyPresent: true,
+				VDIProxy:           "http://vdi:8080",
+			},
+			wantURL: "http://legacy:8888",
+			wantSrc: ProxySourceLegacy,
+		},
+		{
+			name:    "canonical uppercase sentinel rejected",
+			in:      EffectiveProxyInput{SourceProxy: "NO_PROXY"},
 			wantErr: true,
+		},
+		{
+			name:    "canonical unsupported scheme rejected",
+			in:      EffectiveProxyInput{SourceProxy: "ftp://proxy.example:21"},
+			wantErr: true,
+		},
+		{
+			name: "legacy malformed value passes through unvalidated",
+			in: EffectiveProxyInput{
+				LegacyProxy:        "http://bad host:1/x y",
+				LegacyProxyPresent: true,
+				VDIProxy:           "http://vdi:8080",
+			},
+			wantURL: "http://bad host:1/x y",
+			wantSrc: ProxySourceLegacy,
 		},
 	}
 	for _, tc := range tests {
@@ -149,8 +217,8 @@ func TestResolveEffectiveProxyNonStickyPrecedence(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if got.URL != tc.wantURL || got.Source != tc.wantSrc {
-				t.Fatalf("resolution = %+v, want URL %q source %q", got, tc.wantURL, tc.wantSrc)
+			if got.URL != tc.wantURL || got.Source != tc.wantSrc || got.ExplicitDirect != tc.wantExplicit {
+				t.Fatalf("resolution = %+v, want URL %q source %q explicit %t", got, tc.wantURL, tc.wantSrc, tc.wantExplicit)
 			}
 		})
 	}
@@ -211,7 +279,9 @@ func TestResolveEffectiveProxySticky(t *testing.T) {
 		{"rotating canonical rejected", func(in *EffectiveProxyInput) { in.SourceProxy = "http://microproxy-vdi1:8080" }},
 		{"unrelated canonical rejected", func(in *EffectiveProxyInput) { in.SourceProxy = "http://regular-proxy:3128" }},
 		{"different port rejected", func(in *EffectiveProxyInput) { in.SourceProxy = "http://microproxy-vdi1:8082" }},
-		{"no_proxy rejected", func(in *EffectiveProxyInput) { in.LegacyProxy, in.LegacyProxyPresent = "no_proxy", true }},
+		{"canonical no_proxy rejected", func(in *EffectiveProxyInput) { in.SourceProxy = "no_proxy" }},
+		{"canonical padded no_proxy rejected", func(in *EffectiveProxyInput) { in.SourceProxy = "  no_proxy  " }},
+		{"legacy no_proxy rejected", func(in *EffectiveProxyInput) { in.LegacyProxy, in.LegacyProxyPresent = "no_proxy", true }},
 		{"legacy rotating rejected", func(in *EffectiveProxyInput) {
 			in.LegacyProxy, in.LegacyProxyPresent = "http://microproxy-vdi1:8080", true
 		}},

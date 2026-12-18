@@ -13,66 +13,118 @@ import (
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
-func TestEffectiveSessionProxyMatrix(t *testing.T) {
+func mustResolveProxy(t testing.TB, in cfg.EffectiveProxyInput) cfg.ProxyResolution {
+	t.Helper()
+	resolution, err := cfg.ResolveEffectiveProxy(in)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveProxy(%+v): %v", in, err)
+	}
+	return resolution
+}
+
+func TestVDSessionSharedProxyResolverPrecedence(t *testing.T) {
 	const vdiProxy = "http://vdi-proxy:8080"
 	const customProxy = "http://custom-proxy:3128"
 	const topProxy = "http://source-proxy:8888"
 	tests := []struct {
-		name   string
-		top    string
-		topOK  bool
-		custom string
-		vdi    string
-		want   string
+		name       string
+		in         cfg.EffectiveProxyInput
+		want       string
+		wantSource cfg.ProxySource
+		explicit   bool
 	}{
-		{"all absent inherits VDI", "", false, "", vdiProxy, vdiProxy},
-		{"custom fills absent top", "", false, customProxy, vdiProxy, customProxy},
-		{"custom whitespace ignored", "", false, "  \t ", vdiProxy, vdiProxy},
-		{"custom no_proxy disables", "", false, "no_proxy", vdiProxy, ""},
-		{"custom no_proxy padded", "", false, "  no_proxy  ", vdiProxy, ""},
-		{"top wins over custom", topProxy, true, customProxy, vdiProxy, topProxy},
-		{"top no_proxy wins over custom", "no_proxy", true, customProxy, vdiProxy, ""},
-		{"top empty falls to custom", "", true, customProxy, vdiProxy, customProxy},
-		{"top blank falls to custom", "   ", true, customProxy, vdiProxy, customProxy},
-		{"top wins over VDI", topProxy, true, "", vdiProxy, topProxy},
-		{"malformed top passes through unvalidated", "http://bad host:1/x y", true, "", vdiProxy, "http://bad host:1/x y"},
-		{"no proxy anywhere stays direct", "", false, "", "", ""},
-		// Case sensitivity is preserved exactly as configured: only the
-		// exact lowercase sentinel disables.
-		{"uppercase sentinel is a value not a sentinel", "NO_PROXY", true, "", vdiProxy, "NO_PROXY"},
+		{
+			name:       "all absent inherits VDI",
+			in:         cfg.EffectiveProxyInput{VDIProxy: vdiProxy},
+			want:       vdiProxy,
+			wantSource: cfg.ProxySourceVDI,
+		},
+		{
+			name:       "custom fills absent top",
+			in:         cfg.EffectiveProxyInput{CustomProxy: customProxy, CustomProxyPresent: true, VDIProxy: vdiProxy},
+			want:       customProxy,
+			wantSource: cfg.ProxySourceCustomVDI,
+		},
+		{
+			name:       "custom no_proxy disables",
+			in:         cfg.EffectiveProxyInput{CustomProxy: "no_proxy", CustomProxyPresent: true, VDIProxy: vdiProxy},
+			want:       "",
+			wantSource: cfg.ProxySourceNoProxy,
+			explicit:   true,
+		},
+		{
+			name:       "top wins over custom",
+			in:         cfg.EffectiveProxyInput{LegacyProxy: topProxy, LegacyProxyPresent: true, CustomProxy: customProxy, CustomProxyPresent: true, VDIProxy: vdiProxy},
+			want:       topProxy,
+			wantSource: cfg.ProxySourceLegacy,
+		},
+		{
+			name:       "top no_proxy wins over custom",
+			in:         cfg.EffectiveProxyInput{LegacyProxy: "no_proxy", LegacyProxyPresent: true, CustomProxy: customProxy, CustomProxyPresent: true, VDIProxy: vdiProxy},
+			want:       "",
+			wantSource: cfg.ProxySourceNoProxy,
+			explicit:   true,
+		},
+		{
+			name:       "canonical no_proxy wins over all",
+			in:         cfg.EffectiveProxyInput{SourceProxy: "  no_proxy  ", LegacyProxy: topProxy, LegacyProxyPresent: true, CustomProxy: customProxy, CustomProxyPresent: true, VDIProxy: vdiProxy},
+			want:       "",
+			wantSource: cfg.ProxySourceNoProxy,
+			explicit:   true,
+		},
+		{
+			name:       "top empty falls to custom",
+			in:         cfg.EffectiveProxyInput{LegacyProxy: "", LegacyProxyPresent: true, CustomProxy: customProxy, CustomProxyPresent: true, VDIProxy: vdiProxy},
+			want:       customProxy,
+			wantSource: cfg.ProxySourceCustomVDI,
+		},
+		{
+			name:       "no proxy anywhere stays direct",
+			in:         cfg.EffectiveProxyInput{},
+			want:       "",
+			wantSource: cfg.ProxySourceDirect,
+		},
+		{
+			name:       "legacy uppercase sentinel is a value",
+			in:         cfg.EffectiveProxyInput{LegacyProxy: "NO_PROXY", LegacyProxyPresent: true, VDIProxy: vdiProxy},
+			want:       "NO_PROXY",
+			wantSource: cfg.ProxySourceLegacy,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := effectiveSessionProxy(tc.top, tc.topOK, tc.custom, tc.vdi); got != tc.want {
-				t.Errorf("effectiveSessionProxy(%q, %t, %q, %q) = %q, want %q",
-					tc.top, tc.topOK, tc.custom, tc.vdi, got, tc.want)
+			got := mustResolveProxy(t, tc.in)
+			if got.URL != tc.want || got.Source != tc.wantSource || got.ExplicitDirect != tc.explicit {
+				t.Errorf("resolution = %+v, want URL %q source %q explicit %t", got, tc.want, tc.wantSource, tc.explicit)
 			}
 		})
 	}
 }
 
-func TestCustomSeleniumProxyURL(t *testing.T) {
-	processCfg := cfg.Config{Selenium: []cfg.Selenium{
-		{Name: "vdi-1", ProxyURL: "http://custom-1:1111"},
-		{Name: "vdi-2", ProxyURL: ""},
+func TestCustomVDIProxyResolutionUsesPositionalSourceLayer(t *testing.T) {
+	leased := cfg.Selenium{Name: "vdi-1", Type: "chrome", Host: "selenium-1", Port: 4444, ProxyURL: "http://global:1"}
+	source := cfg.SourceConfig{Custom: map[string]interface{}{
+		"vdi": []interface{}{map[string]interface{}{"proxy_url": "http://custom-1:3128"}},
 	}}
-	if got := customSeleniumProxyURL(processCfg, "vdi-1"); got != "http://custom-1:1111" {
-		t.Errorf("match = %q", got)
+	resolution, err := cfg.ResolveSourceProxy(cfg.EffectiveVDIInput{
+		Leased: leased, LeasedIndex: 0, Merged: []cfg.Selenium{leased}, Source: source,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := customSeleniumProxyURL(processCfg, "vdi-2"); got != "" {
-		t.Errorf("empty entry = %q, want empty", got)
+	if resolution.URL != "http://custom-1:3128" || resolution.Source != cfg.ProxySourceCustomVDI {
+		t.Fatalf("custom resolution = %+v", resolution)
 	}
-	if got := customSeleniumProxyURL(processCfg, "missing"); got != "" {
-		t.Errorf("missing name = %q, want empty (no override, no panic)", got)
+	// A higher-precedence legacy top-level override still wins.
+	resolution, err = cfg.ResolveSourceProxy(cfg.EffectiveVDIInput{
+		Leased: leased, LeasedIndex: 0, Merged: []cfg.Selenium{leased}, Source: source,
+		Raw: json.RawMessage(`{"proxy_url":"http://top:9"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := customSeleniumProxyURL(processCfg, ""); got != "" {
-		t.Errorf("empty name = %q, want empty", got)
-	}
-	if got := customSeleniumProxyURL(cfg.Config{}, "vdi-1"); got != "" {
-		t.Errorf("empty process list = %q, want empty", got)
-	}
-	if got := customSeleniumProxyURL(cfg.Config{Selenium: []cfg.Selenium{{Name: " vdi-1 ", ProxyURL: "  http://x:1  "}}}, "vdi-1"); got != "http://x:1" {
-		t.Errorf("whitespace = %q, want trimmed", got)
+	if resolution.URL != "http://top:9" || resolution.Source != cfg.ProxySourceLegacy {
+		t.Fatalf("legacy precedence resolution = %+v", resolution)
 	}
 }
 
@@ -284,28 +336,37 @@ func TestRedactedCapabilities(t *testing.T) {
 func TestCustomVDIMergeFeedsSessionResolution(t *testing.T) {
 	// End-to-end across the merge/resolve seam using the documented source
 	// shape {"custom": {"vdi": [{"proxy_url": ...}]}}: the merged process
-	// config feeds the name-matched lookup, which feeds session resolution.
+	// config carries the custom VDI proxy, and the shared resolver reproduces
+	// the per-source precedence.
 	base := cfg.Config{Selenium: []cfg.Selenium{
 		{Name: "vdi-1", Type: "chrome", Host: "h1", Port: 4444, ProxyURL: "http://global:1"},
 	}}
-	merged := cfg.CombineConfigs(base, cfg.SourceConfig{Custom: map[string]interface{}{
+	source := cfg.SourceConfig{Custom: map[string]interface{}{
 		"vdi": []interface{}{map[string]interface{}{"proxy_url": "http://127.0.0.1:8082"}},
-	}})
+	}}
+	merged := cfg.CombineConfigs(base, source)
 	if merged.Selenium[0].ProxyURL != "http://127.0.0.1:8082" {
 		t.Fatalf("merged proxy = %q", merged.Selenium[0].ProxyURL)
 	}
-	custom := customSeleniumProxyURL(merged, "vdi-1")
-	if custom != "http://127.0.0.1:8082" {
-		t.Fatalf("lookup = %q", custom)
+	resolution, err := cfg.ResolveSourceProxy(cfg.EffectiveVDIInput{
+		Leased: base.Selenium[0], LeasedIndex: 0, Merged: merged.Selenium, Source: source,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Leased instance still carries the global default; the session
-	// composition prefers the merged per-source override.
-	if got := effectiveSessionProxy("", false, custom, "http://global:1"); got != "http://127.0.0.1:8082" {
-		t.Errorf("effective = %q", got)
+	if resolution.URL != "http://127.0.0.1:8082" || resolution.Source != cfg.ProxySourceCustomVDI {
+		t.Fatalf("resolved custom = %+v", resolution)
 	}
-	// And the top-level source key still wins over custom.vdi.
-	if got := effectiveSessionProxy("http://top:9", true, custom, "http://global:1"); got != "http://top:9" {
-		t.Errorf("effective with top-level = %q", got)
+	// The top-level source key still wins over custom.vdi.
+	resolution, err = cfg.ResolveSourceProxy(cfg.EffectiveVDIInput{
+		Leased: base.Selenium[0], LeasedIndex: 0, Merged: merged.Selenium, Source: source,
+		Raw: json.RawMessage(`{"proxy_url":"http://top:9"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolution.URL != "http://top:9" || resolution.Source != cfg.ProxySourceLegacy {
+		t.Fatalf("resolved legacy = %+v", resolution)
 	}
 }
 
@@ -339,7 +400,9 @@ func TestPoolProxyIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		val, _ := sourceConfig["proxy_url"].(string)
-		effective := effectiveSessionProxy(val, true, "", instance.Config.ProxyURL)
+		effective := mustResolveProxy(t, cfg.EffectiveProxyInput{
+			LegacyProxy: val, LegacyProxyPresent: true, VDIProxy: instance.Config.ProxyURL,
+		}).URL
 		args := buildLaunchArgs("chrome", "chrome", "ua", proxyTestCrawler(), effective)
 		flag, ok := hasFlag(args, "--proxy-server=")
 		if !ok {
@@ -368,7 +431,9 @@ func TestPoolProxyIsolation(t *testing.T) {
 			t.Errorf("release: %v", err)
 		}
 	}()
-	effective := effectiveSessionProxy("http://source-c:9003", true, "", instance.Config.ProxyURL)
+	effective := mustResolveProxy(t, cfg.EffectiveProxyInput{
+		LegacyProxy: "http://source-c:9003", LegacyProxyPresent: true, VDIProxy: instance.Config.ProxyURL,
+	}).URL
 	args := buildLaunchArgs("chrome", "chrome", "ua", proxyTestCrawler(), effective)
 	if flag, ok := hasFlag(args, "--proxy-server="); !ok || flag != "--proxy-server=http://source-c:9003" {
 		t.Errorf("re-acquired slot flag = %q, %t (stale proxy leakage)", flag, ok)
@@ -398,10 +463,10 @@ func TestPoolReloadPicksNewProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := effectiveSessionProxy("", false, "", oldInstance.Config.ProxyURL); got != "http://old:1" {
+	if got := mustResolveProxy(t, cfg.EffectiveProxyInput{VDIProxy: oldInstance.Config.ProxyURL}).URL; got != "http://old:1" {
 		t.Errorf("old pool resolves %q", got)
 	}
-	if got := effectiveSessionProxy("", false, "", newInstance.Config.ProxyURL); got != "http://new:2" {
+	if got := mustResolveProxy(t, cfg.EffectiveProxyInput{VDIProxy: newInstance.Config.ProxyURL}).URL; got != "http://new:2" {
 		t.Errorf("reloaded pool resolves %q", got)
 	}
 }
@@ -411,14 +476,57 @@ func TestProxyResolutionIsStateless(t *testing.T) {
 	// default picks up the new value; the old snapshot is untouched because
 	// resolution is a pure function of its inputs (no globals).
 	const sourceProxy = "http://source:9000"
-	if got := effectiveSessionProxy(sourceProxy, true, "", "http://old-vdi:1"); got != sourceProxy {
+	if got := mustResolveProxy(t, cfg.EffectiveProxyInput{LegacyProxy: sourceProxy, LegacyProxyPresent: true, VDIProxy: "http://old-vdi:1"}).URL; got != sourceProxy {
 		t.Errorf("before reload = %q", got)
 	}
-	if got := effectiveSessionProxy("", false, "", "http://new-vdi:2"); got != "http://new-vdi:2" {
+	if got := mustResolveProxy(t, cfg.EffectiveProxyInput{VDIProxy: "http://new-vdi:2"}).URL; got != "http://new-vdi:2" {
 		t.Errorf("after reload (inherited) = %q", got)
 	}
 	// Direct sentinel survives reload on both layers.
-	if got := effectiveSessionProxy("no_proxy", true, "http://custom:3", "http://new-vdi:2"); got != "" {
-		t.Errorf("no_proxy after reload = %q, want direct", got)
+	if got := mustResolveProxy(t, cfg.EffectiveProxyInput{
+		LegacyProxy: "no_proxy", LegacyProxyPresent: true, CustomProxy: "http://custom:3", CustomProxyPresent: true, VDIProxy: "http://new-vdi:2",
+	}); got.URL != "" || got.Source != cfg.ProxySourceNoProxy || !got.ExplicitDirect {
+		t.Errorf("no_proxy after reload = %+v, want explicit direct", got)
 	}
+}
+
+func TestFirefoxProxyCapabilityForDecision(t *testing.T) {
+	t.Run("explicit direct uses W3C direct capability", func(t *testing.T) {
+		proxy, err := firefoxProxyCapabilityForDecision("", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if proxy == nil || proxy.Type != selenium.Direct {
+			t.Fatalf("proxy = %+v, want W3C direct capability", proxy)
+		}
+		caps := selenium.Capabilities{"browserName": "firefox"}
+		caps.AddProxy(*proxy)
+		raw, err := json.Marshal(caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"proxy":{"proxyType":"direct"}`) {
+			t.Fatalf("serialized capabilities = %s", raw)
+		}
+	})
+
+	t.Run("unspecified direct keeps historical nil capability", func(t *testing.T) {
+		proxy, err := firefoxProxyCapabilityForDecision("", false)
+		if err != nil || proxy != nil {
+			t.Fatalf("proxy = %+v err=%v, want nil historical direct capability", proxy, err)
+		}
+	})
+
+	t.Run("ordinary manual proxy preserved", func(t *testing.T) {
+		proxy, err := firefoxProxyCapabilityForDecision("socks5://127.0.0.1:1080", false)
+		if err != nil || proxy == nil || proxy.Type != selenium.Manual || proxy.SOCKS != "127.0.0.1:1080" {
+			t.Fatalf("proxy = %+v err=%v", proxy, err)
+		}
+	})
+
+	t.Run("explicit direct with non-empty URL rejected", func(t *testing.T) {
+		if _, err := firefoxProxyCapabilityForDecision("http://proxy:8080", true); err == nil {
+			t.Fatal("explicit direct with a proxy URL was accepted")
+		}
+	})
 }

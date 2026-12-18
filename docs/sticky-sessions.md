@@ -216,16 +216,46 @@ default for its own crawl:
 For **non-sticky** sources:
 
 1. `crawling_config.proxy`, when non-empty;
-2. the historical top-level source `proxy_url` (already-stored documents only;
-   it is not a supported schema field);
-3. an explicit `custom.vdi[].proxy_url` for the leased VDI;
-4. the global `vdi[].proxy_url`;
-5. direct.
+2. the deprecated nested compatibility alias `crawling_config.proxy_url`;
+3. the historical top-level source `proxy_url` (already-stored/plugin-generated
+   documents; it keeps lower precedence and is retained for compatibility);
+4. an explicit `custom.vdi[].proxy_url` for the leased VDI;
+5. the global `vdi[].proxy_url`;
+6. direct.
 
-The exact lowercase `no_proxy` sentinel still disables proxying at the legacy
-top-level and `custom.vdi` layers. It is not valid for
-`crawling_config.proxy`; omit the canonical field to inherit. A malformed
-non-empty canonical proxy fails the crawl.
+The first applicable non-empty value wins. The exact lowercase `no_proxy`
+sentinel is supported by the canonical `crawling_config.proxy` field as well as
+the legacy top-level and `custom.vdi` layers. It selects an explicit direct
+browser connection and stops resolution without consulting lower layers. `NO_PROXY`
+is not a sentinel and is rejected for the canonical field. Blank or
+whitespace-only values inherit the next layer. A malformed non-empty proxy value
+fails the crawl instead of falling back to direct egress.
+
+```yaml
+crawling_config:
+  site: https://example.com
+  proxy: no_proxy
+```
+
+The source-level decision does not require or accept VDI identity information:
+the same Source configuration resolves to explicit direct browsing against any
+assigned VDI, and that VDI's global proxy configuration remains unchanged for
+other Sources.
+
+### Explicit direct mode and sticky sessions
+
+An explicit source-level `no_proxy` suppresses inherited sticky mode. If the
+assigned VDI's ordinary `proxy_url` selects its default sticky listener, an
+otherwise non-sticky Source with `crawling_config.proxy: no_proxy` uses a direct
+browser connection and performs no rotation or sticky management API request.
+A VDI with an inactive standby sticky profile behaves the same way.
+
+`crawling_config.sticky_session: false` combined with
+`crawling_config.proxy: no_proxy` is valid and selects direct browsing without
+rotation. An explicit sticky request (`sticky_session: true`, a source-supplied
+`custom.vdi[].sticky_session` profile, or an explicit sticky listener proxy)
+cannot be combined with `no_proxy`; the contradiction is rejected before any
+rotation request or browser creation.
 
 For **sticky** sources, the selected profile's `proxy_url` is authoritative. An
 explicit `crawling_config.proxy`, legacy top-level `proxy_url`, or

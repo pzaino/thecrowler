@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 )
 
 // findCheck is a small helper to pull one check's result out of an assessment.
@@ -670,34 +672,39 @@ func TestReportWithLaunchOptionsJSONSafe(t *testing.T) {
 	}
 }
 
-// TestProxyProvenanceLayer pins the proxy-provenance attribution against the real
-// effectiveSessionProxy composition for every precedence branch, so a proxy layer
-// is never attributed to the wrong setting. The layer helper is a pure mirror of
-// the composition, so its output is always reconcilable with the effective value.
-func TestProxyProvenanceLayer(t *testing.T) {
+// TestProxyProvenanceMatchesSharedResolver pins the presentation provenance
+// reporting to the singleton shared resolver rather than a second local
+// composition helper.
+func TestProxyProvenanceMatchesSharedResolver(t *testing.T) {
 	cases := []struct {
-		name       string
-		source     string
-		sourceOK   bool
-		custom     string
-		vdiDefault string
-		wantLayer  string
+		name string
+		in   cfg.EffectiveProxyInput
+		want cfg.ProxySource
 	}{
-		{"source_wins_over_custom_and_vdi", "http://src:1", true, "http://custom:2", "http://vdi:3", "source"},
-		{"source_no_proxy_forces_direct_over_custom", "no_proxy", true, "http://custom:2", "http://vdi:3", "no_proxy"},
-		{"source_empty_falls_to_custom", "   ", true, "http://custom:2", "http://vdi:3", "custom_vdi"},
-		{"source_absent_custom", "", false, "http://custom:2", "http://vdi:3", "custom_vdi"},
-		{"custom_no_proxy_forces_direct", "", false, "no_proxy", "http://vdi:3", "no_proxy"},
-		{"custom_empty_falls_to_vdi", "   ", false, "  ", "http://vdi:3", "vdi_default"},
-		{"all_empty_none", "", false, "", "", "none"},
-		{"source_present_but_not_ok_ignored", "http://src:1", false, "", "", "none"},
+		{"canonical wins", cfg.EffectiveProxyInput{SourceProxy: "http://src:1", LegacyProxy: "http://legacy:2", LegacyProxyPresent: true, VDIProxy: "http://vdi:3"}, cfg.ProxySourceCanonical},
+		{"canonical no_proxy direct", cfg.EffectiveProxyInput{SourceProxy: "no_proxy", VDIProxy: "http://vdi:3"}, cfg.ProxySourceNoProxy},
+		{"blank canonical falls to legacy", cfg.EffectiveProxyInput{SourceProxy: "   ", LegacyProxy: "http://legacy:2", LegacyProxyPresent: true, VDIProxy: "http://vdi:3"}, cfg.ProxySourceLegacy},
+		{"legacy no_proxy direct", cfg.EffectiveProxyInput{LegacyProxy: "no_proxy", LegacyProxyPresent: true, CustomProxy: "http://custom:2", CustomProxyPresent: true, VDIProxy: "http://vdi:3"}, cfg.ProxySourceNoProxy},
+		{"custom wins over vdi", cfg.EffectiveProxyInput{CustomProxy: "http://custom:2", CustomProxyPresent: true, VDIProxy: "http://vdi:3"}, cfg.ProxySourceCustomVDI},
+		{"custom no_proxy direct", cfg.EffectiveProxyInput{CustomProxy: "no_proxy", CustomProxyPresent: true, VDIProxy: "http://vdi:3"}, cfg.ProxySourceNoProxy},
+		{"vdi default", cfg.EffectiveProxyInput{VDIProxy: "http://vdi:3"}, cfg.ProxySourceVDI},
+		{"no proxy configured", cfg.EffectiveProxyInput{}, cfg.ProxySourceDirect},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			eff := effectiveSessionProxy(c.source, c.sourceOK, c.custom, c.vdiDefault)
-			got := proxyProvenanceLayer(c.source, c.sourceOK, c.custom, eff)
-			if got != c.wantLayer {
-				t.Errorf("layer = %q for effective=%q, want %q", got, redactProxyURL(eff), c.wantLayer)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resolution, err := cfg.ResolveEffectiveProxy(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resolution.Source != tc.want {
+				t.Fatalf("source = %q, want %q", resolution.Source, tc.want)
+			}
+			report := BuildPresentationReport(PresentationInput{
+				Proxy:           resolution.URL,
+				ProxyProvenance: string(resolution.Source),
+			})
+			if report.DiagnosticGaps == nil || report.DiagnosticGaps.ProxyProvenance != string(tc.want) {
+				t.Fatalf("diagnostic provenance = %+v, want %q", report.DiagnosticGaps, tc.want)
 			}
 		})
 	}
