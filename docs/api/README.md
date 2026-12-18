@@ -79,10 +79,67 @@ Example:
 ### Source web object results
 
 `GET /v1/search/webobjects_by_source?source_id=<BIGINT>` and
-`GET /v1/search/webobjects_by_source_uid?source_uid=<uid>` return the web
-objects linked to the indexed pages of one source. The two endpoints expose
-equivalent associations and support valid empty results. `source_id` accepts
+`GET /v1/search/webobjects_by_source_uid?source_uid=<uid>` return bounded
+pages of the web objects linked to the indexed pages of one source. The two
+endpoints expose equivalent associations and semantics. `source_id` accepts
 the full signed PostgreSQL BIGINT range.
+
+#### Pagination parameters
+
+- `source_id` or `source_uid` is required and identifies the source.
+- `limit` is an optional positive integer. It defaults to **10** and its
+  maximum is **100**. Omitting `limit` or passing `limit=0` uses the default.
+- `offset` is an optional non-negative integer and defaults to **0**.
+- Negative values, non-numeric values, integer overflow, and `limit > 100`
+  return HTTP `400` with the standard error response.
+- The default response is bounded: omitting pagination parameters returns at
+  most 10 associations rather than every object in the source. This is a
+  deliberate behavioral change from the previous unbounded response.
+
+Example requests:
+
+```text
+GET /v1/search/webobjects_by_source?source_id=123
+GET /v1/search/webobjects_by_source?source_id=123&limit=10&offset=0
+GET /v1/search/webobjects_by_source?source_id=123&limit=10&offset=10
+GET /v1/search/webobjects_by_source_uid?source_uid=example-uid&limit=10&offset=0
+```
+
+#### Response metadata
+
+Each response keeps the existing `kind`, `url`, `queries` and `items`
+envelope. Pagination metadata reports the effective values:
+
+- `queries.limit` and `queries.offset` are the normalized values actually used
+  by the database query.
+- `queries.has_more` is `true` when another association exists beyond the
+  returned page. The database checks for this with at most one look-ahead
+  association, without returning it or loading its large payload.
+- `queries.next_offset` is present when `queries.has_more` is `true` and
+  equals `offset + count` for the next request. It is omitted on the last
+  page, including when the collection size is an exact multiple of `limit`.
+- `queries.request[0].count` and the existing
+  `queries.request[0].totalResults` both report the number of items returned
+  in this page. `totalResults` does not represent the total number of
+  available rows.
+- An empty page, including an offset beyond the end of the collection,
+  returns `"items": []` with `has_more: false` and no `next_offset`.
+
+The GET URL template uses the appropriate `source_id={source_id}` or
+`source_uid={source_uid}` selector together with `{limit}` and `{offset}`, not
+the generic `{q}` placeholder.
+
+#### Ordering and row semantics
+
+Results are distinct source/page/web-object associations ordered
+deterministically by `WebObjects.created_at DESC`, `WebObjects.object_id DESC`
+and `SearchIndex.index_id DESC`. The identifier tie-breakers keep page order
+stable when timestamps collide, when multiple pages reference the same
+deduplicated object, or when different associations share an object hash.
+
+Offset pagination operates on the current live collection and is not a
+historical snapshot. Concurrent crawls or object changes between requests may
+shift, add, or remove rows across pages.
 
 Each item preserves the existing web-object fields (`source_uid`, `link`,
 `created_at`, `last_updated_at`, `type`, `hash`, `content`, `html` and
@@ -94,27 +151,73 @@ Each item preserves the existing web-object fields (`source_uid`, `link`,
 - `link` remains `WebObjects.object_link`, the object's storage location (for
   example `db`).
 
-Results represent distinct source/page/web-object associations. If two indexed
-pages of the same source reference the same deduplicated web object, both
-page associations are returned with their respective `page_url` values. A web
-object shared across sources is attributed only through each source's own
-page associations, and objects belonging exclusively to another source are not
-returned.
+If two indexed pages of the same source reference the same deduplicated web
+object, both page associations are returned with their respective `page_url`
+values. A web object shared across sources is attributed only through each
+source's own page associations, and objects belonging exclusively to another
+source are not returned.
 
 ```json
 {
-  "source_uid": "source-uid",
-  "page_url": "https://example.com/about",
-  "link": "db",
-  "created_at": "2026-12-18T00:00:00Z",
-  "last_updated_at": "2026-12-18T00:00:00Z",
-  "type": "text/html",
-  "hash": "object-hash",
-  "content": "page content",
-  "html": "<html>...</html>",
-  "details": {}
+  "kind": "webobjects_by_source#search",
+  "url": {
+    "type": "application/json",
+    "template": "GET http(s)://127.0.0.1:8080/v1/search/webobjects_by_source?source_id={source_id}&limit={limit}&offset={offset}"
+  },
+  "queries": {
+    "request": [
+      {
+        "title": "search",
+        "totalResults": 2,
+        "searchTerms": "123",
+        "count": 2,
+        "startIndex": 10,
+        "inputEncoding": "utf8",
+        "outputEncoding": "utf8",
+        "safe": "off",
+        "cx": "0"
+      }
+    ],
+    "limit": 2,
+    "offset": 10,
+    "has_more": true,
+    "next_offset": 12
+  },
+  "items": [
+    {
+      "source_uid": "source-uid",
+      "page_url": "https://example.com/about",
+      "link": "db",
+      "created_at": "2026-12-18T00:00:00Z",
+      "last_updated_at": "2026-12-18T00:00:00Z",
+      "type": "text/html",
+      "hash": "object-hash-1",
+      "content": "page content",
+      "html": "<html>...</html>",
+      "details": {}
+    },
+    {
+      "source_uid": "source-uid",
+      "page_url": "https://example.com/contact",
+      "link": "db",
+      "created_at": "2026-12-18T00:00:00Z",
+      "last_updated_at": "2026-12-18T00:00:00Z",
+      "type": "text/html",
+      "hash": "object-hash-2",
+      "content": "other content",
+      "html": "<html>...</html>",
+      "details": {}
+    }
+  ]
 }
 ```
+
+Object payloads are never silently truncated. A page limit bounds the number
+of associations, not the byte size of each object: a single unusually large
+web object can still produce a large response or approach client/server
+limits. Clients that need to handle very large objects can request
+`limit=1`. Byte-budgeted responses or a dedicated individual-object retrieval
+endpoint are separate follow-up work, not part of this pagination change.
 
 ## Console source administration
 

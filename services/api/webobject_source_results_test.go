@@ -27,6 +27,7 @@ var sourceWebObjectColumns = []string{
 	"object_content",
 	"object_html",
 	"details",
+	"has_more",
 }
 
 func newSourceWebObjectRows() *sqlmock.Rows {
@@ -42,6 +43,7 @@ func newSourceWebObjectRows() *sqlmock.Rows {
 			"shared body",
 			"<p>shared</p>",
 			[]byte(`{"links":["https://example.test/about"],"shared":true}`),
+			false,
 		).
 		AddRow(
 			"source-uid-7",
@@ -54,6 +56,7 @@ func newSourceWebObjectRows() *sqlmock.Rows {
 			"shared body",
 			"<p>shared</p>",
 			[]byte(`{"links":["https://example.test/contact"],"shared":true}`),
+			false,
 		).
 		AddRow(
 			"source-uid-7",
@@ -66,6 +69,7 @@ func newSourceWebObjectRows() *sqlmock.Rows {
 			`{"ok":true}`,
 			"<pre>{}</pre>",
 			[]byte(`{"links":[],"kind":"secondary"}`),
+			false,
 		)
 }
 
@@ -126,7 +130,7 @@ func TestSourceWebObjectSearchReturnsPageURLAndAssociations(t *testing.T) {
 		}
 		defer db.Close()
 		mock.ExpectQuery(`(?s)SELECT DISTINCT.*si\.page_url.*WebObjects AS wo`).
-			WithArgs(int64(7)).
+			WithArgs(int64(7), 11, 0).
 			WillReturnRows(newSourceWebObjectRows())
 		handler := cdb.Handler(&sourceAPITestHandler{db: db})
 		response, err := performWebObjectSearchBySourceID(context.Background(), 7, &handler)
@@ -147,7 +151,7 @@ func TestSourceWebObjectSearchReturnsPageURLAndAssociations(t *testing.T) {
 		}
 		defer db.Close()
 		mock.ExpectQuery(`(?s)SELECT DISTINCT.*si\.page_url.*WebObjects AS wo`).
-			WithArgs("source-uid-7").
+			WithArgs("source-uid-7", 11, 0).
 			WillReturnRows(newSourceWebObjectRows())
 		handler := cdb.Handler(&sourceAPITestHandler{db: db})
 		response, err := performWebObjectSearchBySourceUID(context.Background(), "source-uid-7", &handler)
@@ -225,7 +229,7 @@ func TestSourceWebObjectSearchSupportsBIGINTSourceIDAndEmptyResults(t *testing.T
 		}
 		defer db.Close()
 		mock.ExpectQuery(`(?s)WebObjects AS wo`).
-			WithArgs(int64(math.MaxInt64)).
+			WithArgs(int64(math.MaxInt64), 11, 0).
 			WillReturnRows(sqlmock.NewRows(sourceWebObjectColumns))
 		handler := cdb.Handler(&sourceAPITestHandler{db: db})
 		response, err := performWebObjectSearchBySourceID(context.Background(), math.MaxInt64, &handler)
@@ -247,7 +251,7 @@ func TestSourceWebObjectSearchSupportsBIGINTSourceIDAndEmptyResults(t *testing.T
 		}
 		defer db.Close()
 		mock.ExpectQuery(`(?s)WebObjects AS wo`).
-			WithArgs("missing-source-uid").
+			WithArgs("missing-source-uid", 11, 0).
 			WillReturnRows(sqlmock.NewRows(sourceWebObjectColumns))
 		handler := cdb.Handler(&sourceAPITestHandler{db: db})
 		response, err := performWebObjectSearchBySourceUID(context.Background(), "missing-source-uid", &handler)
@@ -297,7 +301,7 @@ func TestSourceWebObjectHTTPHandlersExposePageURL(t *testing.T) {
 			}
 			defer db.Close()
 			mock.ExpectQuery(`(?s)WebObjects AS wo`).
-				WithArgs(tc.queryArg).
+				WithArgs(tc.queryArg, 11, 0).
 				WillReturnRows(newSourceWebObjectRows())
 			dbHandler = &sourceAPITestHandler{db: db}
 			dbAdmission = newDBAdmissionGate(1)

@@ -89,6 +89,46 @@ func TestSourceWebObjectQueriesJoinSearchIndexForPageURL(t *testing.T) {
 	}
 }
 
+func TestSourceWebObjectQueriesUseDeterministicBoundedAssociations(t *testing.T) {
+	queries := map[string]string{
+		"source_id":  sqlWebObjectsBySourceID,
+		"source_uid": sqlWebObjectsBySourceUID,
+	}
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			for _, fragment := range []string{
+				"WITH source_associations AS",
+				"LIMIT $2 OFFSET $3",
+				"ROW_NUMBER() OVER",
+				"COUNT(*) OVER ()",
+				"page_position < $2",
+				"association_count >= $2",
+				"ORDER BY",
+				"wo.created_at DESC",
+				"wo.object_id DESC",
+				"si.index_id DESC",
+			} {
+				if !strings.Contains(query, fragment) {
+					t.Fatalf("%s query missing %q: %s", name, fragment, query)
+				}
+			}
+			limitPosition := strings.Index(query, "LIMIT $2 OFFSET $3")
+			if limitPosition < 0 {
+				t.Fatalf("%s query has no LIMIT/OFFSET clause", name)
+			}
+			payloadPosition := strings.Index(query, "wo.object_content")
+			if payloadPosition <= limitPosition {
+				t.Fatalf("%s query loads full object payload before paging associations", name)
+			}
+			if strings.Contains(query[:limitPosition], "wo.object_content") ||
+				strings.Contains(query[:limitPosition], "wo.object_html") ||
+				strings.Contains(query[:limitPosition], "wo.details") {
+				t.Fatalf("%s association page loads large payload columns: %s", name, query)
+			}
+		})
+	}
+}
+
 func TestGenericWebObjectQueryProjectionRemainsUnchanged(t *testing.T) {
 	if strings.Contains(sqlWebObjectsBody, "si.page_url") {
 		t.Fatalf("generic webobject projection unexpectedly changed: %s", sqlWebObjectsBody)

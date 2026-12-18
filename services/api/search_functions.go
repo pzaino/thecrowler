@@ -84,7 +84,15 @@ type filtersSearchFunctionQuery struct {
 }
 
 type webObjectsBySourceIDQuery struct {
-	SourceID int64 `json:"source_id,omitempty" yaml:"source_id,omitempty" desc:"BIGINT source identifier used to retrieve all associated web objects."`
+	SourceID int64 `json:"source_id,omitempty" yaml:"source_id,omitempty" desc:"BIGINT source identifier used to retrieve associated web objects."`
+	Limit    int   `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum web-object associations to return. Defaults to 10; maximum 100."`
+	Offset   int   `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Non-negative association offset."`
+}
+
+type webObjectsBySourceUIDQuery struct {
+	SourceUID string `json:"source_uid,omitempty" yaml:"source_uid,omitempty" desc:"Stable source identifier used to retrieve associated web objects."`
+	Limit     int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum web-object associations to return. Defaults to 10; maximum 100."`
+	Offset    int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Non-negative association offset."`
 }
 
 type sourceUIDQuery struct {
@@ -108,9 +116,11 @@ type SearchFunctionResponse struct {
 		Template string `json:"template"`
 	} `json:"url"`
 	Queries struct {
-		Request []QueryRequest `json:"request"`
-		Limit   int            `json:"limit"`
-		Offset  int            `json:"offset"`
+		Request    []QueryRequest `json:"request"`
+		Limit      int            `json:"limit"`
+		Offset     int            `json:"offset"`
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items interface{} `json:"items"`
 }
@@ -125,9 +135,11 @@ type searchFunctionResponse[T any] struct {
 		Template string `json:"template"`
 	} `json:"url"`
 	Queries struct {
-		Request []QueryRequest `json:"request"`
-		Limit   int            `json:"limit"`
-		Offset  int            `json:"offset"`
+		Request    []QueryRequest `json:"request"`
+		Limit      int            `json:"limit"`
+		Offset     int            `json:"offset"`
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []T `json:"items"`
 }
@@ -250,6 +262,16 @@ func isSearchFunctionBadRequest(err error) bool {
 	return errors.As(err, &badRequest)
 }
 
+// searchFunctionPage wraps a paginated result so the shared response helper can
+// report effective pagination metadata without changing the executor signature
+// of unrelated typed search-function endpoints.
+type searchFunctionPage struct {
+	Items   interface{}
+	Limit   int
+	Offset  int
+	HasMore bool
+}
+
 func searchCorrelatedSourcesByDomainHandler(w http.ResponseWriter, r *http.Request) {
 	handleSearchFunctionEndpoint(w, r, "correlated_sources#search", "correlated_sources", "domain", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		if strings.TrimSpace(query.Domain) == "" {
@@ -285,11 +307,20 @@ func searchWebObjectsBySourceIDHandler(w http.ResponseWriter, r *http.Request) {
 		if query.SourceID <= 0 {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_id' is required and must be a positive BIGINT")
 		}
-		results, err := performWebObjectSearchBySourceID(ctx, query.SourceID, db)
+		opts, err := normalizeWebObjectPageOptions(query.Limit, query.Offset)
 		if err != nil {
 			return nil, err
 		}
-		return results.Items, nil
+		results, err := performWebObjectSearchBySourceID(ctx, query.SourceID, db, opts)
+		if err != nil {
+			return nil, err
+		}
+		return searchFunctionPage{
+			Items:   results.Items,
+			Limit:   opts.Limit,
+			Offset:  opts.Offset,
+			HasMore: results.Queries.HasMore,
+		}, nil
 	})
 }
 
@@ -299,12 +330,29 @@ func searchWebObjectsBySourceUIDHandler(w http.ResponseWriter, r *http.Request) 
 		if sourceUID == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_uid' is required")
 		}
-		results, err := performWebObjectSearchBySourceUID(ctx, sourceUID, db)
+		opts, err := normalizeWebObjectPageOptions(query.Limit, query.Offset)
 		if err != nil {
 			return nil, err
 		}
-		return results.Items, nil
+		results, err := performWebObjectSearchBySourceUID(ctx, sourceUID, db, opts)
+		if err != nil {
+			return nil, err
+		}
+		return searchFunctionPage{
+			Items:   results.Items,
+			Limit:   opts.Limit,
+			Offset:  opts.Offset,
+			HasMore: results.Queries.HasMore,
+		}, nil
 	})
+}
+
+func normalizeWebObjectPageOptions(limit, offset int) (search.FunctionOptions, error) {
+	opts, err := search.NormalizeObjectPageOptions(search.FunctionOptions{Limit: limit, Offset: offset})
+	if err != nil {
+		return search.FunctionOptions{}, newSearchFunctionBadRequest("%v", err)
+	}
+	return opts, nil
 }
 
 func searchSourceStatusByUIDHandler(w http.ResponseWriter, r *http.Request) {
@@ -488,7 +536,15 @@ func handleSearchFunctionEndpoint(w http.ResponseWriter, r *http.Request, kind, 
 		return
 	}
 
-	response := newSearchFunctionResponse(kind, templateKind, r.Method, query, searchParam, items)
+	var page *searchFunctionPage
+	if paged, ok := items.(searchFunctionPage); ok {
+		items = paged.Items
+		page = &paged
+	} else if paged, ok := items.(*searchFunctionPage); ok && paged != nil {
+		items = paged.Items
+		page = paged
+	}
+	response := newSearchFunctionResponseWithPage(kind, templateKind, r.Method, query, searchParam, items, page)
 	totalSuccess.Add(1)
 	handleErrorAndRespond(w, nil, response, "", http.StatusInternalServerError, http.StatusOK)
 }
@@ -584,18 +640,42 @@ func searchFunctionFilters(query SearchFunctionQuery) (map[string]string, error)
 }
 
 func newSearchFunctionResponse(kind, templateKind, method string, query SearchFunctionQuery, searchParam string, items interface{}) SearchFunctionResponse {
+	return newSearchFunctionResponseWithPage(kind, templateKind, method, query, searchParam, items, nil)
+}
+
+func newSearchFunctionResponseWithPage(kind, templateKind, method string, query SearchFunctionQuery, searchParam string, items interface{}, page *searchFunctionPage) SearchFunctionResponse {
 	count := searchFunctionItemCount(items)
+	effectiveLimit := query.Limit
+	effectiveOffset := query.Offset
+	hasMore := false
+	if page != nil {
+		effectiveLimit = page.Limit
+		effectiveOffset = page.Offset
+		hasMore = page.HasMore
+	}
 	response := SearchFunctionResponse{Kind: kind, Items: items}
 	response.URL.Type = jsonResponse
-	response.URL.Template = GetQueryTemplate(templateKind, "v1/search", method)
-	response.Queries.Limit = query.Limit
-	response.Queries.Offset = query.Offset
+	switch templateKind {
+	case "webobjects_by_source":
+		response.URL.Template = GetSourceWebObjectQueryTemplate(templateKind, "source_id", method)
+	case "webobjects_by_source_uid":
+		response.URL.Template = GetSourceWebObjectQueryTemplate(templateKind, "source_uid", method)
+	default:
+		response.URL.Template = GetQueryTemplate(templateKind, "v1/search", method)
+	}
+	response.Queries.Limit = effectiveLimit
+	response.Queries.Offset = effectiveOffset
+	response.Queries.HasMore = hasMore
+	if hasMore {
+		nextOffset := effectiveOffset + count
+		response.Queries.NextOffset = &nextOffset
+	}
 	response.Queries.Request = []QueryRequest{{
 		Title:          "search",
 		TotalResults:   count,
 		SearchTerms:    searchFunctionSearchTerms(query, searchParam),
 		Count:          count,
-		StartIndex:     query.Offset,
+		StartIndex:     effectiveOffset,
 		InputEncoding:  "utf8",
 		OutputEncoding: "utf8",
 		Safe:           "off",
@@ -645,6 +725,13 @@ func searchFunctionItemCount(items interface{}) int {
 		return len(value)
 	case []WebObjectRow:
 		return len(value)
+	case searchFunctionPage:
+		return searchFunctionItemCount(value.Items)
+	case *searchFunctionPage:
+		if value == nil {
+			return 0
+		}
+		return searchFunctionItemCount(value.Items)
 	case []StatusResponseRow:
 		return len(value)
 	case []apiSourceUIDResult:

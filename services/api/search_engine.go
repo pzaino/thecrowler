@@ -125,16 +125,32 @@ func performWebObjectSearch(ctx context.Context, query string, qType int, db *cd
 	return readWebObjects(result)
 }
 
-func performWebObjectSearchBySourceID(ctx context.Context, sourceID int64, db *cdb.Handler) (WebObjectResponse, error) {
-	result, err := searchEngine(db).SearchWebObjectsBySourceIDContext(ctx, sourceID)
+func performWebObjectSearchBySourceID(ctx context.Context, sourceID int64, db *cdb.Handler, requested ...search.FunctionOptions) (WebObjectResponse, error) {
+	var raw search.FunctionOptions
+	if len(requested) > 0 {
+		raw = requested[0]
+	}
+	opts, err := search.NormalizeObjectPageOptions(raw)
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	result, err := searchEngine(db).SearchWebObjectsBySourceIDContext(ctx, sourceID, opts)
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
 	return readSourceWebObjects(result)
 }
 
-func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db *cdb.Handler) (WebObjectResponse, error) {
-	result, err := searchEngine(db).SearchWebObjectsBySourceUIDContext(ctx, sourceUID)
+func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db *cdb.Handler, requested ...search.FunctionOptions) (WebObjectResponse, error) {
+	var raw search.FunctionOptions
+	if len(requested) > 0 {
+		raw = requested[0]
+	}
+	opts, err := search.NormalizeObjectPageOptions(raw)
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	result, err := searchEngine(db).SearchWebObjectsBySourceUIDContext(ctx, sourceUID, opts)
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
@@ -143,10 +159,10 @@ func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db
 
 // readWebObjects scans the generic /v1/search/webobject projection, which
 // does not select a page URL. Source-specific endpoints use
-// readSourceWebObjects with their 10-column projection.
+// readSourceWebObjects with their page URL and has_more projection.
 func readWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
-	return readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) error {
-		return result.Rows.Scan(
+	return readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) (bool, error) {
+		return false, result.Rows.Scan(
 			&row.SourceUID,
 			&row.ObjectLink,
 			&row.CreatedAt,
@@ -161,8 +177,9 @@ func readWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
 }
 
 func readSourceWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
-	return readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) error {
-		return result.Rows.Scan(
+	response, err := readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) (bool, error) {
+		var hasMore bool
+		err := result.Rows.Scan(
 			&row.SourceUID,
 			&row.PageURL,
 			&row.ObjectLink,
@@ -173,18 +190,31 @@ func readSourceWebObjects(result *search.QueryResult) (WebObjectResponse, error)
 			&row.ObjectContent,
 			&row.ObjectHTML,
 			details,
+			&hasMore,
 		)
+		return hasMore, err
 	})
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	if response.Items == nil {
+		response.Items = []WebObjectRow{}
+	}
+	return response, nil
 }
 
-func readWebObjectRows(result *search.QueryResult, scan func(*WebObjectRow, *[]byte) error) (WebObjectResponse, error) {
+func readWebObjectRows(result *search.QueryResult, scan func(*WebObjectRow, *[]byte) (bool, error)) (WebObjectResponse, error) {
 	defer result.Rows.Close() //nolint:errcheck
 	var response WebObjectResponse
 	for result.Rows.Next() {
 		var row WebObjectRow
 		var details []byte
-		if err := scan(&row, &details); err != nil {
+		hasMore, err := scan(&row, &details)
+		if err != nil {
 			return WebObjectResponse{}, err
+		}
+		if hasMore {
+			result.HasMore = true
 		}
 		if !json.Valid(details) {
 			return WebObjectResponse{}, fmt.Errorf("invalid WebObjects.details JSON for %q", row.ObjectLink)
@@ -196,6 +226,11 @@ func readWebObjectRows(result *search.QueryResult, scan func(*WebObjectRow, *[]b
 		return WebObjectResponse{}, err
 	}
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	if result.HasMore {
+		nextOffset := result.Offset + len(response.Items)
+		response.Queries.NextOffset = &nextOffset
+	}
 	return response, nil
 }
 

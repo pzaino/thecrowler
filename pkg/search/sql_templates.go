@@ -112,59 +112,153 @@ WHERE
 `
 
 var sqlWebObjectsBySourceID = `
-SELECT DISTINCT
-    COALESCE(s.source_uid, '') AS source_uid,
-    si.page_url,
+WITH source_associations AS (
+    SELECT DISTINCT
+        COALESCE(s.source_uid, '') AS source_uid,
+        si.page_url,
+        wo.object_id,
+        si.index_id,
+        wo.created_at
+    FROM
+        WebObjects AS wo
+    JOIN
+        WebObjectsIndex AS woi ON wo.object_id = woi.object_id
+    JOIN
+        SearchIndex AS si ON woi.index_id = si.index_id
+    JOIN
+        SourceSearchIndex AS ssi ON woi.index_id = ssi.index_id
+    JOIN
+        Sources AS s ON ssi.source_id = s.source_id
+    WHERE
+        ssi.source_id = $1
+    ORDER BY
+        wo.created_at DESC,
+        wo.object_id DESC,
+        si.index_id DESC
+    LIMIT $2 OFFSET $3
+),
+bounded_associations AS (
+    SELECT
+        source_uid,
+        page_url,
+        object_id,
+        index_id,
+        created_at,
+        ROW_NUMBER() OVER (
+            ORDER BY created_at DESC, object_id DESC, index_id DESC
+        ) AS page_position,
+        COUNT(*) OVER () AS association_count
+    FROM
+        source_associations
+),
+page_associations AS (
+    SELECT
+        source_uid,
+        page_url,
+        object_id,
+        index_id,
+        created_at,
+        association_count
+    FROM
+        bounded_associations
+    WHERE
+        page_position < $2
+)
+SELECT
+    pa.source_uid,
+    pa.page_url,
     wo.object_link,
-    wo.created_at,
+    pa.created_at,
     wo.last_updated_at,
     wo.object_type,
     wo.object_hash,
     wo.object_content,
     wo.object_html,
-    wo.details
+    wo.details,
+    (pa.association_count >= $2) AS has_more
 FROM
-    WebObjects AS wo
+    page_associations AS pa
 JOIN
-    WebObjectsIndex AS woi ON wo.object_id = woi.object_id
-JOIN
-    SearchIndex AS si ON woi.index_id = si.index_id
-JOIN
-    SourceSearchIndex AS ssi ON woi.index_id = ssi.index_id
-JOIN
-    Sources AS s ON ssi.source_id = s.source_id
-WHERE
-    ssi.source_id = $1
+    WebObjects AS wo ON wo.object_id = pa.object_id
 ORDER BY
-    wo.created_at DESC;
+    pa.created_at DESC,
+    pa.object_id DESC,
+    pa.index_id DESC;
 `
 
 var sqlWebObjectsBySourceUID = `
-SELECT DISTINCT
-    s.source_uid,
-    si.page_url,
+WITH source_associations AS (
+    SELECT DISTINCT
+        s.source_uid,
+        si.page_url,
+        wo.object_id,
+        si.index_id,
+        wo.created_at
+    FROM
+        WebObjects AS wo
+    JOIN
+        WebObjectsIndex AS woi ON wo.object_id = woi.object_id
+    JOIN
+        SearchIndex AS si ON woi.index_id = si.index_id
+    JOIN
+        SourceSearchIndex AS ssi ON woi.index_id = ssi.index_id
+    JOIN
+        Sources AS s ON ssi.source_id = s.source_id
+    WHERE
+        s.source_uid = $1
+    ORDER BY
+        wo.created_at DESC,
+        wo.object_id DESC,
+        si.index_id DESC
+    LIMIT $2 OFFSET $3
+),
+bounded_associations AS (
+    SELECT
+        source_uid,
+        page_url,
+        object_id,
+        index_id,
+        created_at,
+        ROW_NUMBER() OVER (
+            ORDER BY created_at DESC, object_id DESC, index_id DESC
+        ) AS page_position,
+        COUNT(*) OVER () AS association_count
+    FROM
+        source_associations
+),
+page_associations AS (
+    SELECT
+        source_uid,
+        page_url,
+        object_id,
+        index_id,
+        created_at,
+        association_count
+    FROM
+        bounded_associations
+    WHERE
+        page_position < $2
+)
+SELECT
+    pa.source_uid,
+    pa.page_url,
     wo.object_link,
-    wo.created_at,
+    pa.created_at,
     wo.last_updated_at,
     wo.object_type,
     wo.object_hash,
     wo.object_content,
     wo.object_html,
-    wo.details
+    wo.details,
+    (pa.association_count >= $2) AS has_more
 FROM
-    WebObjects AS wo
+    page_associations AS pa
 JOIN
-    WebObjectsIndex AS woi ON wo.object_id = woi.object_id
-JOIN
-    SearchIndex AS si ON woi.index_id = si.index_id
-JOIN
-    SourceSearchIndex AS ssi ON woi.index_id = ssi.index_id
-JOIN
-    Sources AS s ON ssi.source_id = s.source_id
-WHERE
-    s.source_uid = $1
+    WebObjects AS wo ON wo.object_id = pa.object_id
 ORDER BY
-    wo.created_at DESC;
+    pa.created_at DESC,
+    pa.object_id DESC,
+    pa.index_id DESC;
 `
 
 var sqlSourceUIDByName = `

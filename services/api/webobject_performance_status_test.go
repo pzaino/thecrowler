@@ -50,7 +50,7 @@ func TestPerformWebObjectSearchRetrievesPersistedBrowserResponseStatus(t *testin
 	}
 	defer db.Close()
 	mock.ExpectQuery(`(?s)WebObjects AS wo`).
-		WithArgs(int64(7)).
+		WithArgs(int64(7), 11, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"source_uid",
 			"page_url",
@@ -62,6 +62,7 @@ func TestPerformWebObjectSearchRetrievesPersistedBrowserResponseStatus(t *testin
 			"object_content",
 			"object_html",
 			"details",
+			"has_more",
 		}).AddRow(
 			"source-uid-7",
 			"https://example.test/about",
@@ -73,6 +74,7 @@ func TestPerformWebObjectSearchRetrievesPersistedBrowserResponseStatus(t *testin
 			"page body",
 			"<html></html>",
 			details,
+			false,
 		))
 
 	handler := cdb.Handler(&sourceAPITestHandler{db: db})

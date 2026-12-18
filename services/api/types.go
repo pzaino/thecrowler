@@ -564,10 +564,12 @@ type WebObjectResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Limit of results
+		Offset     int            `json:"offset"`   // Offset of results
+		HasMore    bool           `json:"has_more,omitempty"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []WebObjectRow `json:"items"`
 }
@@ -811,6 +813,17 @@ func GetQueryTemplate(kind string, version string, method string) string {
 
 	// return the template for POST requests
 	return fmt.Sprintf("%s http(s)://%s/%s/%s", method, config.API.Host+":"+strconv.Itoa(config.API.Port), version, kind)
+}
+
+// GetSourceWebObjectQueryTemplate returns the GET template for the source web
+// object endpoints using their required source selector and effective
+// pagination parameters instead of the generic q placeholder.
+func GetSourceWebObjectQueryTemplate(kind, selector, method string) string {
+	base := fmt.Sprintf("%s http(s)://%s/v1/search/%s", method, config.API.Host+":"+strconv.Itoa(config.API.Port), kind)
+	if method == "GET" {
+		return fmt.Sprintf("%s?%s={%s}&limit={limit}&offset={offset}", base, selector, selector)
+	}
+	return base
 }
 
 // Enum for qType (query type)

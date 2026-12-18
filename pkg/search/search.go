@@ -21,11 +21,12 @@ type Searcher struct {
 
 // QueryResult contains raw DB results.
 type QueryResult struct {
-	Rows   *sql.Rows
-	Limit  int
-	Offset int
-	SQL    string
-	Params []any
+	Rows    *sql.Rows
+	Limit   int
+	Offset  int
+	HasMore bool
+	SQL     string
+	Params  []any
 }
 
 // NewSearcher creates a new search engine kernel.
@@ -64,37 +65,55 @@ func (s *Searcher) SearchWebObjectsContext(ctx context.Context, query string) (*
 	return s.ExecuteOrderedContext(ctx, sqlWebObjectsBody, query, "", "ORDER BY wo.created_at DESC")
 }
 
-// SearchWebObjectsBySourceID returns every stored web object associated with a
-// source. Source IDs are int64 values because the database column is BIGINT.
-func (s *Searcher) SearchWebObjectsBySourceID(sourceID int64) (*QueryResult, error) {
-	return s.SearchWebObjectsBySourceIDContext(context.Background(), sourceID)
+// SearchWebObjectsBySourceID returns one bounded page of stored web objects
+// associated with a source. Source IDs are int64 values because the database
+// column is BIGINT. Optional FunctionOptions select the page; omitted
+// options use the object-query default limit and offset zero.
+func (s *Searcher) SearchWebObjectsBySourceID(sourceID int64, requested ...FunctionOptions) (*QueryResult, error) {
+	return s.SearchWebObjectsBySourceIDContext(context.Background(), sourceID, requested...)
 }
-func (s *Searcher) SearchWebObjectsBySourceIDContext(ctx context.Context, sourceID int64) (*QueryResult, error) {
-	rows, err := (*s.DB).QueryContext(ctx, sqlWebObjectsBySourceID, sourceID)
+func (s *Searcher) SearchWebObjectsBySourceIDContext(ctx context.Context, sourceID int64, requested ...FunctionOptions) (*QueryResult, error) {
+	opts, err := requestedObjectPageOptions(requested)
+	if err != nil {
+		return nil, err
+	}
+	params := []any{sourceID, opts.Limit + 1, opts.Offset}
+	rows, err := (*s.DB).QueryContext(ctx, sqlWebObjectsBySourceID, params...)
 	if err != nil {
 		return nil, err
 	}
 	return &QueryResult{
 		Rows:   rows,
+		Limit:  opts.Limit,
+		Offset: opts.Offset,
 		SQL:    sqlWebObjectsBySourceID,
-		Params: []any{sourceID},
+		Params: params,
 	}, nil
 }
 
-// SearchWebObjectsBySourceUID returns every stored web object associated with
-// the stable public identifier of a source.
-func (s *Searcher) SearchWebObjectsBySourceUID(sourceUID string) (*QueryResult, error) {
-	return s.SearchWebObjectsBySourceUIDContext(context.Background(), sourceUID)
+// SearchWebObjectsBySourceUID returns one bounded page of stored web objects
+// associated with the stable public identifier of a source. Optional
+// FunctionOptions select the page; omitted options use the object-query
+// default limit and offset zero.
+func (s *Searcher) SearchWebObjectsBySourceUID(sourceUID string, requested ...FunctionOptions) (*QueryResult, error) {
+	return s.SearchWebObjectsBySourceUIDContext(context.Background(), sourceUID, requested...)
 }
-func (s *Searcher) SearchWebObjectsBySourceUIDContext(ctx context.Context, sourceUID string) (*QueryResult, error) {
-	rows, err := (*s.DB).QueryContext(ctx, sqlWebObjectsBySourceUID, sourceUID)
+func (s *Searcher) SearchWebObjectsBySourceUIDContext(ctx context.Context, sourceUID string, requested ...FunctionOptions) (*QueryResult, error) {
+	opts, err := requestedObjectPageOptions(requested)
+	if err != nil {
+		return nil, err
+	}
+	params := []any{sourceUID, opts.Limit + 1, opts.Offset}
+	rows, err := (*s.DB).QueryContext(ctx, sqlWebObjectsBySourceUID, params...)
 	if err != nil {
 		return nil, err
 	}
 	return &QueryResult{
 		Rows:   rows,
+		Limit:  opts.Limit,
+		Offset: opts.Offset,
 		SQL:    sqlWebObjectsBySourceUID,
-		Params: []any{sourceUID},
+		Params: params,
 	}, nil
 }
 

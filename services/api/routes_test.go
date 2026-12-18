@@ -498,8 +498,8 @@ func TestSearchFunctionOpenAPIQueryParametersMatchDatabaseFunctions(t *testing.T
 	expected := map[string][]string{
 		"/v1/search/correlated_sources":       {"domain", "limit", "offset"},
 		"/v1/search/pages":                    {"q", "lang", "limit", "offset"},
-		"/v1/search/webobjects_by_source":     {"source_id"},
-		"/v1/search/webobjects_by_source_uid": {"source_uid"},
+		"/v1/search/webobjects_by_source":     {"source_id", "limit", "offset"},
+		"/v1/search/webobjects_by_source_uid": {"source_uid", "limit", "offset"},
 		"/v1/search/source_status_by_uid":     {"source_uid"},
 		"/v1/search/source_uid_by_name":       {"source_name"},
 		"/v1/search/source_uid_by_url":        {"source_url"},
@@ -559,8 +559,10 @@ func TestSourceWebObjectRoutesOpenAPIExposePageURL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal OpenAPI response schema for %s: %v", path, err)
 		}
-		if !strings.Contains(string(encoded), `"page_url"`) {
-			t.Fatalf("OpenAPI response schema for %s is missing page_url: %s", path, encoded)
+		for _, field := range []string{`"page_url"`, `"has_more"`, `"next_offset"`} {
+			if !strings.Contains(string(encoded), field) {
+				t.Fatalf("OpenAPI response schema for %s is missing %s: %s", path, field, encoded)
+			}
 		}
 	}
 }
