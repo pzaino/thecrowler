@@ -424,7 +424,7 @@ func performCorrelatedSitesSearch(ctx context.Context, query string, qType int, 
 	response := CorrelatedSitesResponse{Items: []CorrelatedSitesRow{}}
 	for result.Rows.Next() {
 		var row CorrelatedSitesRow
-		var createdAt string
+		var createdAt sql.NullString
 		var whois, ssl []byte
 		if err := result.Rows.Scan(&row.SourceID, &row.SourceUID, &row.URL, &createdAt, &whois, &ssl); err != nil {
 			return CorrelatedSitesResponse{}, err
