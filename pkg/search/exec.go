@@ -12,20 +12,30 @@ import (
 func (s *Searcher) ExecParsed(p *ParsedQuery) (*QueryResult, error) {
 	return s.ExecParsedContext(context.Background(), p)
 }
+
+// ExecParsedContext executes a parsed query with the request context. Ordinary
+// execution returns a cursor bounded by the parsed effective limit. When the
+// query was parsed with PageOverride.LookAhead enabled, the database bind uses
+// the internal limit-plus-one value so API continuation callers can determine
+// whether more rows exist.
 func (s *Searcher) ExecParsedContext(ctx context.Context, p *ParsedQuery) (*QueryResult, error) {
-	fetchLimit, err := IncrementPageLimit(p.limit)
-	if err != nil {
-		return nil, err
+	fetchLimit := p.limit
+	if p.lookAhead {
+		var err error
+		fetchLimit, err = IncrementPageLimit(p.limit)
+		if err != nil {
+			return nil, err
+		}
 	}
 	sqlQuery := p.sqlQuery
 	params := append([]any(nil), p.sqlParams...)
 	if len(params) < 2 {
 		return nil, invalidPagination("parsed query is missing bound pagination parameters")
 	}
-	// The last two parser parameters are the effective limit and offset. Replace
-	// the limit with the internal limit-plus-one fetch limit. QueryResult reports
-	// the effective requested limit while the database receives one bounded
-	// look-ahead row.
+	// The last two parser parameters are the effective limit and offset. Use the
+	// requested limit for ordinary execution; API continuation execution opted in
+	// to one bounded internal look-ahead row. QueryResult always reports the
+	// effective requested limit.
 	params[len(params)-2] = fetchLimit
 
 	limitIndex := len(params) - 1
@@ -59,7 +69,9 @@ func (s *Searcher) ExecuteContext(ctx context.Context, queryBody, query, parsing
 }
 
 // ExecuteOrdered parses and executes a dorking query, appending orderBy before
-// the LIMIT and OFFSET clauses.
+// the LIMIT and OFFSET clauses. Ordinary execution returns at most the effective
+// requested limit; PageOverride.LookAhead opts into one internal look-ahead row
+// for API continuation detection.
 func (s *Searcher) ExecuteOrdered(queryBody, query, parsingType, orderBy string, requested ...PageOverride) (*QueryResult, error) {
 	return s.ExecuteOrderedContext(context.Background(), queryBody, query, parsingType, orderBy, requested...)
 }

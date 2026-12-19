@@ -18,11 +18,15 @@ var ErrInvalidPagination = errors.New("invalid pagination")
 // PageOverride carries structured API pagination parameters. The Set fields
 // distinguish an omitted parameter from an explicitly supplied zero value so
 // explicit API parameters can take precedence over embedded dorking modifiers.
+// LookAhead opts an internal caller into fetching one additional database row
+// for pagination continuation detection. Ordinary search callers leave it false
+// and receive a cursor bounded by the effective requested limit.
 type PageOverride struct {
 	Limit     int
 	Offset    int
 	LimitSet  bool
 	OffsetSet bool
+	LookAhead bool
 }
 
 // NormalizeObjectPageOptions validates and normalizes object-query pagination

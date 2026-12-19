@@ -220,8 +220,8 @@ func TestGenericObjectQueriesRemainBoundedByDefault(t *testing.T) {
 			if len(handler.lastArgs) < 2 {
 				t.Fatalf("object query args missing pagination: %#v", handler.lastArgs)
 			}
-			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != DefaultObjectPageLimit+1 {
-				t.Fatalf("default look-ahead limit bound = %#v, want %d", got, DefaultObjectPageLimit+1)
+			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != DefaultObjectPageLimit {
+				t.Fatalf("default ordinary limit bound = %#v, want %d", got, DefaultObjectPageLimit)
 			}
 			if got := handler.lastArgs[len(handler.lastArgs)-1]; got != 0 {
 				t.Fatalf("default offset bound = %#v, want 0", got)

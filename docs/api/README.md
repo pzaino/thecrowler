@@ -182,8 +182,15 @@ add deterministic identifier/result tie-breakers:
 - Screenshots: `created_at DESC` followed by the remaining selected
   screenshot fields as stable tie-breakers.
 - General search: `created_at DESC`, `index_id DESC`, `source_uid ASC`,
-  `page_url ASC`.
-- Correlated sites: `created_at DESC`, `source_id DESC`, `url ASC`.
+  `page_url ASC`, followed for content-enabled searches by the aggregated
+  `MIN(WebObjects.object_id) DESC`. This internal ordering value is not exposed
+  as a response field; content-disabled searches keep their existing
+  single-row-per-page deduplication.
+- Correlated sites: `created_at DESC`, `source_id DESC`, `url ASC`, followed by
+  the aggregated NetInfo and HTTPInfo identifiers
+  (`order_netinfo_id DESC NULLS LAST`, `order_httpinfo_id DESC NULLS LAST`).
+  Grouped minima preserve the existing `DISTINCT` WHOIS/SSL projection
+  semantics, including duplicate combinations and nullable associations.
 - Collected data: `collected_at DESC`, `source_id DESC`, `source_uid ASC`,
   `url ASC`, with the aggregated object identifier as the final tie-breaker.
 - Typed PostgreSQL search functions preserve relevance `rank DESC` and use

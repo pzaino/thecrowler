@@ -21,6 +21,7 @@ type ParsedQuery struct {
 	limit     int
 	offset    int
 	details   Details
+	lookAhead bool
 }
 
 // SQL returns the generated SQL statement.
@@ -598,6 +599,7 @@ func (s *Searcher) ParseAdvancedQueryWithPage(queryBody string, input string, pa
 	SQLQuery.limit = limit
 	SQLQuery.offset = offset
 	SQLQuery.details = details
+	SQLQuery.lookAhead = page.LookAhead
 
 	return SQLQuery, nil
 }

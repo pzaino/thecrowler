@@ -88,6 +88,14 @@ func requestedPageOverride(requested []search.PageOverride) search.PageOverride 
 	return search.PageOverride{}
 }
 
+// apiLookAheadPage opts the API search boundary into fetching one internal
+// limit-plus-one row for continuation metadata. Ordinary Go users of
+// pkg/search leave LookAhead false and receive at most their requested rows.
+func apiLookAheadPage(page search.PageOverride) search.PageOverride {
+	page.LookAhead = true
+	return page
+}
+
 func trimPageSlice[T any](items []T, limit int) ([]T, bool) {
 	if limit > 0 && len(items) > limit {
 		return items[:limit], true
@@ -143,7 +151,7 @@ func performSearch(ctx context.Context, query string, db *cdb.Handler, requested
 	if err != nil {
 		return SearchResult{}, err
 	}
-	result, err := searchEngine(db).SearchContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -186,7 +194,7 @@ func performScreenshotSearch(ctx context.Context, query string, qType int, db *c
 	if err != nil {
 		return ScreenshotResponse{}, err
 	}
-	result, err := searchEngine(db).SearchScreenshotsContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchScreenshotsContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return ScreenshotResponse{}, err
 	}
@@ -236,7 +244,7 @@ func performWebObjectSearch(ctx context.Context, query string, qType int, db *cd
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
-	result, err := searchEngine(db).SearchWebObjectsContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchWebObjectsContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
@@ -363,7 +371,7 @@ func performScrapedDataSearch(ctx context.Context, query string, qType int, db *
 	if err != nil {
 		return ScrapedDataResponse{}, err
 	}
-	result, err := searchEngine(db).SearchScrapedDataContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchScrapedDataContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return ScrapedDataResponse{}, err
 	}
@@ -408,7 +416,7 @@ func performCorrelatedSitesSearch(ctx context.Context, query string, qType int, 
 	if err != nil {
 		return CorrelatedSitesResponse{}, err
 	}
-	result, err := searchEngine(db).SearchCorrelatedSitesContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchCorrelatedSitesContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return CorrelatedSitesResponse{}, err
 	}
@@ -453,7 +461,7 @@ func performNetInfoSearch(ctx context.Context, query string, qType int, db *cdb.
 	if err != nil {
 		return NetInfoResponse{}, err
 	}
-	result, err := searchEngine(db).SearchNetInfoContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchNetInfoContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return NetInfoResponse{}, err
 	}
@@ -492,7 +500,7 @@ func performHTTPInfoSearch(ctx context.Context, query string, qType int, db *cdb
 	if err != nil {
 		return HTTPInfoResponse{}, err
 	}
-	result, err := searchEngine(db).SearchHTTPInfoContext(ctx, searchQuery, page)
+	result, err := searchEngine(db).SearchHTTPInfoContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return HTTPInfoResponse{}, err
 	}

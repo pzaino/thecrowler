@@ -237,7 +237,7 @@ func TestCorrelatedSitesDirectQueryUsesTypedPaginationParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sqlQuery := sqlCorrelatedSitesBody + " ORDER BY created_at DESC, source_id DESC, url ASC LIMIT $2 OFFSET $3;"
+	sqlQuery := sqlCorrelatedSitesBody + " ORDER BY created_at DESC, source_id DESC, url ASC, order_netinfo_id DESC NULLS LAST, order_httpinfo_id DESC NULLS LAST LIMIT $2 OFFSET $3;"
 	params := []any{domain, limit, offset}
 	if params[0] != "example.com" {
 		t.Fatalf("domain parameter = %#v, want raw domain", params[0])

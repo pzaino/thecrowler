@@ -21,7 +21,8 @@ FROM (
         si.detected_lang,
         wo.object_content AS content,
         MIN(si.created_at) AS created_at,
-        MIN(si.index_id) AS index_id
+        MIN(si.index_id) AS index_id,
+        MIN(wo.object_id) AS order_object_id
     FROM
         SearchIndex si
     LEFT JOIN
@@ -59,7 +60,8 @@ FROM (
         si.detected_lang,
         '' AS content,
         MIN(si.created_at) AS created_at,
-        MIN(si.index_id) AS index_id
+        MIN(si.index_id) AS index_id,
+        MIN(wo.object_id) AS order_object_id
     FROM
         SearchIndex si
     LEFT JOIN
@@ -364,6 +366,8 @@ WhoisAndSSLInfo AS (
         ps.source_id,
         COALESCE(s.source_uid, '') AS source_uid,
         ps.url,
+        ni.netinfo_id,
+        hi.httpinfo_id,
         ni.created_at,
         ni.details->'whois' AS whois_info,
         hi.details->'ssl_info' AS ssl_info
@@ -383,16 +387,36 @@ WhoisAndSSLInfo AS (
         HTTPInfo hi ON hii.httpinfo_id = hi.httpinfo_id
     WHERE
         (ni.details->'whois' IS NOT NULL OR hi.details->'ssl_info' IS NOT NULL)
+),
+DistinctCorrelatedSites AS (
+    SELECT
+        source_id,
+        COALESCE(source_uid, '') AS source_uid,
+        url,
+        created_at,
+        whois_info,
+        ssl_info,
+        MIN(netinfo_id) AS order_netinfo_id,
+        MIN(httpinfo_id) AS order_httpinfo_id
+    FROM
+        WhoisAndSSLInfo
+    GROUP BY
+        source_id,
+        source_uid,
+        url,
+        created_at,
+        whois_info,
+        ssl_info
 )
-SELECT DISTINCT
+SELECT
     source_id,
-    COALESCE(source_uid, '') AS source_uid,
+    source_uid,
     url,
     created_at,
     whois_info,
     ssl_info
 FROM
-    WhoisAndSSLInfo
+    DistinctCorrelatedSites
 `
 
 var sqlNetInfoBody = `

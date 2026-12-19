@@ -30,42 +30,42 @@ func TestGenericObjectSearchesExecuteBoundedLookAheadWithDeterministicOrdering(t
 			name:          "general search",
 			orderFragment: "ORDER BY created_at DESC, index_id DESC, source_uid ASC, page_url ASC",
 			call: func(s *Searcher) (*QueryResult, error) {
-				return s.SearchContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true})
+				return s.SearchContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true, LookAhead: true})
 			},
 		},
 		{
 			name:          "screenshots",
 			orderFragment: "ORDER BY created_at DESC, screenshot_link ASC, last_updated_at DESC",
 			call: func(s *Searcher) (*QueryResult, error) {
-				return s.SearchScreenshotsContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true})
+				return s.SearchScreenshotsContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true, LookAhead: true})
 			},
 		},
 		{
 			name:          "web objects",
 			orderFragment: "ORDER BY created_at DESC, object_id DESC, source_uid ASC, object_hash ASC",
 			call: func(s *Searcher) (*QueryResult, error) {
-				return s.SearchWebObjectsContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true})
+				return s.SearchWebObjectsContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true, LookAhead: true})
 			},
 		},
 		{
 			name:          "scraped data",
 			orderFragment: "ORDER BY collected_at DESC, source_id DESC, source_uid ASC, url ASC",
 			call: func(s *Searcher) (*QueryResult, error) {
-				return s.SearchScrapedDataContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true})
+				return s.SearchScrapedDataContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true, LookAhead: true})
 			},
 		},
 		{
 			name:          "netinfo",
 			orderFragment: "ORDER BY created_at DESC, netinfo_id DESC, source_uid ASC, last_updated_at DESC",
 			call: func(s *Searcher) (*QueryResult, error) {
-				return s.SearchNetInfoContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true})
+				return s.SearchNetInfoContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true, LookAhead: true})
 			},
 		},
 		{
 			name:          "httpinfo",
 			orderFragment: "ORDER BY created_at DESC, httpinfo_id DESC, source_uid ASC, last_updated_at DESC",
 			call: func(s *Searcher) (*QueryResult, error) {
-				return s.SearchHTTPInfoContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true})
+				return s.SearchHTTPInfoContext(context.Background(), "example", PageOverride{Limit: 101, LimitSet: true, Offset: 7, OffsetSet: true, LookAhead: true})
 			},
 		},
 	}
@@ -109,8 +109,8 @@ func TestGrandfatheredLargeLimitsAreNotCapped(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected captured query error")
 			}
-			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != limit+1 {
-				t.Fatalf("bound look-ahead limit = %#v, want %d", got, limit+1)
+			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != limit {
+				t.Fatalf("bound ordinary limit = %#v, want %d", got, limit)
 			}
 		})
 	}
@@ -144,8 +144,8 @@ func TestLiteralURLQueryParametersAreNotConsumedAsPagination(t *testing.T) {
 	if got := handler.lastArgs[0]; got != "%"+strings.ToLower(literalURL)+"%" {
 		t.Fatalf("search parameter = %#v, want full literal URL", got)
 	}
-	if got := handler.lastArgs[len(handler.lastArgs)-2]; got != DefaultObjectPageLimit+1 {
-		t.Fatalf("default look-ahead limit = %#v, want %d", got, DefaultObjectPageLimit+1)
+	if got := handler.lastArgs[len(handler.lastArgs)-2]; got != DefaultObjectPageLimit {
+		t.Fatalf("default ordinary limit = %#v, want %d", got, DefaultObjectPageLimit)
 	}
 	if got := handler.lastArgs[len(handler.lastArgs)-1]; got != 0 {
 		t.Fatalf("default offset = %#v, want 0", got)
@@ -155,7 +155,7 @@ func TestLiteralURLQueryParametersAreNotConsumedAsPagination(t *testing.T) {
 func TestExplicitPageOverridesEmbeddedModifiers(t *testing.T) {
 	handler, err := captureObjectSearch(t, func(s *Searcher) (*QueryResult, error) {
 		return s.SearchWebObjectsContext(context.Background(), "example &limit:25 &offset:5",
-			PageOverride{Limit: 1000, LimitSet: true, Offset: 0, OffsetSet: true})
+			PageOverride{Limit: 1000, LimitSet: true, Offset: 0, OffsetSet: true, LookAhead: true})
 	})
 	if err == nil {
 		t.Fatal("expected captured query error")
@@ -215,6 +215,72 @@ func TestSourceUIDLookupsUseBoundLimitOffsetAndStableOrdering(t *testing.T) {
 			}
 			if len(handler.lastArgs) != 3 || handler.lastArgs[1] != 1000 || handler.lastArgs[2] != 20 {
 				t.Fatalf("source UID query args = %#v, want [value, 1000, 20]", handler.lastArgs)
+			}
+		})
+	}
+}
+
+func TestOrdinaryGoSearchRespectsRequestedLimitWithoutLookAhead(t *testing.T) {
+	tests := []struct {
+		name      string
+		options   []PageOverride
+		wantLimit int
+	}{
+		{name: "default ten", wantLimit: DefaultObjectPageLimit},
+		{name: "explicit one", options: []PageOverride{{Limit: 1, LimitSet: true}}, wantLimit: 1},
+		{name: "explicit ten", options: []PageOverride{{Limit: 10, LimitSet: true}}, wantLimit: 10},
+		{name: "large limit", options: []PageOverride{{Limit: 1000, LimitSet: true}}, wantLimit: 1000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := captureObjectSearch(t, func(s *Searcher) (*QueryResult, error) {
+				return s.SearchWebObjectsContext(context.Background(), "example", tc.options...)
+			})
+			if err == nil {
+				t.Fatal("expected captured query error")
+			}
+			if got := handler.lastArgs[len(handler.lastArgs)-2]; got != tc.wantLimit {
+				t.Fatalf("ordinary bound limit = %#v, want %d", got, tc.wantLimit)
+			}
+			if got := handler.lastArgs[len(handler.lastArgs)-1]; got != 0 {
+				t.Fatalf("ordinary bound offset = %#v, want 0", got)
+			}
+		})
+	}
+}
+
+func TestOptInLookAheadFetchesOneInternalRow(t *testing.T) {
+	handler, err := captureObjectSearch(t, func(s *Searcher) (*QueryResult, error) {
+		return s.SearchWebObjectsContext(context.Background(), "example",
+			PageOverride{Limit: 10, LimitSet: true, LookAhead: true})
+	})
+	if err == nil {
+		t.Fatal("expected captured query error")
+	}
+	if got := handler.lastArgs[len(handler.lastArgs)-2]; got != 11 {
+		t.Fatalf("look-ahead bound limit = %#v, want 11", got)
+	}
+}
+
+func TestCorrelatedSitesOrdinaryExecutionRespectsLimitAndLookAheadOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lookAhead bool
+		wantLimit int
+	}{
+		{name: "ordinary", wantLimit: 2},
+		{name: "look-ahead", lookAhead: true, wantLimit: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := captureObjectSearch(t, func(s *Searcher) (*QueryResult, error) {
+				return s.SearchCorrelatedSitesContext(context.Background(), "example.com",
+					PageOverride{Limit: 2, LimitSet: true, LookAhead: tc.lookAhead})
+			})
+			if err == nil {
+				t.Fatal("expected captured query error")
+			}
+			if got := handler.lastArgs[1]; got != tc.wantLimit {
+				t.Fatalf("correlated sites bound limit = %#v, want %d", got, tc.wantLimit)
 			}
 		})
 	}
