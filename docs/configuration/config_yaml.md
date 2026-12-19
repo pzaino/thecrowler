@@ -342,12 +342,28 @@ between two maintenance operations.
 `check_for_robots` is disabled by default. When enabled, the engine retrieves
 `/robots.txt` from each HTTP(S) source origin through the VDI session it already
 leased for that source, before the first target navigation. The file is parsed
-locally and the resulting rules become the final local admission check for crawl
-targets (after `restricted`, `unwanted_urls`, execution-plan URL filters and the
-other existing exclusions). Deliberate browser navigation is checked against the
-effective browser request target, including dot-segment resolution, while the
-original discovered URL is retained as data. Disallowed links remain
-discoverable; they are simply not navigated to.
+locally and the resulting valid rules become the final local admission check
+for crawl targets (after `restricted`, `unwanted_urls`, execution-plan URL
+filters and the other existing exclusions). Deliberate browser navigation is
+checked against the effective browser request target, including dot-segment
+resolution, while the original discovered URL is retained as data. Disallowed
+links remain discoverable; they are simply not navigated to.
+
+Policy retrieval is best-effort. Missing/empty responses, confirmed 4xx
+responses (including `401`, `403`, `404` and `410`) and `204`/`205` responses
+are treated as a known empty policy; valid applicable `Allow`/`Disallow` rules
+are enforced. `429`, `5xx`, DNS/network/connection failures, policy-specific
+request timeouts, missing browser response metadata, unusable redirect chains
+and corrupted, unusable, oversized or unparseable documents cause the
+unavailable policy to be ignored for that crawl, so normal source collection
+continues. Failed outcomes are cached per origin for the current collection and
+a subsequent source collection can acquire a fresh policy. Actual crawl
+cancellation, overall processing deadline exhaustion, lost/fenced ownership,
+returned or quarantined VDI sessions and uncertain browser navigation preserve
+the existing termination/recovery lifecycle. This best-effort handling
+deliberately differs from RFC 9309 section 2.3.1.4 conservative denial for
+unreachable `robots.txt` and does not claim full RFC 9309 compliance for
+unreachable-policy cases.
 
 ```yaml
 crawler:

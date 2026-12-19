@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"github.com/go-auxiliaries/selenium"
 	"github.com/go-auxiliaries/selenium/log"
 
+	"github.com/pzaino/thecrowler/v2/pkg/browser"
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
@@ -123,12 +125,21 @@ func TestRobotsDecisionResultSemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("unreachable", func(t *testing.T) {
+	t.Run("unreachable policy is ignored", func(t *testing.T) {
 		ctx := newRobotsTestContext(true, seed)
 		ctx.setRobotsPolicy(&robotsPolicy{origin: "https://example.test", state: robotsPolicyUnreachable, fetchedAt: time.Now()})
 		allowed, reason := ctx.robotsDecision("https://example.test/page")
-		if allowed || reason != robotsReasonUnreachable {
-			t.Fatalf("allowed=%v reason=%q", allowed, reason)
+		if !allowed || reason != robotsReasonUnreachable {
+			t.Fatalf("allowed=%v reason=%q, want ignored unreachable policy", allowed, reason)
+		}
+	})
+
+	t.Run("invalid internal policy state is refused", func(t *testing.T) {
+		ctx := newRobotsTestContext(true, seed)
+		ctx.setRobotsPolicy(&robotsPolicy{origin: "https://example.test", state: robotsPolicyState(99), fetchedAt: time.Now()})
+		allowed, reason := ctx.robotsDecision("https://example.test/page")
+		if allowed || reason != robotsReasonInvalidPolicyState {
+			t.Fatalf("allowed=%v reason=%q, want invalid-state refusal", allowed, reason)
 		}
 	})
 
@@ -235,6 +246,12 @@ func TestBuildRobotsPolicyOutcomes(t *testing.T) {
 			wantAllow: "/anything",
 		},
 		{
+			name:      "205 reset content",
+			outcome:   robotsFetchOutcome{captured: true, status: 205},
+			wantState: robotsPolicyKnown,
+			wantAllow: "/anything",
+		},
+		{
 			name:      "2xx partially malformed",
 			outcome:   robotsFetchOutcome{captured: true, status: 200, body: []byte("User-agent: *\nbroken line\nDisallow: /valid\n")},
 			wantState: robotsPolicyKnown,
@@ -254,6 +271,12 @@ func TestBuildRobotsPolicyOutcomes(t *testing.T) {
 			wantAllow: "/anything",
 		},
 		{
+			name:      "401 unavailable",
+			outcome:   robotsFetchOutcome{captured: true, status: 401},
+			wantState: robotsPolicyKnown,
+			wantAllow: "/anything",
+		},
+		{
 			name:      "403 unavailable",
 			outcome:   robotsFetchOutcome{captured: true, status: 403},
 			wantState: robotsPolicyKnown,
@@ -265,8 +288,13 @@ func TestBuildRobotsPolicyOutcomes(t *testing.T) {
 			wantState: robotsPolicyUnreachable,
 		},
 		{
-			name:      "500 unreachable",
+			name:      "500 ignored",
 			outcome:   robotsFetchOutcome{captured: true, status: 500},
+			wantState: robotsPolicyUnreachable,
+		},
+		{
+			name:      "503 ignored",
+			outcome:   robotsFetchOutcome{captured: true, status: 503},
 			wantState: robotsPolicyUnreachable,
 		},
 		{
@@ -318,6 +346,16 @@ func TestBuildRobotsPolicyOutcomes(t *testing.T) {
 				parsed, _ := url.Parse(tc.wantDeny)
 				if policy.allowsRequestTarget(robotsRequestTarget(parsed)) {
 					t.Errorf("%s should be denied", tc.wantDeny)
+				}
+			}
+			if tc.wantState == robotsPolicyUnreachable {
+				if !policy.allowsRequestTarget("/anything") {
+					t.Error("an unavailable policy must apply no request-target restrictions")
+				}
+				ctx := newRobotsTestContext(true, "https://example.test/seed")
+				ctx.setRobotsPolicy(policy)
+				if allowed, reason := ctx.robotsDecision("https://example.test/anything"); !allowed || reason != robotsReasonUnreachable {
+					t.Errorf("unavailable policy must be ignored at admission: allowed=%v reason=%q", allowed, reason)
 				}
 			}
 		})
@@ -444,8 +482,8 @@ func TestExtractRobotsNavigationResponse(t *testing.T) {
 			return entries
 		}
 		for _, tc := range []struct {
-			hops     int
-			wantDeny bool
+			hops       int
+			wantIgnore bool
 		}{{5, false}, {6, true}} {
 			response, ok := extractRobotsNavigationResponse(build(tc.hops), policyURL, mainFrame, mainLoader)
 			if !ok || response.redirects != tc.hops {
@@ -455,9 +493,9 @@ func TestExtractRobotsNavigationResponse(t *testing.T) {
 				captured: true, status: 200, redirects: response.redirects,
 				body: []byte("User-agent: *\nDisallow: /private\n"),
 			})
-			denied := policy.state == robotsPolicyUnreachable
-			if denied != tc.wantDeny {
-				t.Fatalf("%d hops: denied=%v, want %v", tc.hops, denied, tc.wantDeny)
+			ignored := policy.state == robotsPolicyUnreachable
+			if ignored != tc.wantIgnore {
+				t.Fatalf("%d hops: ignored=%v, want %v", tc.hops, ignored, tc.wantIgnore)
 			}
 		}
 	})
@@ -607,18 +645,18 @@ func TestCurrentRobotsMainFrame(t *testing.T) {
 	}
 
 	if _, _, err := currentRobotsMainFrame(nil, 0); err == nil {
-		t.Fatal("nil WebDriver must fail closed")
+		t.Fatal("nil WebDriver must report an acquisition error")
 	}
 	if _, _, err := currentRobotsMainFrame(&frameTreeDriver{err: errors.New("cdp failure")}, 0); err == nil {
-		t.Fatal("CDP failure must fail closed")
+		t.Fatal("CDP failure must report an acquisition error")
 	}
 	if _, _, err := currentRobotsMainFrame(&frameTreeDriver{result: map[string]interface{}{}}, 0); err == nil {
-		t.Fatal("missing frame tree must fail closed")
+		t.Fatal("missing frame tree must report an acquisition error")
 	}
 	if _, _, err := currentRobotsMainFrame(&frameTreeDriver{result: map[string]interface{}{
 		"frameTree": map[string]interface{}{"frame": map[string]interface{}{"id": "frame-1"}},
 	}}, 0); err == nil {
-		t.Fatal("missing loader identity must fail closed")
+		t.Fatal("missing loader identity must report an acquisition error")
 	}
 }
 
@@ -698,21 +736,210 @@ func TestRobotsFetchOutcomeLifecycleWithSeam(t *testing.T) {
 		}
 	})
 
-	t.Run("fetch error denies the origin but does not fail the crawl", func(t *testing.T) {
+	t.Run("fetch error is ignored, cached and does not fail the crawl", func(t *testing.T) {
 		ctx := newRobotsTestContext(true, seed)
+		calls := 0
+		ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			calls++
+			return robotsFetchOutcome{}, errors.New("simulated network failure")
+		}
+		for attempt := 0; attempt < 2; attempt++ {
+			if err := ctx.ensureRobotsPolicy("test"); err != nil {
+				t.Fatalf("ensure attempt %d must keep the crawl running: %v", attempt, err)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("fetch calls = %d, want 1 cached failure", calls)
+		}
+		policy, found := ctx.robotsPolicyForOrigin("https://example.test")
+		if !found || policy.state != robotsPolicyUnreachable {
+			t.Fatalf("cached policy = %+v found=%v, want diagnostic unreachable state", policy, found)
+		}
+		if allowed, reason := ctx.robotsDecision("https://example.test/anything"); !allowed || reason != robotsReasonUnreachable {
+			t.Fatalf("ignored policy decision allowed=%v reason=%q", allowed, reason)
+		}
+		if ctx.Status.TotalErrors.Load() != 0 || ctx.Status.LastError != "" {
+			t.Fatalf("ignored policy outcome recorded a source error: errors=%d last=%q",
+				ctx.Status.TotalErrors.Load(), ctx.Status.LastError)
+		}
+
+		// A subsequent source collection has a fresh ProcessContext and can
+		// acquire a usable policy again.
+		next := newRobotsTestContext(true, seed)
+		next.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			return robotsFetchOutcome{
+				captured: true, status: 200,
+				body: []byte("User-agent: *\nDisallow: /private\n"),
+			}, nil
+		}
+		if err := next.ensureRobotsPolicy("next"); err != nil {
+			t.Fatalf("next crawl ensure: %v", err)
+		}
+		if allowed, _ := next.robotsDecision("https://example.test/private"); allowed {
+			t.Fatal("next crawl must acquire and enforce a fresh policy")
+		}
+	})
+
+	t.Run("policy timeout is ignored while crawl remains active", func(t *testing.T) {
+		ctx := newRobotsTestContext(true, seed)
+		crawlCtx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		ctx.crawlCtx = crawlCtx
+		ctx.crawlCancel = cancel
+		ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			return robotsFetchOutcome{}, fmt.Errorf("robots.txt request timeout: %w", context.DeadlineExceeded)
+		}
+		if err := ctx.ensureRobotsPolicy("test"); err != nil {
+			t.Fatalf("policy-local timeout must not fail crawl: %v", err)
+		}
+		policy, found := ctx.robotsPolicyForOrigin("https://example.test")
+		if !found || policy.state != robotsPolicyUnreachable {
+			t.Fatalf("policy = %+v found=%v, want cached ignored policy", policy, found)
+		}
+		if allowed, reason := ctx.robotsDecision("https://example.test/page"); !allowed || reason != robotsReasonUnreachable {
+			t.Fatalf("timeout policy decision allowed=%v reason=%q", allowed, reason)
+		}
+	})
+
+	t.Run("overall crawl deadline and abort still propagate", func(t *testing.T) {
+		deadlineCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+		ctx := newRobotsTestContext(true, seed)
+		ctx.crawlCtx = deadlineCtx
+		ctx.crawlCancel = cancel
+		ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			return robotsFetchOutcome{}, context.DeadlineExceeded
+		}
+		if err := ctx.ensureRobotsPolicy("test"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("overall deadline err = %v, want context.DeadlineExceeded", err)
+		}
+		if _, found := ctx.robotsPolicyForOrigin("https://example.test"); found {
+			t.Fatal("lifecycle deadline must not cache a policy")
+		}
+
+		aborted := newRobotsTestContext(true, seed)
+		abortCtx, abortCancel := context.WithCancel(context.Background())
+		t.Cleanup(abortCancel)
+		aborted.crawlCtx = abortCtx
+		aborted.crawlCancel = abortCancel
+		aborted.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			aborted.abortCrawl("timeout")
+			return robotsFetchOutcome{}, errors.New("request interrupted by crawl abort")
+		}
+		if err := aborted.ensureRobotsPolicy("test"); err == nil {
+			t.Fatal("an aborted crawl must propagate the acquisition error")
+		}
+		if _, found := aborted.robotsPolicyForOrigin("https://example.test"); found {
+			t.Fatal("aborted crawl must not cache a policy")
+		}
+	})
+
+	t.Run("missing browser metadata is ignored", func(t *testing.T) {
+		ctx := newRobotsTestContext(true, seed)
+		if err := ctx.ensureRobotsPolicy("test"); err != nil {
+			t.Fatalf("missing metadata must not fail crawl: %v", err)
+		}
+		policy, found := ctx.robotsPolicyForOrigin("https://example.test")
+		if !found || policy.state != robotsPolicyUnreachable {
+			t.Fatalf("policy = %+v found=%v, want ignored unreachable outcome", policy, found)
+		}
+		if allowed, _ := ctx.robotsDecision("https://example.test/page"); !allowed {
+			t.Fatal("missing browser metadata policy must be ignored at admission")
+		}
+	})
+
+	t.Run("unusable oversized policy is ignored", func(t *testing.T) {
+		ctx := newRobotsTestContext(true, seed)
+		ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			return robotsFetchOutcome{
+				captured: true, status: 200,
+				body: []byte(strings.Repeat("x", robotsMaxDocumentBytes+10)),
+			}, nil
+		}
+		if err := ctx.ensureRobotsPolicy("test"); err != nil {
+			t.Fatalf("unusable policy must not fail crawl: %v", err)
+		}
+		policy, found := ctx.robotsPolicyForOrigin("https://example.test")
+		if !found || policy.state != robotsPolicyUnreachable {
+			t.Fatalf("policy = %+v found=%v, want ignored unreachable outcome", policy, found)
+		}
+		if allowed, _ := ctx.robotsDecision("https://example.test/page"); !allowed {
+			t.Fatal("unusable oversized policy must be ignored at admission")
+		}
+	})
+
+	t.Run("returned VDI propagates without caching", func(t *testing.T) {
+		ctx := newRobotsTestContext(true, seed)
+		ctx.VDIReturned = true
+		ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
+			return robotsFetchOutcome{captured: true, status: 200}, nil
+		}
+		if err := ctx.ensureRobotsPolicy("test"); !errors.Is(err, errRobotsAcquisitionAborted) {
+			t.Fatalf("returned VDI err = %v, want %v", err, errRobotsAcquisitionAborted)
+		}
+		if _, found := ctx.robotsPolicyForOrigin("https://example.test"); found {
+			t.Fatal("returned VDI must not cache a policy")
+		}
+	})
+
+	t.Run("quarantined session and uncertain navigation propagate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			inject func(*ProcessContext) error
+		}{
+			{
+				name: "uncertain navigation",
+				inject: func(*ProcessContext) error {
+					return fmt.Errorf("navigation outcome uncertain: %w", browser.ErrNavigationUncertain)
+				},
+			},
+			{
+				name: "quarantined session result",
+				inject: func(ctx *ProcessContext) error {
+					ctx.quarantineSession("session lost")
+					return errors.New("simulated terminal browser failure")
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := newRobotsTestContext(true, seed)
+				ctx.robotsFetch = func(ctx *ProcessContext, _ string, _ string) (robotsFetchOutcome, error) {
+					return robotsFetchOutcome{}, tc.inject(ctx)
+				}
+				if err := ctx.ensureRobotsPolicy("test"); err == nil {
+					t.Fatal("terminal session failure must propagate")
+				}
+				if _, found := ctx.robotsPolicyForOrigin("https://example.test"); found {
+					t.Fatal("terminal session failure must not cache a policy")
+				}
+			})
+		}
+	})
+
+	t.Run("ignored policy remains origin-scoped", func(t *testing.T) {
+		ctx := newRobotsTestContext(true, seed)
+		other := testRobotsPolicy(t, "User-agent: *\nDisallow: /private\n")
+		other.origin = "https://other.example.test"
+		ctx.setRobotsPolicy(other)
 		ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
 			return robotsFetchOutcome{}, errors.New("simulated network failure")
 		}
 		if err := ctx.ensureRobotsPolicy("test"); err != nil {
-			t.Fatalf("ensure must keep the crawl running: %v", err)
+			t.Fatalf("ensure: %v", err)
 		}
-		if allowed, reason := ctx.robotsDecision("https://example.test/anything"); allowed {
-			t.Fatalf("an unreachable policy must deny, got %s", reason)
+		if allowed, _ := ctx.robotsDecision("https://example.test/anything"); !allowed {
+			t.Fatal("ignored policy must permit its own origin")
+		}
+		if allowed, _ := ctx.robotsDecision("https://other.example.test/private"); allowed {
+			t.Fatal("ignored policy for one origin must not overwrite another origin's valid policy")
+		}
+		if allowed, reason := ctx.robotsDecision("https://unknown.example.test/anything"); allowed || reason != robotsReasonUnknownOrigin {
+			t.Fatalf("unknown origin allowed=%v reason=%q, want refusal", allowed, reason)
 		}
 	})
 
-	t.Run("cancellation and fence loss propagate", func(t *testing.T) {
-		for _, injected := range []error{context.Canceled, errCrawlFenced, errRobotsAcquisitionAborted} {
+	t.Run("cancellation, fence loss and aborted acquisition propagate", func(t *testing.T) {
+		for _, injected := range []error{context.Canceled, errCrawlFenced, errCrawlTimeout, errRobotsAcquisitionAborted, errSessionQuarantined} {
 			ctx := newRobotsTestContext(true, seed)
 			ctx.robotsFetch = func(*ProcessContext, string, string) (robotsFetchOutcome, error) {
 				return robotsFetchOutcome{}, injected
@@ -744,10 +971,10 @@ func TestDecodeRobotsBody(t *testing.T) {
 		t.Fatal("invalid base64 must be an error")
 	}
 	if _, _, err := fetchRobotsResponseBody(nil, 0, "request-1"); err == nil {
-		t.Fatal("a nil WebDriver must fail closed")
+		t.Fatal("a nil WebDriver must report an acquisition error")
 	}
 	if _, _, err := fetchRobotsResponseBody(nil, 0, ""); err == nil {
-		t.Fatal("a missing request ID must fail closed")
+		t.Fatal("a missing request ID must report an acquisition error")
 	}
 }
 

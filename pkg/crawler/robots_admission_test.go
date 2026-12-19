@@ -88,6 +88,21 @@ Allow: /private/allowed
 		}
 	})
 
+	t.Run("ignored unavailable policy permits", func(t *testing.T) {
+		ctx := robotsAdmissionContext(t, true, "User-agent: *\nDisallow: /\n")
+		ctx.setRobotsPolicy(&robotsPolicy{
+			origin:    "https://example.test",
+			state:     robotsPolicyUnreachable,
+			fetchedAt: time.Now(),
+		})
+		if skipURL(ctx, "test", "https://example.test/anything") {
+			t.Fatal("an unavailable cached policy must be ignored at admission")
+		}
+		if allowed, reason := ctx.robotsDecision("https://example.test/anything"); !allowed || reason != robotsReasonUnreachable {
+			t.Fatalf("allowed=%v reason=%q, want ignored unavailable policy", allowed, reason)
+		}
+	})
+
 	t.Run("existing exclusions win over robots Allow", func(t *testing.T) {
 		ctx := robotsAdmissionContext(t, true, "User-agent: *\nAllow: /\n")
 		ctx.compiledUURLs = map[string]*regexp.Regexp{
@@ -298,6 +313,23 @@ func TestSetupBrowserWarmupRespectsRobotsPolicy(t *testing.T) {
 		}
 		if containsString(driver.visited, "https://example.test/") {
 			t.Fatalf("denied warm-up must be skipped: %v", driver.visited)
+		}
+	})
+
+	t.Run("ignored unavailable policy permits the warm-up", func(t *testing.T) {
+		ctx := base(true)
+		ctx.setRobotsPolicy(&robotsPolicy{
+			origin:    "https://example.test",
+			state:     robotsPolicyUnreachable,
+			fetchedAt: time.Now(),
+		})
+		driver := &warmupDriver{fakeSetupDriver: fakeSetupDriver{sessionID: "warmup-ignored"}}
+		ctx.wd = driver
+		if err := setupBrowser(driver, ctx); err != nil {
+			t.Fatalf("setupBrowser: %v", err)
+		}
+		if !containsString(driver.visited, "https://example.test/") {
+			t.Fatalf("ignored policy must not block the warm-up: %v", driver.visited)
 		}
 	})
 

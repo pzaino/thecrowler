@@ -39,13 +39,14 @@ const (
 	// robotsMaxRules bounds the number of compiled rules. A document below
 	// robotsMaxDocumentBytes can normally express far fewer rules than this,
 	// so exceeding the limit indicates a hostile or pathological file. The
-	// caller treats that as an unreachable policy (fail closed) rather than
-	// silently applying a truncated rule set.
+	// parser returns an error so the caller records the document as
+	// unavailable and ignores it rather than silently applying a truncated
+	// rule set.
 	robotsMaxRules = 10000
 
 	// robotsMaxRedirects is the minimum consecutive redirect count RFC 9309
 	// asks crawlers to follow. A longer chain observed through browser network
-	// events is treated as an unavailable policy.
+	// events is recorded as an unavailable policy and ignored at admission.
 	robotsMaxRedirects = 5
 )
 
@@ -83,8 +84,8 @@ type robotsGroup struct {
 // apply to the given product token. A syntactically malformed line is ignored
 // while the remaining valid rules are retained, as required by RFC 9309
 // section 2.3.1.5. An error is returned only when the bounded input/rule
-// limits make the outcome unsafe to interpret, in which case the caller must
-// treat the policy as unreachable rather than allow-all.
+// limits make interpretation unsafe; the caller records the document as an
+// unavailable policy and ignores it rather than applying a partial rule set.
 func parseRobotsDocument(content []byte, token string) ([]robotsRule, error) {
 	if len(content) == 0 {
 		return nil, nil
@@ -93,8 +94,8 @@ func parseRobotsDocument(content []byte, token string) ([]robotsRule, error) {
 		content = truncateRobotsDocument(content, robotsMaxDocumentBytes)
 		if len(content) == 0 {
 			// An oversized single line cannot be interpreted as a complete
-			// directive. Fail closed instead of returning an empty (allow-all)
-			// rule set.
+			// directive. Return a parse error so the caller records an
+			// unavailable policy instead of a successfully parsed empty file.
 			return nil, errRobotsNoCompleteLn
 		}
 	}

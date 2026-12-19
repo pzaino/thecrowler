@@ -503,11 +503,14 @@ topology, troubleshooting and limitations.
 ### Robots Exclusion Protocol opt-in
 
 The CROWler supports opt-in Robots Exclusion Protocol (REP) handling for
-browser-backed HTTP(S) sources. It is **disabled by default**. Enabling it does
-not replace the existing restrictions, `unwanted_urls`, execution-plan URL
-patterns or ownership checks: those exclusions are evaluated first, and a REP
-`Allow` rule can never override them. Disallowed links remain discoverable as
-links; they are not navigated to, and they are not indexed as loaded pages.
+browser-backed HTTP(S) sources. It is **disabled by default**. Policy handling
+is best-effort: valid and usable acquired rules are enforced, while policy
+documents that cannot be obtained or interpreted are ignored so normal source
+collection continues. Enabling it does not replace the existing restrictions,
+`unwanted_urls`, execution-plan URL patterns or ownership checks: those
+exclusions are evaluated first, and a REP `Allow` rule can never override them.
+Disallowed links remain discoverable as links; they are not navigated to, and
+they are not indexed as loaded pages.
 
 Enable it globally:
 
@@ -575,8 +578,9 @@ top-level frame and current document loader, so a subframe document, XHR, stale
 attempt or later script/meta navigation cannot replace the policy response.
 Chrome/Chromium is the verified path. On a browser or session that does not
 expose those events, or when the main-document response is ambiguous, the
-policy is treated as unreachable and the origin is denied for that crawl
-(fail-safe) rather than falling back to a separate Engine-side request.
+policy is recorded as unavailable in the diagnostic `unreachable` state and
+ignored for crawl-target admission; collection continues under the existing
+crawl restrictions rather than falling back to a separate Engine-side request.
 
 #### Result semantics
 
@@ -584,31 +588,48 @@ policy is treated as unreachable and the origin is denied for that crawl
 | --- | --- |
 | Checking disabled | No request, no policy evaluation, existing behaviour |
 | 2xx with parseable rules | Apply the parsed rules |
-| 2xx with no applicable or valid rules | Known origin, allow by default |
-| 404, 410 or another confirmed 4xx except 429 | Known origin, allow by default |
-| 429 | Deny the origin for this crawl (the existing timing/retry limits still apply) |
-| 5xx, DNS/network failure, timeout, missing response metadata | Unreachable; deny the origin for this crawl |
+| Empty document, 2xx with no applicable or valid rules | Known empty policy; continue collection normally |
+| `204` or `205` | Known empty policy; continue collection normally |
+| `401`, `403`, `404`, `410` or another confirmed 4xx except `429` | Known empty policy; continue collection normally |
+| `429` | Ignore the unavailable policy and continue collection; the existing target rate-limit/retry/backoff behaviour still applies |
+| `5xx`, DNS/network/connection failure, policy-specific timeout | Ignore the unavailable policy and continue collection |
+| Missing browser response metadata or failed response capture | Ignore the unavailable policy and continue collection |
+| Unusable redirect chain or more than five observed redirects | Ignore the unavailable policy and continue collection |
+| Corrupted, unusable, oversized or unparseable document | Ignore the document and continue collection |
 | Partially malformed document | Apply the valid rules; malformed lines do not discard the file |
-| Cancellation, lost claim, returned VDI | Stop through the existing lifecycle; never treated as allow-all |
+| Valid applicable `Disallow` rule | Skip the prohibited target |
+| Cancellation, lost claim, overall processing deadline, returned/quarantined VDI, or uncertain navigation | Stop through the existing lifecycle; never treated as allow-all or as an ignored policy |
 
-A missing file is therefore different from a transient failure. The policy file
-may redirect; browser-managed redirects are followed and the resulting rules
-are bound to the **original** origin. Each observed redirect event in the
-selected loader chain is counted, including a redirect back to the original
-URL. A chain longer than five observed redirects is treated as unavailable.
-The browser has already followed the request by the time CROWler can inspect
-it, so the limit is a conservative validation of observed redirects, not a
-pre-request cap.
+A confirmed missing/empty file is represented as a known empty policy, while a
+transient or unusable policy cannot be interpreted reliably and is ignored for
+the crawl rather than becoming a source collection failure. In particular,
+RFC 9309 section 2.3.1.4 specifies conservative denial when `robots.txt` is
+unreachable because of server or network errors. The CROWler deliberately
+differs from that requirement by using best-effort handling for unavailable or
+unusable policy documents, and does not claim full RFC 9309 compliance for
+unreachable-policy handling.
+
+The policy file may redirect; browser-managed redirects are followed and the
+resulting rules are bound to the **original** origin. Each observed redirect
+event in the selected loader chain is counted, including a redirect back to
+the original URL. A chain longer than five observed redirects is treated as
+unavailable and ignored. The browser has already followed the request by the
+time CROWler can inspect it, so the limit is a conservative validation of
+observed redirects, not a pre-request cap.
 
 A confirmed `204` or `205` response is treated as a known empty policy even
 though the browser does not commit a new document. That narrow fallback accepts
 only an empty successful main-frame response; a response that could carry rules
 must still match the selected frame and loader.
 
-Policy outcomes are cached for the crawl, including empty and unreachable
-outcomes. A policy older than 24 hours stops admitting targets for that origin
-until a new crawl acquires a fresh policy. There is no shared or persistent
-cache.
+Policy outcomes are cached for the crawl, including known empty and
+unavailable/ignored outcomes, so a failed policy retrieval is not repeated for
+every target page in the same collection. Each source collection has its own
+source-local policy table and a subsequent collection can acquire a fresh
+policy. A successfully acquired policy older than 24 hours stops admitting
+targets for that origin until a new crawl acquires a fresh policy; ignored
+outcomes remain non-blocking for the current crawl. There is no shared or
+persistent cache.
 
 #### Admission and origin scope
 
@@ -618,8 +639,10 @@ normalized). HTTP and HTTPS, different ports and different subdomains are
 distinct origins. In v2.3.2 only the seed origin is populated. If the configured
 `restricted` scope admits a link to another origin, that link is skipped and
 logged as an unknown-origin policy decision even though its URL remains in the
-collected link data. This is a deliberate conservative release limitation, not
-a change to the meaning of restriction levels.
+collected link data; an origin that has never had a policy acquisition attempted
+is not made permissive. This is a deliberate conservative release limitation,
+not a change to the meaning of restriction levels. An ignored policy for one
+origin does not overwrite another origin's valid policy.
 
 The policy is checked as the final local admission step in the existing worker
 path, on the actual queued URL (path case, trailing slash, percent-encoding and
@@ -695,8 +718,9 @@ redirects; it is an acceptance check, not pre-request interception. Use
 enable `sticky_session` only on a deployment that runs one microproxy data plane
 per VDI and has configured the matching trusted profile. Enable
 `check_for_robots` only after reviewing the target's REP policy, the
-conservative unreachable-origin behaviour and the documented browser-managed
-request limitations; it adds one policy navigation per HTTP(S) source origin.
+best-effort handling of unavailable or unusable policy documents, and the
+documented browser-managed request limitations; it adds one policy navigation
+per HTTP(S) source origin per collection.
 
 ## Using addSource and removeSource commands
 
