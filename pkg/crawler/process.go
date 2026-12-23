@@ -75,7 +75,13 @@ type ProcessContext struct {
 	quarantineOnce         sync.Once                 // Ensures a session is quarantined once
 	sessionQuarantined     atomic.Bool               // Session must not be released by the finalizer
 	sessionUnsettledRemote atomic.Bool               // A remote browser command may still be active
+	quarantineReason       atomic.Value              // Stable diagnostic reason for quarantine
+	unsettledDoneMu        sync.Mutex                // Guards unsettledDone
+	unsettledDone          <-chan struct{}           // Closes when outstanding wd.Get completes
 	vdiTerminationVerified atomic.Bool               // VDI session termination was proven
+	vdiLease               *vdi.Lease                // Exact pool ownership token for this crawl
+	completion             chan<- CrawlCompletion    // One-shot terminal/disposition signal
+	completionOnce         sync.Once                 // Guards completion delivery
 	sessionFinalized       bool                      // closeSession completed exactly once
 	visitedLinks           map[string]bool           // Map to keep track of visited links
 	userURLPatterns        []string                  // User-defined URL patterns
@@ -167,6 +173,12 @@ func (s *performanceLogStore) appendUnique(entries []log.Message) {
 func ingestPerformanceLogs(ctx *ProcessContext) (retErr error) {
 	if ctx == nil || ctx.wd == nil {
 		return errors.New("WebDriver is nil")
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return err
+	}
+	if abortErr := ctx.GetVDIAbortError(); abortErr != nil {
+		return abortErr
 	}
 	// Performance logging is optional telemetry. A driver that cannot answer
 	// the log command must not crash or abort page collection; the caller sees
@@ -328,15 +340,49 @@ func (ctx *ProcessContext) GetVDIInstance() *vdi.SeleniumInstance {
 }
 
 func (ctx *ProcessContext) GetVDIAbortError() error {
-	if ctx == nil || ctx.Status == nil {
+	if ctx == nil {
 		return nil
 	}
-
-	if (ctx.Status.DetectedState.Load() & 0x01) != 0 {
-		return errors.New("stale-processing detected")
+	if ctx.sessionHasUnsettledRemoteOperation() {
+		return errSessionQuarantined
 	}
-
+	if ctx.sessionIsQuarantined() {
+		return errSessionQuarantined
+	}
+	if ctx.crawlAborted() {
+		reason := ctx.crawlAbortReasonString()
+		if reason == "" {
+			reason = "cancelled"
+		}
+		return fmt.Errorf("crawl aborted (%s): %w", reason, ctx.crawlContext().Err())
+	}
 	return nil
+}
+
+// SessionQuarantined exposes the narrow quarantine state to pkg/vdi cleanup.
+func (ctx *ProcessContext) SessionQuarantined() bool {
+	return ctx.sessionIsQuarantined()
+}
+
+// SessionHasUnsettledRemoteOperation exposes unsettled state to pkg/vdi.
+func (ctx *ProcessContext) SessionHasUnsettledRemoteOperation() bool {
+	return ctx.sessionHasUnsettledRemoteOperation()
+}
+
+// SourceCrawlAttemptID returns the fenced attempt ID when available.
+func (ctx *ProcessContext) SourceCrawlAttemptID() string {
+	if ctx == nil || ctx.sourceCrawl == nil {
+		return ""
+	}
+	return ctx.sourceCrawl.AttemptID()
+}
+
+// ResetVDITerminationVerification clears a proof that belonged to a replaced
+// session so the finalizer must verify the replacement session separately.
+func (ctx *ProcessContext) ResetVDITerminationVerification() {
+	if ctx != nil {
+		ctx.vdiTerminationVerified.Store(false)
+	}
 }
 
 // LoadSourceConfiguration extracts and prepares the source configuration

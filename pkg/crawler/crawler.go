@@ -29,7 +29,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -79,75 +78,110 @@ var pageIndexingAdmissions = newIndexingAdmissionRegistry()
 
 // CrawlWebsite is responsible for crawling a website, it's the main entry point
 // and it's called from the main.go when there is a Source to crawl.
-func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.SeleniumInstance) error {
+func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.SeleniumInstance) (retErr error) {
+	if args == nil {
+		return errors.New("crawl arguments are nil")
+	}
 	var (
-		closeChanOnce sync.Once
-		err           error
+		err          error
+		timeoutTimer *time.Timer
 	)
 
-	// Initialize the process context
+	// Initialize the process context.
 	processCtx := NewProcessContext(args)
 	if processCtx == nil {
+		crawlErr := errors.New("failed to create a new ProcessContext")
 		cmn.DebugMsg(cmn.DbgLvlError, "failed to create a new ProcessContext")
-		reportFencedCrawlFailure(args, errors.New("failed to create a new ProcessContext"))
-		args.Status.EndTime = time.Now()
-		args.Status.PipelineRunning.Store(3) // Set the pipeline status to error
-		args.Status.TotalErrors.Add(1)
-		args.Status.LastError = "failed to create a new ProcessContext"
+		reportFencedCrawlFailure(args, crawlErr)
+		disp := vdi.LeaseDisposition{}
+		if args.VDILease != nil {
+			disp.SlotIndex = args.VDILease.Index
+			disp.VDIName = args.VDILease.VDIName
+			disp.LeaseID = args.VDILease.LeaseID()
+			if releaseErr := args.VDILease.Release(); releaseErr == nil {
+				disp.Released = true
+				disp.TerminationVerified = true
+			} else {
+				_ = args.VDILease.Quarantine("failed to finalize lease after ProcessContext creation failure")
+				disp.Quarantined = true
+				disp.Err = releaseErr
+			}
+		}
+		if args.Status != nil {
+			args.Status.EndTime = time.Now()
+			args.Status.PipelineRunning.Store(3)
+			args.Status.PipelineStage.Store(PipelineStageFailed)
+			args.Status.Finalized.Store(true)
+			args.Status.TotalErrors.Add(1)
+			args.Status.LastError = crawlErr.Error()
+		}
 		cmn.DebugMsg(cmn.DbgLvlError, "Crawling process aborted for source: %s", args.Src.URL)
 		if args.WG != nil {
 			args.WG.Done()
 		}
-		select {
-		case releaseVDI <- sel:
-		default:
+		if releaseVDI != nil {
+			select {
+			case releaseVDI <- sel:
+			default:
+			}
 		}
-		return errors.New("failed to create a new ProcessContext")
+		if args.Completion != nil {
+			args.Completion <- CrawlCompletion{Err: crawlErr, VDI: disp, Time: time.Now()}
+		}
+		return crawlErr
 	}
+	processCtx.vdiLease = args.VDILease
+	processCtx.completion = args.Completion
 
 	// We have process context, so we can proceed. Stop the heartbeat and
 	// cancel the crawl context when this call finishes.
 	defer processCtx.crawlCancel()
 	stopHeartbeat := startSourceCrawlHeartbeat(processCtx, processCtx.db)
 	defer stopHeartbeat()
+
+	// Single authoritative finalizer: it runs for normal completion, every
+	// early return, timeout, cancellation and panic-recovered paths. The
+	// lease disposition and terminal result are signalled exactly once.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			retErr = fmt.Errorf("crawl panic recovered: %v", recovered)
+			if processCtx.Status != nil {
+				processCtx.Status.PipelineRunning.Store(3)
+				processCtx.Status.TotalErrors.Add(1)
+				processCtx.Status.LastError = retErr.Error()
+			}
+			processCtx.abortCrawl("panic")
+			cmn.DebugMsg(cmn.DbgLvlError, "recovered panic while crawling source %d: %v",
+				processCtx.sourceIDForLogs(), recovered)
+		}
+		if timeoutTimer != nil {
+			timeoutTimer.Stop()
+		}
+		closeSession(processCtx, args, &sel, releaseVDI, retErr)
+	}()
+
 	if err := processCtx.checkCrawlFence(); err != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
 		processCtx.Status.LastError = err.Error()
-		reportFencedCrawlFailure(args, err)
-		if processCtx.WG != nil {
-			processCtx.WG.Done()
-		}
-		select {
-		case releaseVDI <- sel:
-		default:
-		}
 		return err
 	}
 	// Authoritative pre-work check: the local handoff identity is not
 	// permission. Re-establish the fenced policy, current claim, generation,
-	// lease and source state before any external work starts. This is also the
-	// second check for a blocking VDI acquisition, which happens in the caller.
+	// lease and source state before any external work starts.
 	if err := processCtx.validateFencedClaim(); err != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
 		processCtx.Status.LastError = err.Error()
 		cmn.DebugMsg(cmn.DbgLvlWarn,
 			"fenced claim is not current for source %s: %v", args.Src.URL, err)
-		reportFencedCrawlFailure(args, err)
-		if processCtx.WG != nil {
-			processCtx.WG.Done()
-		}
-		select {
-		case releaseVDI <- sel:
-		default:
-		}
 		return err
 	}
 
-	// Pipeline has started
+	// Pipeline has started.
 	processCtx.Status.StartTime = time.Now()
-	processCtx.Status.PipelineRunning.Store(1) // Set the pipeline status to running
+	processCtx.Status.PipelineRunning.Store(1) // active pipeline (stage distinguishes waiting/running)
+	processCtx.Status.PipelineStage.Store(PipelineStageBrowserStarting)
 	processCtx.SelInstance = sel
 	processCtx.CollectedCookies = make(map[string]any)
 	processCtx.SetVDIReturnedFlag(false)
@@ -263,19 +297,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		timeout -= time.Second
 	}
 
-	timeoutTimer := time.NewTimer(timeout)
-	defer func() {
-		timeoutTimer.Stop()
-
-		defer func() {
-			recover() //nolint:errcheck // avoid panic if somehow closed elsewhere
-		}()
-
-		closeChanOnce.Do(func() {
-			// Ensure we always close the session correctly
-			closeSession(processCtx, args, &sel, releaseVDI, err)
-		})
-	}()
+	timeoutTimer = time.NewTimer(timeout)
 
 	if err := processCtx.checkCrawlFence(); err != nil {
 		processCtx.Status.PipelineRunning.Store(3)
@@ -345,6 +367,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	}
 	switch protocol {
 	case SourceProtocolEmail:
+		processCtx.Status.PipelineStage.Store(PipelineStageRunning)
 		emailArgs := *args
 		var webQueue *bufferedWebCrawlQueue
 		if emailArgs.WebCrawlQueue == nil {
@@ -370,6 +393,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		processCtx.Status.EndTime = time.Now()
 		return nil
 	case SourceProtocolNetwork:
+		processCtx.Status.PipelineStage.Store(PipelineStageRunning)
 		if err := processCtx.checkCrawlFence(); err != nil {
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
@@ -439,6 +463,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		return err
 	}
 	processCtx.Status.CrawlingRunning.Store(1)
+	processCtx.Status.PipelineStage.Store(PipelineStageRunning)
 
 	// Extract custom configuration from the source
 	sourceConfig := make(map[string]interface{})
@@ -766,9 +791,9 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			}()
 		}
 
-		// Return the Selenium instance to the channel
+		// Crawling work is finished; lease disposition is owned exclusively by
+		// the single closeSession finalizer below.
 		processCtx.Status.CrawlingRunning.Store(2)
-		vdi.ReturnVDIInstance(args.WG, processCtx, &sel, releaseVDI)
 
 		// Index the network information
 		processCtx.wgNetInfo.Wait()
@@ -932,107 +957,140 @@ func clampDuration(dur time.Duration, originalInput string) time.Duration {
 func closeSession(ctx *ProcessContext,
 	args *Pars, sel *vdi.SeleniumInstance,
 	releaseVDI chan<- vdi.SeleniumInstance,
-	err error) {
+	err error) vdi.LeaseDisposition {
+	disposition := vdi.LeaseDisposition{}
+	if ctx == nil {
+		return disposition
+	}
 	ctx.closeSession.Lock()
 	defer ctx.closeSession.Unlock()
 
 	if ctx.sessionFinalized {
-		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-closeSession] Pipeline already finalized for source: %v", ctx.source.ID)
-		return
+		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-closeSession] Pipeline already finalized for source: %v", ctx.sourceIDForLogs())
+		if ctx.vdiLease != nil {
+			disposition.AlreadyDisposed = true
+		}
+		return disposition
 	}
 	ctx.sessionFinalized = true
 
-	// Allow a new sources batch job to be processed (if any)
-	// in the caller:
+	if ctx.Status != nil {
+		ctx.Status.PipelineStage.Store(PipelineStageFinalizing)
+	}
+
+	// Allow a new sources batch job to be processed (if any) in the caller.
 	if ctx.WG != nil {
 		defer ctx.WG.Done()
-	} else {
-		if args.WG != nil {
-			defer ctx.WG.Done()
+	} else if args != nil && args.WG != nil {
+		defer args.WG.Done()
+	}
+
+	// One deterministic lease disposition: verified release or quarantine.
+	// A normal quarantine is not retried against the session.
+	disposition = vdi.DisposeLease(ctx, sel, ctx.vdiLease, releaseVDI)
+	quarantined := disposition.Quarantined || ctx.sessionIsQuarantined()
+	if quarantined {
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"leaving quarantined VDI session for source %d out of the pool (lease=%s reason=%q)",
+			ctx.sourceIDForLogs(), disposition.LeaseID, ctx.quarantineReasonString())
+		// If the quarantine came from an unsettled remote command and the
+		// browser layer gave us its completion channel, schedule one bounded
+		// pool recovery goroutine. The source lifecycle already terminates.
+		if ctx.vdiLease != nil && ctx.sessionHasUnsettledRemoteOperation() {
+			if done := ctx.unsettledCompletionChannel(); done != nil {
+				wd := ctx.wd
+				terminate := func() bool {
+					return vdi.TerminateWebDriverSession(wd, time.Sleep)
+				}
+				if recErr := ctx.vdiLease.StartRecovery(done, terminate, time.Minute); recErr != nil {
+					cmn.DebugMsg(cmn.DbgLvlWarn,
+						"could not start VDI recovery for lease %s: %v", disposition.LeaseID, recErr)
+				} else {
+					cmn.DebugMsg(cmn.DbgLvlInfo,
+						"started bounded VDI recovery for quarantined lease %s after unsettled navigation",
+						disposition.LeaseID)
+				}
+			}
 		}
 	}
 
-	// Release VDI connection (this allows the next source to be processed, if
-	// any, in this batch job). A quarantined session is deliberately neither
-	// returned nor closed: a worker may still be inside an uninterruptible
-	// WebDriver call, and reusing the session would let it race the next crawl.
-	if !ctx.sessionIsQuarantined() {
-		vdi.ReturnVDIInstance(args.WG, ctx, sel, releaseVDI)
-		ctx.SetVDIReturnedFlag(true)
-	} else {
-		cmn.DebugMsg(cmn.DbgLvlWarn,
-			"leaving quarantined VDI session for source %d out of the pool", ctx.source.ID)
+	// Signal pipeline completion.
+	if ctx.Status != nil {
+		if quarantined {
+			ctx.Status.PipelineRunning.Store(3)
+			ctx.Status.PipelineStage.Store(PipelineStageQuarantined)
+			ctx.Status.Quarantined.Store(true)
+		} else if ctx.Status.PipelineRunning.Load() == 1 || err != nil {
+			ctx.Status.PipelineRunning.Store(3)
+			ctx.Status.PipelineStage.Store(PipelineStageFailed)
+		} else {
+			ctx.Status.PipelineStage.Store(PipelineStageCompleted)
+		}
 	}
-
-	// Signal pipeline completion
-	if ctx.Status.PipelineRunning.Load() == 1 || err != nil {
-		ctx.Status.PipelineRunning.Store(3)
-	}
-	cmn.DebugMsg(cmn.DbgLvlInfo, "Pipeline completed for source: %v", ctx.source.ID)
+	cmn.DebugMsg(cmn.DbgLvlInfo, "Pipeline completed for source: %v", ctx.sourceIDForLogs())
 	// A quarantined worker may still be writing Status, maps and session
 	// state. The finalizer must not race it, clear memory it still uses, or
 	// mark the pipeline state it may later update.
-	quarantined := ctx.sessionIsQuarantined()
-	if !quarantined {
+	if !quarantined && ctx.Status != nil {
 		ctx.Status.EndTime = time.Now()
+		ctx.Status.Finalized.Store(true)
 	}
 	emitCompletionEvent := false
+	var terminalResult cdb.SourceCrawlTerminalResult
 	if ctx.sourceCrawl != nil {
-		// A fenced crawl's source/operation status is written only by the
-		// terminal reporter, inside its own transaction. The legacy URL-based
-		// update is intentionally skipped so a stale worker cannot overwrite
-		// the source row.
 		outcome := decideCrawlTerminalOutcome(err, ctx.crawlAborted())
-		result := ctx.reportSourceCrawlTerminal(err)
-		// The configured completion-event behavior is preserved for fenced
-		// crawls, but only an applied, genuinely completed terminal result can
-		// emit a "crawl_completed" event. A failed or cancelled attempt is not
-		// a completion, and a replay is not a new event. The event remains an
-		// audit hint, not completion proof.
+		terminalResult = ctx.reportSourceCrawlTerminal(err)
 		emitCompletionEvent = shouldEmitCrawlCompletedEvent(
 			ctx.config.Crawler.CreateEventWhenDone, true,
-			result.Result == cdb.SourceCrawlResultApplied &&
+			terminalResult.Result == cdb.SourceCrawlResultApplied &&
 				outcome == cdb.SourceCrawlOutcomeCompleted)
-	} else {
+	} else if args != nil {
 		UpdateSourceState(args.DB, args.Src.URL, err)
 		emitCompletionEvent = shouldEmitCrawlCompletedEvent(
 			ctx.config.Crawler.CreateEventWhenDone, false, false)
 	}
-	if ctx.sessionIsQuarantined() {
-		// A quarantined worker may still be writing Status fields; emitting an
-		// event would read them concurrently and would also be misleading.
+	if quarantined {
 		emitCompletionEvent = false
 	}
 
-	// Create a database event to indicate the crawl has completed.
-	if emitCompletionEvent {
-		err := CreateCrawlCompletedEvent(*ctx.db, ctx.source.ID, ctx.Status)
-		if err != nil {
-			cmn.DebugMsg(cmn.DbgLvlError, "Failed to create crawl completed event in DB: %v", err)
+	if emitCompletionEvent && ctx.Status != nil {
+		if createErr := CreateCrawlCompletedEvent(*ctx.db, ctx.source.ID, ctx.Status); createErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "Failed to create crawl completed event in DB: %v", createErr)
 		}
 	}
 
 	if !quarantined {
-		// Optionally clean up session-specific data
 		cmn.KVStore.CleanSession(ctx.GetContextID())
-
-		// Release other resources in ctx. A quarantined worker may still append
-		// to or read these structures; clearing them would be a data race and
-		// could make an unconditional map write panic on a nil map.
 		func() {
 			ctx.linksMutex.Lock()
 			defer ctx.linksMutex.Unlock()
-			ctx.newLinks = nil         // Clear the slice to release memory
-			ctx.visitedLinks = nil     // Clear the map to release memory
-			ctx.CollectedCookies = nil // Clear cookies
+			ctx.newLinks = nil
+			ctx.visitedLinks = nil
+			ctx.CollectedCookies = nil
 		}()
-
-		ctx.pStatus = 10 // Processing completed
+		ctx.pStatus = 10
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlWarn,
-			"skipping session cleanup for quarantined source %d", ctx.source.ID)
+			"skipping session cleanup for quarantined source %d", ctx.sourceIDForLogs())
+	}
+
+	// Deliver exactly one terminal/disposition signal. The signal is sent even
+	// when the lease remains quarantined; callers must inspect disposition or
+	// pool state before assuming the slot is reusable.
+	if ctx.completion != nil {
+		ctx.completionOnce.Do(func() {
+			ctx.completion <- CrawlCompletion{Err: err, VDI: disposition, Time: time.Now()}
+		})
 	}
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-closeSession] Returning from crawling a source.")
+	return disposition
+}
+
+func (ctx *ProcessContext) sourceIDForLogs() uint64 {
+	if ctx == nil || ctx.source == nil {
+		return 0
+	}
+	return ctx.source.ID
 }
 
 // CreateCrawlCompletedEvent creates a new event in the database to indicate that the crawl has completed
@@ -1118,6 +1176,8 @@ func NewProcessContext(args *Pars) *ProcessContext {
 		crawlCtx:    crawlCtx,
 		crawlCancel: crawlCancel,
 		sourceCrawl: args.SourceCrawl,
+		vdiLease:    args.VDILease,
+		completion:  args.Completion,
 	}
 	newPCtx.config = *cfg.DeepCopyConfig(&config)
 	newPCtx.visitedLinks = make(map[string]bool)
@@ -3614,10 +3674,8 @@ func processJob(processCtx *ProcessContext, id, url string, skippedURLs []LinkIt
 	}
 	resetPageInfo(pageCache) // Reset the PageInfo object
 
-	// Check if we have a Stale Processing:
-	if (processCtx.Status.DetectedState.Load() & 0x01) != 0 {
-		// We have a stale processing, so we need to set the error to stop the worker
-		err = errors.New("[critical] Stale Processing detected, stopping worker")
+	if fenceErr := processCtx.checkCrawlFence(); fenceErr != nil {
+		err = fenceErr
 	}
 
 	elapsedFullTime := time.Since(processJobStartTime)

@@ -36,7 +36,7 @@ import (
 	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
-// Pars type to pass parameters to the goroutine
+// Pars type to pass parameters to the goroutine.
 type Pars struct {
 	WG                 *sync.WaitGroup
 	Context            context.Context
@@ -55,6 +55,54 @@ type Pars struct {
 	EmailDependencies  *mail.PipelineDependencies
 	EmailResultHandler EmailResultHandler
 	WebCrawlQueue      WebCrawlQueue
+	// VDILease is the exact pool lease owned by this crawl invocation.
+	VDILease *vdi.Lease
+	// Completion receives exactly one terminal result/disposition. Production
+	// callers use a buffered channel so early returns and panic recovery cannot
+	// lose the signal.
+	Completion chan<- CrawlCompletion
+}
+
+// CrawlCompletion is the one-shot terminal result of one crawl invocation. It
+// is delivered even when the VDI lease remains quarantined.
+type CrawlCompletion struct {
+	Err  error
+	VDI  vdi.LeaseDisposition
+	Time time.Time
+}
+
+// Pipeline execution stages reported separately from flow-control flags.
+const (
+	PipelineStageIdle int32 = iota
+	PipelineStageWaitingForVDI
+	PipelineStageBrowserStarting
+	PipelineStageRunning
+	PipelineStageFinalizing
+	PipelineStageQuarantined
+	PipelineStageCompleted
+	PipelineStageFailed
+)
+
+// PipelineStageStr returns a stable display label for a pipeline stage.
+func PipelineStageStr(stage int32) string {
+	switch stage {
+	case PipelineStageWaitingForVDI:
+		return "Waiting for VDI"
+	case PipelineStageBrowserStarting:
+		return "Browser starting"
+	case PipelineStageRunning:
+		return "Running"
+	case PipelineStageFinalizing:
+		return "Finalizing"
+	case PipelineStageQuarantined:
+		return "Quarantined (VDI offline)"
+	case PipelineStageCompleted:
+		return "Completed"
+	case PipelineStageFailed:
+		return "Failed"
+	default:
+		return "Idle"
+	}
 }
 
 // Status holds the status of the crawler
@@ -87,6 +135,9 @@ type Status struct {
 	PipelineRunning atomic.Int32 // Flag to check if site info is already gathered
 	CrawlingRunning atomic.Int32 // Flag to check if crawling is still running
 	DetectedState   atomic.Int32 // field containing information about the detected state of the pipeline
+	PipelineStage   atomic.Int32 // Stage-aware lifecycle state for reporting only
+	Finalized       atomic.Bool  // Attempt reached a terminal state and status slot may be reused
+	Quarantined     atomic.Bool  // Old worker may still own references to this status slot
 }
 
 // NonAtomicStatus holds the status of the crawler

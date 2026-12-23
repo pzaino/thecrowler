@@ -127,6 +127,35 @@ used for indexing. Redirect chains in the Go HTTP client are bounded and loops
 produce an error. MCP Streamable HTTP keeps its own stricter rule and never
 follows redirects; this source option does not affect it.
 
+### `retries_on_redirect`
+
+`crawling_config.retries_on_redirect` is a non-negative integer controlling how
+many times one page-load attempt may be restarted after it is refused or does
+not satisfy the configured acceptance checks. It is the retry budget of the
+browser page-load loop, not an HTTP client redirect limit.
+
+When the key is omitted, the engine keeps the historical retry budget of `5`
+for that loop. An explicit value of `0` performs a single navigation attempt
+with no retries. A positive value `N` allows at most `N` additional attempts.
+
+The budget is consumed by:
+
+- a refused browser-managed redirect when the effective `follow_redirects`
+  policy is `false`;
+- a landed URL matching `unwanted_urls`;
+- browser-setup retries, general `load_validation` retry requests and
+  validation failures that fall back to the general retry path.
+
+On redirect refusal or an `unwanted_urls` match, the crawler navigates to the
+originally requested URL again. Redirect refusal, unwanted-URL refusal and
+exhausted validation retries are reported as distinct typed page failures
+(`forbidden_redirect`, `unwanted_url_redirect`,
+`load_validation_retry_exhausted`, or the validation action's own kind) rather
+than as a WebDriver navigation failure. `enforce_final_url_scope`,
+`check_for_robots` and `follow_redirects` acceptance all still apply on every
+attempt. The HTTP metadata client and robots-policy retrieval do not use this
+browser-loop budget.
+
 ### `enforce_final_url_scope`
 
 `crawling_config.enforce_final_url_scope` is an opt-in, source-only strict

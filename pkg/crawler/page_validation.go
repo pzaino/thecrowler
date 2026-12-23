@@ -302,7 +302,9 @@ func evalOneValidation(ctx *ProcessContext, wd *vdi.WebDriver, v validation) (bo
 		last = err
 		// brief settle time between retries of the same validation
 		if i < attempts-1 {
-			_, _ = vdiSleep(ctx, 0.8)
+			if _, sleepErr := vdiSleep(ctx, 0.8); sleepErr != nil {
+				return false, sleepErr
+			}
 		}
 	}
 	return false, last
@@ -320,8 +322,13 @@ func evaluateDOMChecksWithMode(ctx *ProcessContext, wd *vdi.WebDriver, checks []
 		if strings.TrimSpace(dc.Timeout) != "" {
 			sec := exi.GetFloat(dc.Timeout)
 			if sec > 0 {
-				_, _ = vdiSleep(ctx, sec)
+				if _, sleepErr := vdiSleep(ctx, sec); sleepErr != nil {
+					return false, sleepErr
+				}
 			}
+		}
+		if err := ctx.requireSessionCommand(); err != nil {
+			return false, err
 		}
 		elems, err := (*wd).FindElements(vdi.ByCSSSelector, dc.Selector)
 		if err != nil {

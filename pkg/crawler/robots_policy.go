@@ -396,11 +396,12 @@ func (ctx *ProcessContext) fetchRobotsOutcome(wid, robotsURL string) (robotsFetc
 	defer func() {
 		ctx.robotsFetched = robotsFetchOutcome{}
 		// Policy-navigation events must not leak into the first target page's
-		// XHR, cookie or performance collection. Clear the local buffer and
-		// drain any pending WebDriver entries as well: clearPerformanceLogs
-		// only drops the local copy.
+		// XHR, cookie or performance collection. Clear local state first; only
+		// drain WebDriver logs while the session is still safe to command.
 		ctx.clearPerformanceLogs()
-		if ctx.wd != nil {
+		if ctx.wd != nil && !ctx.sessionIsQuarantined() &&
+			!ctx.sessionHasUnsettledRemoteOperation() && !ctx.crawlAborted() &&
+			ctx.requireSessionCommand() == nil {
 			_, _ = ctx.wd.Log(log.Performance)
 		}
 	}()

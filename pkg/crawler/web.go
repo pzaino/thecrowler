@@ -65,6 +65,9 @@ func (ctx *ProcessContext) ConnectToVDI(sel vdi.SeleniumInstance) error {
 	if err := ctx.checkCrawlFence(); err != nil {
 		return err
 	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return err
+	}
 	var err error
 	var browserType int
 	if ctx.config.Crawler.Platform == optBrowsingMobile {
@@ -77,15 +80,34 @@ func (ctx *ProcessContext) ConnectToVDI(sel vdi.SeleniumInstance) error {
 		cmn.DebugMsg(cmn.DbgLvlError, vdi.VDIConnError, err)
 		return err
 	}
+	ctx.ResetVDITerminationVerification()
 	ctx.Status.VDISID = ctx.wd.SessionID() // Update the report with the current VDI session ID
 	cmn.DebugMsg(cmn.DbgLvlDebug1, "[DEBUG-ConnectToVDI] Connected to VDI successfully.")
 	return nil
+}
+
+// quarantineUncertainNavigation records an unsettled remote operation and,
+// when the browser error carries one, preserves its completion channel for the
+// pool's bounded recovery workflow.
+func (ctx *ProcessContext) quarantineUncertainNavigation(reason string, err error) {
+	var uncertain *browser.UncertainNavigationError
+	if errors.As(err, &uncertain) && uncertain != nil && uncertain.Done() != nil {
+		ctx.quarantineUnsettledWithCompletion(reason, uncertain.Done())
+		return
+	}
+	ctx.quarantineUnsettledSession(reason)
 }
 
 // RefreshVDIConnection is responsible for refreshing the Selenium connection
 func (ctx *ProcessContext) RefreshVDIConnection(sel vdi.SeleniumInstance) error {
 	if err := ctx.checkCrawlFence(); err != nil {
 		return err
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return err
+	}
+	if abortErr := ctx.GetVDIAbortError(); abortErr != nil {
+		return abortErr
 	}
 	// A refresh must reconnect to the VDI selected and validated at source
 	// start. Reject a caller-provided instance that would retarget the
@@ -95,12 +117,8 @@ func (ctx *ProcessContext) RefreshVDIConnection(sel vdi.SeleniumInstance) error 
 		return fmt.Errorf("refresh VDI does not match the pinned source session: %w", err)
 	}
 	sel = ctx.SelInstance
-	if (ctx.Status.DetectedState.Load() & 0x01) != 0 {
-		// Stale-Processing detected, we need to abort the process
-		err := errors.New("stale-processing detected")
-		ctx.updateSourceState(err)
-		cmn.DebugMsg(cmn.DbgLvlError, "Stale-Processing detected, aborting the process.")
-		return err
+	if ctx.wd == nil {
+		return fmt.Errorf("refresh VDI connection: WebDriver is nil")
 	}
 	title, err := ctx.wd.Title()
 	if err != nil {
@@ -108,15 +126,14 @@ func (ctx *ProcessContext) RefreshVDIConnection(sel vdi.SeleniumInstance) error 
 		if ctx.config.Crawler.Platform == optBrowsingMobile {
 			browserType = 1
 		}
-		ctx.wd, err = vdi.ConnectVDI(ctx, sel, browserType)
-		if err != nil {
-			// Return the Selenium instance to the channel
-			// and update the source state in the database
-			ctx.updateSourceState(err)
-			//(*ctx.sel) <- sel
-			cmn.DebugMsg(cmn.DbgLvlError, "re-"+vdi.VDIConnError, err)
-			return err
+		// Reconnect only through the verified ResetVDI path: the old session
+		// must be proven terminated before a replacement is created.
+		if resetErr := vdi.ResetVDI(ctx, browserType); resetErr != nil {
+			ctx.updateSourceState(resetErr)
+			cmn.DebugMsg(cmn.DbgLvlError, "re-"+vdi.VDIConnError, resetErr)
+			return resetErr
 		}
+		title = ""
 	}
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-RefreshVDIConnection] Refreshed VDI connection, current page title: %s", title)
 	return nil
@@ -148,6 +165,9 @@ func KeepSessionAlive(wd vdi.WebDriver) error {
 
 // ResetSiteSession resets the site session by deleting all cookies and local storage
 func ResetSiteSession(ctx *ProcessContext) error {
+	if err := ctx.requireSessionCommand(); err != nil {
+		return err
+	}
 	// Check if session is still valid
 	if ctx.wd == nil {
 		return errors.New("Data Collection Session is nil")
@@ -177,6 +197,15 @@ func ResetSiteSession(ctx *ProcessContext) error {
 
 // TakeScreenshot takes a screenshot of the current page and saves it to the filesystem
 func (ctx *ProcessContext) TakeScreenshot(wd vdi.WebDriver, url string, indexID uint64) {
+	if ctx == nil || ctx.wd == nil || ctx.VDIReturned {
+		return
+	}
+	if err := ctx.checkCrawlFence(); err != nil {
+		return
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return
+	}
 	// Take screenshot if enabled
 	takeScreenshot := false
 
@@ -1097,6 +1126,9 @@ func collectLoadedWebPage(ctx *ProcessContext, wd vdi.WebDriver, pageURL string,
 	if err := ctx.checkCrawlFence(); err != nil {
 		return nil, "", "", err
 	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return nil, "", "", err
+	}
 	currentURL, _ := ctx.wd.CurrentURL()
 
 	pageInfo := &PageInfo{}
@@ -1414,11 +1446,11 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if serr := setupBrowserForPurpose(wd, ctx, purpose); serr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "[DEBUG-Worker] %s: browser setup failed for %s: %v", id, url, serr)
 			if errors.Is(serr, browser.ErrNavigationUncertain) {
-				ctx.quarantineUnsettledSession("browser setup outcome uncertain")
-				return nil, "", fmt.Errorf("%s browser setup outcome uncertain for %s: %w", errCriticalError, url, serr)
+				ctx.quarantineUncertainNavigation("browser setup outcome uncertain", serr)
+				return nil, "", ctx.pageFailure(FailureBrowserSetup, "browser_setup", url, "", retries, "", serr)
 			}
 			if retries >= maxRetries {
-				return nil, "", fmt.Errorf("failed browser setup for %s after %d retries: %w", url, maxRetries, serr)
+				return nil, "", ctx.pageFailure(FailureBrowserSetup, "browser_setup", url, "", maxRetries, "", serr)
 			}
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Retrying browser setup for %s (%d/%d)", id, url, retries+1, maxRetries)
 			continue
@@ -1438,28 +1470,30 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		// Start a clean navigation evidence boundary after all setup and
 		// optional warm-up work, so the outcome belongs to the target document.
 		ctx.beginPageNavigationEvidence()
-		if err := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout); err != nil {
+		if navErr := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout); navErr != nil {
 			ctx.captureNavigationFailureOutcome(url, "navigation_error")
-			if errors.Is(err, browser.ErrNavigationUncertain) {
+			if errors.Is(navErr, browser.ErrNavigationUncertain) {
 				// The outstanding Get cannot be cancelled or proven complete.
 				// Do not issue another browser command (including log
-				// ingestion) on this session; quarantine it instead.
-				ctx.quarantineUnsettledSession("navigation outcome uncertain")
-				return nil, "", fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, err)
+				// ingestion) on this session; quarantine it and retain the
+				// completion handle for bounded pool recovery.
+				ctx.quarantineUncertainNavigation("navigation outcome uncertain", navErr)
+				wrapped := fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, navErr)
+				return nil, "", ctx.pageFailure(FailureNavigationUncertain, "navigation", url, "", retries, "", wrapped)
 			}
 			// Log Navigation error first:
 			logNavigationFailures(ctx)
 			// Determine what to do next:
-			if isWebDriverSessionUnavailable(err) {
+			if isWebDriverSessionUnavailable(navErr) {
 				// If the session is not found, create a new one
 				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: WebDriver session not found, creating a new one...", id)
-				err = ctx.ConnectToVDI((*ctx).SelInstance)
+				reconnectErr := ctx.ConnectToVDI((*ctx).SelInstance)
 				wd = ctx.wd
-				if err != nil {
+				if reconnectErr != nil {
 					details := map[string]any{
 						"source":  "crawler",
 						"url":     url,
-						"message": fmt.Sprintf("failed to create a new WebDriver session: %v", err),
+						"message": fmt.Sprintf("failed to create a new WebDriver session: %v", reconnectErr),
 					}
 					e := cdb.Event{
 						Action:    "new",
@@ -1470,33 +1504,33 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 						Details:   details,
 					}
 					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
-					return nil, "", fmt.Errorf("[critical] failed to create a new WebDriver session: %v", err)
+					return nil, "", ctx.pageFailure(FailureBrowserSetup, "session_recovery", url, "", retries, "", fmt.Errorf("[critical] failed to create a new WebDriver session: %w", reconnectErr))
 				}
 				// Setup the Browser before requesting a page. A setup failure
 				// after session recreation is terminal for this attempt:
 				// never navigate on a partially configured identity.
 				if serr := setupBrowserForPurpose(wd, ctx, purpose); serr != nil {
 					if errors.Is(serr, browser.ErrNavigationUncertain) {
-						ctx.quarantineUnsettledSession("browser setup outcome uncertain")
-						return nil, "", fmt.Errorf("%s browser setup outcome uncertain for %s: %w", errCriticalError, url, serr)
+						ctx.quarantineUncertainNavigation("browser setup outcome uncertain", serr)
+						return nil, "", ctx.pageFailure(FailureBrowserSetup, "session_recovery", url, "", retries, "", serr)
 					}
-					return nil, "", fmt.Errorf("[critical] failed browser setup for %s after session recreation: %w", url, serr)
+					return nil, "", ctx.pageFailure(FailureBrowserSetup, "session_recovery", url, "", retries, "", fmt.Errorf("[critical] failed browser setup after session recreation: %w", serr))
 				}
 				// Set the HTTP referer if we are on the first URL
 				if level == -1 {
 					setReferrerHeader(&wd, ctx)
 				}
 				// Retry navigating to the page
-				err := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout)
-				if err != nil {
-					if errors.Is(err, browser.ErrNavigationUncertain) {
-						ctx.quarantineUnsettledSession("navigation outcome uncertain")
-						return nil, "", fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, err)
+				retryNavErr := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout)
+				if retryNavErr != nil {
+					if errors.Is(retryNavErr, browser.ErrNavigationUncertain) {
+						ctx.quarantineUncertainNavigation("navigation outcome uncertain", retryNavErr)
+						return nil, "", ctx.pageFailure(FailureNavigationUncertain, "navigation_retry", url, "", retries, "", retryNavErr)
 					}
 					details := map[string]any{
 						"source":  "crawler",
 						"url":     url,
-						"message": fmt.Sprintf("failed to navigate to %s: %v", url, err),
+						"message": fmt.Sprintf("failed to navigate to %s: %v", url, retryNavErr),
 					}
 					e := cdb.Event{
 						Action:    "new",
@@ -1507,13 +1541,13 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 						Details:   details,
 					}
 					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
-					return nil, "", fmt.Errorf("[critical] failed to navigate to %s: %v", url, err)
+					return nil, "", ctx.pageFailure(FailureNavigation, "navigation_retry", url, "", retries, "", fmt.Errorf("[critical] failed to navigate: %w", retryNavErr))
 				}
 			} else {
 				details := map[string]any{
 					"source":  "crawler",
 					"url":     url,
-					"message": fmt.Sprintf("failed to navigate to %s: %v", url, err),
+					"message": fmt.Sprintf("failed to navigate to %s: %v", url, navErr),
 				}
 				e := cdb.Event{
 					Action:    "new",
@@ -1524,10 +1558,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 					Details:   details,
 				}
 				_, _ = cdb.CreateEventWithRetries(ctx.db, e)
-				return nil, "", fmt.Errorf("failed to navigate to %s: %v", url, err)
+				return nil, "", ctx.pageFailure(FailureNavigation, "navigation", url, "", retries, "", navErr)
 			}
 		}
-
 		// Add XHR Hook (before any action is made, but after the page has been requested)
 		if ctx.config.Crawler.CollectXHR && purpose != urlPurposeRobotsPolicy {
 			err = addXHRHook(&wd)
@@ -1548,11 +1581,17 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			totalInterval, _ = vdiSleep(ctx, (interval + 5)) // Pause to let Home page load
 		}
 		ctx.Status.LastWait = totalInterval.Seconds()
+		if err := ctx.checkCrawlFence(); err != nil {
+			return nil, "", err
+		}
+		if err := ctx.requireSessionCommand(); err != nil {
+			return nil, "", err
+		}
 
 		// Check if we are on the right URL
 		currentURL, err := wd.CurrentURL()
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to get current URL after navigation: %v", err)
+			return nil, "", ctx.pageFailure(FailureNavigation, "current_url", url, "", retries, "", fmt.Errorf("failed to get current URL after navigation: %w", err))
 		}
 
 		if purpose == urlPurposeRobotsPolicy {
@@ -1578,25 +1617,29 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if redirectNotPermitted(url, currentURL, ctx.redirectsFollowingPermitted()) {
 			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Redirect not permitted for source: requested '%s' landed on '%s'", id, url, currentURL)
 			if retries >= maxRetries {
-				return nil, "", fmt.Errorf("redirect not permitted: %s landed on %s after %d retries", url, currentURL, maxRetries)
+				cause := fmt.Errorf("redirect not permitted: %s landed on %s after %d retries", url, currentURL, maxRetries)
+				return nil, "", ctx.pageFailure(FailureForbiddenRedirect, "redirect_acceptance", url, currentURL, maxRetries, "", cause)
 			}
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Retrying navigation to %s (%d/%d)", id, url, retries+1, maxRetries)
 			continue
 		}
 		gotRedirectedToUURL := false
+		unwantedPattern := ""
 		if ctx.compiledUURLs != nil {
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Checking for unwanted URLs (%d patterns) for URL: '%s'", id, len(ctx.compiledUURLs), currentURL)
-			for _, UURL := range ctx.compiledUURLs {
+			for pattern, UURL := range ctx.compiledUURLs {
 				if UURL.MatchString(currentURL) {
 					gotRedirectedToUURL = true
+					unwantedPattern = pattern
 					break
 				}
 			}
 		}
 		if gotRedirectedToUURL {
-			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Unwanted redirect detected: %s != %s", id, currentURL, url)
+			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Unwanted redirect detected: %s != %s (pattern=%s)", id, currentURL, url, unwantedPattern)
 			if retries >= maxRetries {
-				return nil, "", fmt.Errorf("failed to navigate to %s after %d retries", url, maxRetries)
+				cause := fmt.Errorf("unwanted URL redirect: %s matched %q", currentURL, unwantedPattern)
+				return nil, "", ctx.pageFailure(FailureUnwantedURL, "redirect_acceptance", url, currentURL, maxRetries, unwantedPattern, cause)
 			}
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Retrying navigation to %s (%d/%d)", id, url, retries+1, maxRetries)
 			continue
@@ -1609,7 +1652,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		if purpose == urlPurposePage && !ctx.finalURLAllowed(url, currentURL) {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
 				"[DEBUG-Worker] %s: refusing final document %s: outside source scope", id, currentURL)
-			return nil, "", finalURLScopeError(url, currentURL)
+			return nil, "", ctx.pageFailure(FailureFinalURLScope, "final_url_scope", url, currentURL, retries, "", finalURLScopeError(url, currentURL))
 		}
 
 		// A browser-managed redirect may have landed on a target the acquired
@@ -1628,7 +1671,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		status, valErr := ApplyLoadValidation(ctx, &wd, level)
 		ctx.setCurrentDocumentValidation(status)
 		if valErr != nil {
-			return nil, "", fmt.Errorf("page validation could not be evaluated for %s: %w", url, valErr)
+			return nil, "", ctx.pageFailure(FailureValidationEvaluation, "load_validation", url, currentURL, retries, status.RetryKey, valErr)
 		}
 		if status.Valid && status.Reason != "" {
 			cmn.DebugMsg(cmn.DbgLvlWarn, "[DEBUG-Worker] %s: load validation accepted %s: %s", id, url, status.Reason)
@@ -1650,26 +1693,29 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 					if !(maxRetries > 0 && retries >= maxRetries) {
 						continue // outer loop will reload
 					}
-					return nil, "", fmt.Errorf("failed to navigate to %s after %d retries", url, maxRetries)
+					cause := fmt.Errorf("%w: load validation retry budget exhausted for %s", ErrValidationNotSatisfied, status.RetryKey)
+					return nil, "", ctx.pageFailure(FailureValidationRetryExhausted, "load_validation", url, currentURL, retries, status.RetryKey, cause)
 				}
 				// Rule retry budget exhausted → fall back to general retry
 				if !(maxRetries > 0 && retries >= maxRetries) {
 					continue
 				}
-				return nil, "", fmt.Errorf("failed to navigate to %s after %d retries", url, maxRetries)
+				cause := fmt.Errorf("%w: load validation retry budget exhausted for %s", ErrValidationNotSatisfied, status.RetryKey)
+				return nil, "", ctx.pageFailure(FailureValidationRetryExhausted, "load_validation", url, currentURL, retries, status.RetryKey, cause)
 
 			case VANone:
 				// No explicit action; rely on general retry policy
 				if !(maxRetries > 0 && retries >= maxRetries) {
 					continue
 				}
-				return nil, "", fmt.Errorf("failed to navigate to %s after %d retries", url, maxRetries)
+				cause := fmt.Errorf("%w: load validation did not satisfy configured checks", ErrValidationNotSatisfied)
+				return nil, "", ctx.pageFailure(FailureValidationRetryExhausted, "load_validation", url, currentURL, retries, status.RetryKey, cause)
 
 			case VASkip:
-				return wd, "", fmt.Errorf("page skipped by validation")
+				return wd, "", ctx.pageFailure(FailureValidationSkip, "load_validation", url, currentURL, retries, status.RetryKey, fmt.Errorf("%w: page skipped by validation", ErrValidationSkip))
 
 			case VAFail:
-				return nil, "", fmt.Errorf("page validation failed")
+				return nil, "", ctx.pageFailure(FailureValidationFail, "load_validation", url, currentURL, retries, status.RetryKey, fmt.Errorf("%w: page validation failed", ErrValidationFail))
 			}
 		}
 		// Page validation returned Ok
@@ -1678,12 +1724,13 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		}
 
 		if retries == maxRetries && maxRetries > 0 {
-			return nil, "", fmt.Errorf("failed to navigate to %s after %d retries", url, maxRetries)
+			cause := fmt.Errorf("%w: load validation retry attempts exhausted", ErrValidationNotSatisfied)
+			return nil, "", ctx.pageFailure(FailureValidationRetryExhausted, "load_validation", url, currentURL, retries, "", cause)
 		}
 		cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Retrying navigation to %s (%d/%d)", id, url, retries+1, maxRetries)
 	}
 	if !documentAccepted {
-		return nil, "", fmt.Errorf("navigation to %s ended without an accepted document", url)
+		return nil, "", ctx.pageFailure(FailureValidationFail, "load_validation", url, "", maxRetries, "", fmt.Errorf("%w: navigation ended without an accepted document", ErrValidationNotSatisfied))
 	}
 
 	// Action Rules may have changed the effective document. Refresh the
@@ -1745,7 +1792,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			if !ctx.finalURLAllowed(url, finalURL) {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"[DEBUG-Worker] %s: refusing document %s after action rules: outside source scope", id, finalURL)
-				return wd, docType, finalURLScopeError(url, finalURL)
+				return wd, docType, ctx.pageFailure(FailureFinalURLScope, "final_url_scope_after_actions", url, finalURL, maxRetries, "", finalURLScopeError(url, finalURL))
 			}
 		}
 	}
@@ -1890,6 +1937,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	_, _ = vdiSleep(processCtx, delay)
 
 	if err := processCtx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
 		return err
 	}
 
@@ -2167,7 +2217,7 @@ func restoreParentDirectly(processCtx *ProcessContext, expectedURL, currentURL s
 	}
 	if err := getWithTimeout(processCtx.crawlContext(), &processCtx.wd, expectedURL, 30*time.Second); err != nil {
 		if errors.Is(err, browser.ErrNavigationUncertain) {
-			processCtx.quarantineUnsettledSession("history restoration outcome uncertain")
+			processCtx.quarantineUncertainNavigation("history restoration outcome uncertain", err)
 		}
 		return fmt.Errorf("history restoration did not reach %s (current %s) and direct restoration failed: %w", expectedURL, currentURL, err)
 	}
@@ -2488,6 +2538,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if err := processCtx.checkCrawlFence(); err != nil {
 		return err
 	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return err
+	}
 
 	// Check current URL
 	currentURL, currentErr := processCtx.wd.CurrentURL()
@@ -2701,6 +2754,12 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 	processCtx.getURLMutex.Lock()
 	defer processCtx.getURLMutex.Unlock()
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Starting processJob with '%s'\n", id, url)
+	if err := processCtx.checkCrawlFence(); err != nil {
+		return nil, "", err
+	}
+	if err := processCtx.requireSessionCommand(); err != nil {
+		return nil, "", err
+	}
 
 	if processCtx.VDIReturned {
 		// If the VDI session has been returned we need to stop the worker
@@ -2771,6 +2830,12 @@ func moveMouseRandomly(wd vdi.WebDriver) {
 }
 
 func vdiSleep(ctx *ProcessContext, delay float64) (time.Duration, error) {
+	if err := ctx.checkCrawlFence(); err != nil {
+		return 0, err
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return 0, err
+	}
 	driver := ctx.wd
 
 	if driver == nil {
@@ -2822,6 +2887,12 @@ func vdiSleep(ctx *ProcessContext, delay float64) (time.Duration, error) {
 
 	keepAliveWait := 0
 	for {
+		if err := ctx.checkCrawlFence(); err != nil {
+			return 0, err
+		}
+		if err := ctx.requireSessionCommand(); err != nil {
+			return 0, err
+		}
 		elapsed := time.Since(start)
 		if elapsed >= waitDuration {
 			break
@@ -2857,6 +2928,12 @@ func vdiSleep(ctx *ProcessContext, delay float64) (time.Duration, error) {
 		cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-Wait] keep-alive sink is nil (should not happen)")
 	}
 
+	if err := ctx.checkCrawlFence(); err != nil {
+		return time.Since(start), err
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return time.Since(start), err
+	}
 	// Simulated human mouse move
 	moveMouseRandomly(driver)
 
@@ -4016,6 +4093,14 @@ func docTypeIsHTML(mime string) bool {
 // In the future we may want to expand this function to extract more information
 // from the page, such as images, videos, etc. and do a better job at screen scraping.
 func extractPageInfo(webPage *vdi.WebDriver, ctx *ProcessContext, docType string, PageCache *PageInfo) error {
+	if ctx != nil {
+		if err := ctx.checkCrawlFence(); err != nil {
+			return err
+		}
+		if err := ctx.requireSessionCommand(); err != nil {
+			return err
+		}
+	}
 	if ctx.VDIReturned {
 		// If the VDI session is returned, stop the process
 		return nil

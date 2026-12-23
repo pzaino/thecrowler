@@ -133,9 +133,19 @@ func TestLeaseCannotReleaseWrongSlot(t *testing.T) {
 		t.Fatalf("available slots = %d, want 1", got)
 	}
 
+	// Compatibility release by index/name cannot prove ownership of a lease
+	// acquired through AcquireContext; it must leave the active lease intact.
+	lease.Index = 0
+	lease.VDIName = "alpha"
 	pool.Release(0, "alpha")
+	if got := pool.Available(); got != 1 {
+		t.Fatalf("stale compatibility release altered active lease: available=%d", got)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatalf("lease.Release: %v", err)
+	}
 	if got := pool.Available(); got != 2 {
-		t.Fatalf("available slots after compatibility release = %d, want 2", got)
+		t.Fatalf("available slots after lease release = %d, want 2", got)
 	}
 }
 

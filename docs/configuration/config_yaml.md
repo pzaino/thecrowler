@@ -611,23 +611,57 @@ Rotation changes the upstream sticky-session identifier. It does not guarantee a
 different public IP. See [Sticky sessions and per-source proxies](../sticky-sessions.md)
 for the complete operational contract, troubleshooting and limitations.
 
-## VDI slot quarantine and operator recovery
+## VDI slot quarantine and recovery
 
-A browser session is returned to the available VDI pool only when its
-termination is proven, or when the remote session is confirmed already ended.
-If `Close`/`Quit` fails with an ambiguous transport error, or a navigation
-timeout leaves an outstanding remote command, the engine withholds the slot
-and logs a quarantine reason. It does not hand that browser to another crawl.
+The VDI pool tracks every slot explicitly as `available`, `leased`,
+`quarantined`, `recovering` or `disabled`. Leases carry an owner identity and
+generation, so an outdated release, cleanup or compatibility call cannot free a
+slot that has already been handed to another crawl.
 
-The withheld slot reduces capacity until it is recovered by the deployment's
+A browser session is returned to the available pool only when its termination
+is proven, or when the remote session is confirmed already ended. If
+`Close`/`Quit` fails with an ambiguous transport error, or a navigation timeout
+leaves an outstanding remote command, the engine withholds the slot and logs a
+quarantine reason. It does not hand that browser to another crawl, and it issues
+no further WebDriver or CDP commands to a quarantined or unsettled session
+(including deferred robots-policy cleanup, logging and screenshots).
+
+When an outstanding browser command has a completion handle, the pool starts a
+bounded single recovery worker per quarantined slot. Recovery waits for that
+command to finish before terminating the old session. A slot becomes available
+again only after verified termination; a recovery timeout or unverified result
+leaves the slot quarantined with the failure reason and never makes it
+reusable. If no completion handle exists (for example a worker panicked or an
+unverified transport failure), the slot stays quarantined until an operator or
+the deployment lifecycle replaces it.
+
+Waiting for a VDI is bounded by the engine acquisition timeout, the source's
+processing timeout and any active source-claim expiry, and a fenced or expired
+claim is revalidated before and after the wait. Acquisition fails promptly with
+a typed reason when no configured VDI matches the engine's `crawler.engine[].vdi_name` allow
+list, when every eligible slot is quarantined or disabled, or when the wait
+deadline expires. VDIs assigned to other engines are never consumed.
+
+Pipeline reports expose the current `pipeline_stage` and `vdi_state` alongside
+the existing status fields, and the heartbeat includes a `vdi_pool` snapshot.
+Waiting for a VDI is a normal active stage: stale reporting never marks it as
+`Stale-Processing`, never mutates `DetectedState` and never cancels a crawl.
+Stale execution detection remains a separate execution-fence decision. The
+engine also exports VDI slot and acquisition counters through Prometheus when
+metrics are enabled.
+
+For an operator, a persistently quarantined slot reduces capacity until it is
+recovered automatically through verified termination or by the deployment's
 normal pool/container lifecycle. For a Compose deployment, identify the
-affected VDI and restart its container (and any per-VDI microproxy process)
-during a maintenance window, then restart the engine worker that owned it. For
-orchestrated deployments, replace the affected VDI instance through the
-orchestrator's normal reconciliation path. Do not point another engine at the
-same Selenium endpoint while the old session may still be alive, and do not
-reuse a quarantined slot manually. Quarantine logs contain a reason category,
-not credentials, session IDs, sticky tokens or page content.
+affected VDI from the heartbeat `vdi_pool` snapshot or quarantine logs and
+restart its container (and any per-VDI microproxy process) during a maintenance
+window, then restart the engine worker that owned it. For orchestrated
+deployments, replace the affected VDI instance through the orchestrator's
+normal reconciliation path. Do not point another engine at the same Selenium
+endpoint while the old session may still be alive, and do not reuse a
+quarantined slot manually. Quarantine logs and snapshots contain a reason
+category and safe ownership metadata, not credentials, sticky tokens or page
+content.
 
 ## Adding configuration validation in VSCode
 

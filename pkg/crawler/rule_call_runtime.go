@@ -102,6 +102,11 @@ func executeRuleCall(ctx *ProcessContext, wd *vdi.WebDriver, req RuleCallRequest
 			result.Metadata["status"] = "denied"
 			return result
 		}
+		if err := ctx.requireSessionCommand(); err != nil {
+			result.Error = err.Error()
+			result.Metadata["status"] = "denied"
+			return result
+		}
 	}
 	if ctx != nil && ctx.ruleCallState == nil {
 		ctx.ruleCallState = newRuleCallRuntimeState()

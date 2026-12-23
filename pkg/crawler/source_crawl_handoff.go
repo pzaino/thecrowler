@@ -131,10 +131,31 @@ func (ctx *ProcessContext) quarantineSession(reason string) {
 		return
 	}
 	ctx.quarantineOnce.Do(func() {
+		if strings.TrimSpace(reason) == "" {
+			reason = "unsafe browser session state"
+		}
+		ctx.quarantineReason.Store(reason)
 		ctx.sessionQuarantined.Store(true)
+		sourceID := uint64(0)
+		if ctx.source != nil {
+			sourceID = ctx.source.ID
+		}
 		cmn.DebugMsg(cmn.DbgLvlError,
-			"quarantining VDI session for source %d: %s", ctx.source.ID, reason)
+			"quarantining VDI session for source %d: %s", sourceID, reason)
 	})
+}
+
+// quarantineReasonString returns the recorded quarantine reason.
+func (ctx *ProcessContext) quarantineReasonString() string {
+	if ctx == nil {
+		return ""
+	}
+	if value := ctx.quarantineReason.Load(); value != nil {
+		if reason, ok := value.(string); ok {
+			return reason
+		}
+	}
+	return "unsafe browser session state"
 }
 
 // quarantineUnsettledSession records that a remote browser command may still be
@@ -146,6 +167,27 @@ func (ctx *ProcessContext) quarantineUnsettledSession(reason string) {
 	}
 	ctx.sessionUnsettledRemote.Store(true)
 	ctx.quarantineSession(reason)
+}
+
+// quarantineUnsettledWithCompletion records that a remote operation is
+// outstanding and the channel that closes when it completes.
+func (ctx *ProcessContext) quarantineUnsettledWithCompletion(reason string, done <-chan struct{}) {
+	if ctx == nil {
+		return
+	}
+	ctx.unsettledDoneMu.Lock()
+	ctx.unsettledDone = done
+	ctx.unsettledDoneMu.Unlock()
+	ctx.quarantineUnsettledSession(reason)
+}
+
+func (ctx *ProcessContext) unsettledCompletionChannel() <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	ctx.unsettledDoneMu.Lock()
+	defer ctx.unsettledDoneMu.Unlock()
+	return ctx.unsettledDone
 }
 
 func (ctx *ProcessContext) sessionHasUnsettledRemoteOperation() bool {

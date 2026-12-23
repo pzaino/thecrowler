@@ -111,7 +111,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 0,
-          "description": "This is the number of retries on redirect. Redirects are identified via 'unwanted_urls' patterns. If the CROWler encounters such a redirect, it will retry the original Link this many times before giving up. This can help with certain websites that redirect to different URLs based on the user agent or other factors."
+          "description": "Optional browser page-load retry budget. It limits how many additional navigation attempts a refused browser-managed redirect (when follow_redirects is false), a URL matching unwanted_urls, a browser-setup failure or a validation retry may cause. The requested URL is retried, and 0 means one attempt with no retries. When omitted, the engine keeps its historical retry budget of 5. This is not an HTTP client redirect limit; the browser itself follows redirects and acceptance is checked after navigation."
         },
         "unwanted_urls": {
           "type": "array",
