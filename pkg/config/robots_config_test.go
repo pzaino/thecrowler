@@ -211,11 +211,25 @@ func TestCheckForRobotsSchemaAndDefaultParity(t *testing.T) {
 	if global["default"] != false {
 		t.Fatalf("global check_for_robots default = %v, want false", global["default"])
 	}
+	globalDescription, _ := global["description"].(string)
+	lowerGlobalDescription := strings.ToLower(globalDescription)
+	if !strings.Contains(lowerGlobalDescription, "best-effort") ||
+		!strings.Contains(globalDescription, "RFC 9309") ||
+		strings.Contains(lowerGlobalDescription, "deny the origin") {
+		t.Fatalf("global schema description does not describe best-effort handling and its RFC 9309 difference: %q", globalDescription)
+	}
 
 	sourceSchema := loadSchema("../../schemas/crowler-source-config-schema.json")
 	source := property(sourceSchema, "crawling_config")
 	if source["type"] != "boolean" {
 		t.Fatalf("source check_for_robots type = %v, want boolean", source["type"])
+	}
+	sourceDescription, _ := source["description"].(string)
+	lowerSourceDescription := strings.ToLower(sourceDescription)
+	if !strings.Contains(lowerSourceDescription, "best-effort") ||
+		!strings.Contains(sourceDescription, "RFC 9309") ||
+		strings.Contains(lowerSourceDescription, "deny the origin") {
+		t.Fatalf("source schema description does not describe best-effort handling and its RFC 9309 difference: %q", sourceDescription)
 	}
 	crawling := sourceSchema["properties"].(map[string]interface{})["crawling_config"].(map[string]interface{})
 	if crawling["additionalProperties"] != false {

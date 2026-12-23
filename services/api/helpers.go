@@ -20,6 +20,7 @@ import (
 	infoseeddiag "github.com/pzaino/thecrowler/v2/pkg/infoseed"
 	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
+	search "github.com/pzaino/thecrowler/v2/pkg/search"
 	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
@@ -154,6 +155,197 @@ func handleErrorAndRespond(w http.ResponseWriter, err error, results interface{}
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(fallbackResponse)
 	}
+}
+
+// extractSearchQueryOrBody separates the search selector from structured
+// pagination parameters for legacy search handlers. GET q values are decoded
+// exactly once by net/http and are never modified by appending pagination
+// suffixes, so literal URLs (including their own limit/offset query
+// parameters) are preserved. POST bodies are returned unchanged for each
+// endpoint's structured JSON parser.
+func extractSearchQueryOrBody(r *http.Request) (string, search.PageOverride, error) {
+	if r.Method == http.MethodPost {
+		bodyBytes, err := readAPIRequestBody(r)
+		if err != nil {
+			return "", search.PageOverride{}, err
+		}
+		r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+		return string(bodyBytes), search.PageOverride{}, nil
+	}
+
+	values := r.URL.Query()
+	query := values.Get("q")
+	if query == "" {
+		return "", search.PageOverride{}, fmt.Errorf("query parameter 'q' is required")
+	}
+	page, err := parsePaginationQueryValues(values)
+	if err != nil {
+		return "", search.PageOverride{}, err
+	}
+	return query, page, nil
+}
+
+// parsePaginationQueryValues parses structured GET limit/offset parameters
+// strictly. Omitted values are reported as unset; explicit empty, malformed,
+// negative, overflowing or non-representable values are rejected.
+func parsePaginationQueryValues(values url.Values) (search.PageOverride, error) {
+	var page search.PageOverride
+	if values.Has("limit") {
+		parsed, err := parsePaginationParamValue(values.Get("limit"), "limit")
+		if err != nil {
+			return search.PageOverride{}, err
+		}
+		page.Limit = parsed
+		page.LimitSet = true
+	}
+	if values.Has("offset") {
+		parsed, err := parsePaginationParamValue(values.Get("offset"), "offset")
+		if err != nil {
+			return search.PageOverride{}, err
+		}
+		page.Offset = parsed
+		page.OffsetSet = true
+	}
+	if err := validatePageOverrideWindow(page); err != nil {
+		return search.PageOverride{}, err
+	}
+	return page, nil
+}
+
+func parsePaginationParamValue(raw, name string) (int, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0, fmt.Errorf("invalid %s value: must be an integer", name)
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s value: must be an integer", name)
+	}
+	if parsed < 0 {
+		return 0, fmt.Errorf("invalid %s value: must be non-negative", name)
+	}
+	return parsed, nil
+}
+
+// validatePageOverrideWindow verifies that explicitly supplied values can be
+// represented together with the shared default page window. Final validation
+// still occurs after embedded dorking modifiers are combined by the parser.
+func validatePageOverrideWindow(page search.PageOverride) error {
+	_, err := search.NormalizeObjectPageOptions(search.FunctionOptions{
+		Limit:  page.Limit,
+		Offset: page.Offset,
+	})
+	return err
+}
+
+// parsePaginationJSONFields reads limit/offset from a JSON object while
+// preserving field presence and rejecting null, non-integer, negative and
+// overflowing values.
+func parsePaginationJSONFields(body []byte) (search.PageOverride, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return search.PageOverride{}, newSearchRequestBadRequest("invalid JSON request body: %v", err)
+	}
+	if fields == nil {
+		return search.PageOverride{}, newSearchRequestBadRequest("invalid JSON request body: expected object")
+	}
+	var page search.PageOverride
+	for _, entry := range []struct {
+		name  string
+		value *int
+		set   *bool
+	}{
+		{name: "limit", value: &page.Limit, set: &page.LimitSet},
+		{name: "offset", value: &page.Offset, set: &page.OffsetSet},
+	} {
+		raw, ok := fields[entry.name]
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			return search.PageOverride{}, newSearchRequestBadRequest("invalid %s value: must be an integer", entry.name)
+		}
+		var parsed int
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return search.PageOverride{}, newSearchRequestBadRequest("invalid %s value: must be an integer", entry.name)
+		}
+		if parsed < 0 {
+			return search.PageOverride{}, newSearchRequestBadRequest("invalid %s value: must be non-negative", entry.name)
+		}
+		*entry.value = parsed
+		*entry.set = true
+	}
+	if err := validatePageOverrideWindow(page); err != nil {
+		return search.PageOverride{}, newSearchRequestBadRequest("%v", err)
+	}
+	return page, nil
+}
+
+type searchRequestBadRequestError struct {
+	err error
+}
+
+func (err searchRequestBadRequestError) Error() string {
+	return err.err.Error()
+}
+
+func (err searchRequestBadRequestError) Unwrap() error {
+	return err.err
+}
+
+func newSearchRequestBadRequest(format string, args ...interface{}) error {
+	return searchRequestBadRequestError{err: fmt.Errorf(format, args...)}
+}
+
+func isSearchRequestBadRequest(err error) bool {
+	var badRequest searchRequestBadRequestError
+	return errors.As(err, &badRequest) || errors.Is(err, search.ErrInvalidPagination)
+}
+
+func searchRequestErrorStatus(err error) int {
+	if isSearchRequestBadRequest(err) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+// extractSourceAddQueryOrBody extracts the source URL for the add-source
+// console endpoint. The GET value has already been decoded once by net/http;
+// an authoritative source URL must not be decoded again or have search
+// pagination parameters appended to it. POST keeps the shared body handling
+// unchanged.
+func extractSourceAddQueryOrBody(r *http.Request) (string, error) {
+	if r.Method == http.MethodPost {
+		return extractQueryOrBody(r)
+	}
+
+	query := r.URL.Query().Get("q")
+	if query == "" {
+		return "", fmt.Errorf("query parameter 'q' is required")
+	}
+
+	// Keep the historical validation errors for search-style pagination
+	// parameters without appending them to the source URL.
+	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
+		offset, err := strconv.Atoi(offsetStr)
+		if err != nil {
+			return "", fmt.Errorf("invalid offset value: must be an integer")
+		}
+		if offset < 0 {
+			return "", fmt.Errorf("invalid offset value: must be non-negative")
+		}
+	}
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		limit, err := strconv.Atoi(limitStr)
+		if err != nil {
+			return "", fmt.Errorf("invalid limit value: must be an integer")
+		}
+		if limit < 0 {
+			return "", fmt.Errorf("invalid limit value: must be non-negative")
+		}
+	}
+	return query, nil
 }
 
 // extractQueryOrBody extracts the query parameter for GET requests or the body for POST requests.

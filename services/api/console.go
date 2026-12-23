@@ -31,6 +31,7 @@ import (
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 	infoseeddiag "github.com/pzaino/thecrowler/v2/pkg/infoseed"
+	search "github.com/pzaino/thecrowler/v2/pkg/search"
 )
 
 var errInvalidSourceConfig = errors.New("invalid source configuration")
@@ -1109,9 +1110,16 @@ func removeSourceContext(ctx context.Context, tx *sql.Tx, sourceURL string) (Con
 //	  "message": "All Sources status",
 //	  "items": [...]
 //	}
+//
+// SourcesStatusResponse represents the console source-status collection envelope.
 type SourcesStatusResponse struct {
-	Message string         `json:"message"`
-	Items   []SourceStatus `json:"items"`
+	Message    string         `json:"message"`
+	Items      []SourceStatus `json:"items"`
+	Limit      int            `json:"limit"`
+	Offset     int            `json:"offset"`
+	Count      int            `json:"count"`
+	HasMore    bool           `json:"has_more"`
+	NextOffset *int           `json:"next_offset,omitempty"`
 }
 
 // SourceStatus represents one item in the "items" array.
@@ -1252,6 +1260,65 @@ func getAllURLStatusContext(ctx context.Context, db *cdb.Handler) (StatusRespons
 	results.Message = infoAllSourcesStatus
 	results.Items = sourceStatusRowsFromDB(statuses)
 	return results, nil
+}
+
+func performGetURLStatusPageContext(ctx context.Context, query string, qType int, db *cdb.Handler, opts search.FunctionOptions) (StatusResponse, error) {
+	if qType != getQuery {
+		return StatusResponse{Message: "Invalid request", Items: []StatusResponseRow{}}, nil
+	}
+	normalized, err := search.NormalizeObjectPageOptions(opts)
+	if err != nil {
+		return StatusResponse{Message: "Failed to get the status"}, err
+	}
+	page, err := cdb.GetSourceStatusByURLPageContext(ctx, db, query, normalized.Limit, normalized.Offset)
+	if err != nil {
+		return StatusResponse{Message: "Failed to get the status"}, err
+	}
+	return statusResponseFromPage(page, normalized, "Failed to get the status")
+}
+
+func performGetFilteredURLStatusPageContext(ctx context.Context, query string, qType int, db *cdb.Handler, opts search.FunctionOptions) (StatusResponse, error) {
+	if qType != getQuery {
+		return StatusResponse{Message: "Invalid request", Items: []StatusResponseRow{}}, nil
+	}
+	normalized, err := search.NormalizeObjectPageOptions(opts)
+	if err != nil {
+		return StatusResponse{Message: "Failed to get filtered statuses"}, err
+	}
+	page, err := cdb.ListSourceStatusesByURLFilterPageContext(ctx, db, query, normalized.Limit, normalized.Offset)
+	if err != nil {
+		return StatusResponse{Message: "Failed to get filtered statuses"}, err
+	}
+	return statusResponseFromPage(page, normalized, "Failed to get filtered statuses")
+}
+
+func performGetAllURLStatusPageContext(ctx context.Context, opts search.FunctionOptions, db *cdb.Handler) (StatusResponse, error) {
+	normalized, err := search.NormalizeObjectPageOptions(opts)
+	if err != nil {
+		return StatusResponse{Message: "Failed to get all statuses"}, err
+	}
+	page, err := cdb.ListSourceStatusesPageContext(ctx, db, normalized.Limit, normalized.Offset)
+	if err != nil {
+		return StatusResponse{Message: "Failed to get all statuses"}, err
+	}
+	return statusResponseFromPage(page, normalized, "Failed to get all statuses")
+}
+
+func statusResponseFromPage(page cdb.SourceStatusPage, opts search.FunctionOptions, initialMessage string) (StatusResponse, error) {
+	items := sourceStatusRowsFromDB(page.Rows)
+	nextOffset, err := pageNextOffset(opts.Offset, len(items), page.HasMore)
+	if err != nil {
+		return StatusResponse{Message: initialMessage, Items: []StatusResponseRow{}}, err
+	}
+	return StatusResponse{
+		Message:    infoAllSourcesStatus,
+		Items:      items,
+		Limit:      opts.Limit,
+		Offset:     opts.Offset,
+		Count:      len(items),
+		HasMore:    page.HasMore,
+		NextOffset: nextOffset,
+	}, nil
 }
 
 func sourceStatusRowsFromDB(rows []cdb.SourceStatusRow) []StatusResponseRow {

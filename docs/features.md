@@ -93,8 +93,8 @@ Release 2.0 introduced or substantially expanded several major areas:
 - **Per-Source Browser Setup Policy**: `crawler.browser_setup_policy` and `custom.crawler.browser_setup_policy` can retain a prepared browser session for a whole source collection. `on_session_start` runs generic setup once per live WebDriver session while preserving per-page User-Agent refresh, URL blocking, cookie policy, XHR collection and same-origin warm-up. `always` remains the historical default.
   - *Benefits*: Adapts sessions to site requirements and privacy constraints.
 
-- **Robots and Low-Noise Controls**: Includes opt-in robots.txt policy handling for browser-backed HTTP(S) sources, configurable request pacing, warm-up ramping, intervals, and delays.
-  - *Benefits*: Helps operators build respectful and predictable collection policies. The robots policy is retrieved through the leased VDI, matched locally and applied as a final crawl-target admission check; it is not a substitute for access control or a request-interception boundary.
+- **Robots and Low-Noise Controls**: Includes opt-in best-effort robots.txt policy handling for browser-backed HTTP(S) sources, configurable request pacing, warm-up ramping, intervals, and delays.
+  - *Benefits*: Helps operators build respectful and predictable collection policies. Valid acquired rules are retrieved through the leased VDI, matched locally and applied as a final crawl-target admission check. Missing, unreachable, corrupted or unusable policy documents are ignored so source collection continues. This is not a substitute for access control or a request-interception boundary.
 
 - **Per-Source Browser Proxies and Sticky Sessions**: `crawling_config.proxy` selects a source-specific downstream listener, and an effective VDI sticky decision can rotate a browser-backed source once at the start of each new crawl. A VDI may make its sticky profile the default by selecting its listener as the ordinary `proxy_url`, keep it as an opt-in standby, or let a source select a complete operator-approved profile through `custom.vdi`. A source may also replace a sticky default with a conventional or direct proxy for its own crawl. Modes are never inferred from port numbers, and ordinary sources perform no rotation unless their effective configuration selects sticky mode.
   - *Benefits*: Supports independent proxy listeners per source and a pinned sticky upstream identity for the whole source crawl without changing global VDI behavior or other sources. Source-supplied control parameters are bounded by an operator allowlist, so a source cannot exfiltrate an engine secret. Chrome/Chromium rotate through a disposable VDI-local browser and fall back to the engine-direct client only for eligible CDP failures; Firefox uses the direct client. See [Sticky sessions and per-source proxies](sticky-sessions.md).
@@ -154,8 +154,8 @@ See [Email source API payloads](api/email-sources.md) and [Email crawling archit
 - **High-Performance Search API**: Exposes indexed data through versioned General API search endpoints.
   - *Benefits*: Makes collected data available to applications, dashboards, analysts, agents, and integration pipelines.
 
-- **Advanced Query Syntax**: Supports field-oriented dorking, exact phrases, logical expressions, pagination, and content-aware queries.
-  - *Benefits*: Enables precise searches across large collections.
+- **Advanced Query Syntax**: Supports field-oriented dorking, exact phrases, logical expressions, pagination, and content-aware queries. API collection searches use bounded defaults, explicit client-controlled limits, deterministic ordering, accurate continuation metadata, and database-level pagination without arbitrary page-size ceilings.
+  - *Benefits*: Enables precise searches across large collections while keeping small responses efficient and allowing integrations to request larger result sets when needed.
 
 - **Specialized Search Views**: Includes searches for general pages, network information, HTTP information, screenshots, web objects, correlated sites, and collected data.
   - *Benefits*: Lets clients query the most relevant representation instead of parsing one generic response.
@@ -209,8 +209,10 @@ See [Email source API payloads](api/email-sources.md) and [Email crawling archit
 - **Page Event Collection**: Can collect browser and JavaScript page events for analysis and event generation.
   - *Benefits*: Helps identify callbacks, dynamic behavior, and security-relevant activity.
 
-- **Page Performance Metrics**: Can persist page-level performance measurements during crawling.
-  - *Benefits*: Supports content-performance analysis alongside the collected page data.
+- **Page Performance Metrics**: Can persist page-level performance measurements and browser network response events during crawling.
+  - *Benefits*: Supports content-performance analysis and downstream tooling such as OWASP AMASS alongside the collected page data.
+  - *Response status*: Each `Network.responseReceived` entry preserves its browser-native numeric `status` property (for example `404`) together with URL, status text, headers, timing, and security details. The deprecated `statusCode` compatibility alias is derived from the same value and cannot diverge from it. Missing or malformed status data remains unknown rather than being defaulted to HTTP 200.
+  - *Existing records*: Previously persisted records with a zero status are left untouched by this patch; affected sources obtain correctly collected response statuses when refreshed through subsequent crawling, and a database migration or global rewrite is not required.
 
 See [Using the `json_query` library plugin](plugins_api/UsingJSONQuery.md).
 

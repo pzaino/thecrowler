@@ -49,42 +49,53 @@ type SearchFunctionQuery struct {
 	Filters    string `json:"filters,omitempty" yaml:"filters,omitempty"`
 	Limit      int    `json:"limit,omitempty" yaml:"limit,omitempty"`
 	Offset     int    `json:"offset,omitempty" yaml:"offset,omitempty"`
+
+	limitSet  bool
+	offsetSet bool
 }
 
 type correlatedSourcesSearchQuery struct {
 	Domain string `json:"domain,omitempty" yaml:"domain,omitempty" desc:"Domain argument passed to find_correlated_sources_by_domain(domain TEXT)."`
-	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Zero means no explicit limit."`
-	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Number of rows to skip. Zero means no offset."`
+	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based row offset. Defaults to 0 and must be non-negative."`
 }
 
 type pagesSearchQuery struct {
 	Q      string `json:"q,omitempty" yaml:"q,omitempty" desc:"Query argument passed to search_pages(q TEXT, lang TEXT)."`
 	Lang   string `json:"lang,omitempty" yaml:"lang,omitempty" desc:"PostgreSQL text-search configuration passed to search_pages(q TEXT, lang TEXT). Defaults to english."`
-	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Zero means no explicit limit."`
-	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Number of rows to skip. Zero means no offset."`
+	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based row offset. Defaults to 0 and must be non-negative."`
 }
 
 type qSearchFunctionQuery struct {
 	Q      string `json:"q,omitempty" yaml:"q,omitempty" desc:"Query argument passed to the backing PostgreSQL search function."`
-	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Zero means no explicit limit."`
-	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Number of rows to skip. Zero means no offset."`
+	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based row offset. Defaults to 0 and must be non-negative."`
 }
 
 type fieldSearchFunctionQuery struct {
 	FieldName  string `json:"field_name,omitempty" yaml:"field_name,omitempty" desc:"field_name argument passed to the backing PostgreSQL search function."`
 	FieldValue string `json:"field_value,omitempty" yaml:"field_value,omitempty" desc:"field_value argument passed to the backing PostgreSQL search function."`
-	Limit      int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Zero means no explicit limit."`
-	Offset     int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Number of rows to skip. Zero means no offset."`
+	Limit      int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset     int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based row offset. Defaults to 0 and must be non-negative."`
 }
 
 type filtersSearchFunctionQuery struct {
 	Filters string `json:"filters,omitempty" yaml:"filters,omitempty" desc:"JSON object passed as the filters JSONB argument to the backing PostgreSQL search function."`
-	Limit   int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Zero means no explicit limit."`
-	Offset  int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Number of rows to skip. Zero means no offset."`
+	Limit   int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset  int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based row offset. Defaults to 0 and must be non-negative."`
 }
 
 type webObjectsBySourceIDQuery struct {
-	SourceID int64 `json:"source_id,omitempty" yaml:"source_id,omitempty" desc:"BIGINT source identifier used to retrieve all associated web objects."`
+	SourceID int64 `json:"source_id,omitempty" yaml:"source_id,omitempty" desc:"BIGINT source identifier used to retrieve associated web objects."`
+	Limit    int   `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum web-object associations to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset   int   `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Non-negative association offset."`
+}
+
+type webObjectsBySourceUIDQuery struct {
+	SourceUID string `json:"source_uid,omitempty" yaml:"source_uid,omitempty" desc:"Stable source identifier used to retrieve associated web objects."`
+	Limit     int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum web-object associations to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset    int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Non-negative association offset."`
 }
 
 type sourceUIDQuery struct {
@@ -92,11 +103,15 @@ type sourceUIDQuery struct {
 }
 
 type sourceNameQuery struct {
-	SourceName string `json:"source_name,omitempty" yaml:"source_name,omitempty" desc:"Source name used to find its stable identifier."`
+	SourceName string `json:"source_name,omitempty" yaml:"source_name,omitempty" desc:"Source name used to find stable source identifiers, matched case-insensitively."`
+	Limit      int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum source identifier matches to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset     int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based match offset. Defaults to 0 and must be non-negative."`
 }
 
 type sourceURLQuery struct {
-	SourceURL string `json:"source_url,omitempty" yaml:"source_url,omitempty" desc:"Source URL used to find its stable identifier."`
+	SourceURL string `json:"source_url,omitempty" yaml:"source_url,omitempty" desc:"Source URL used to find stable source identifiers, matched case-insensitively."`
+	Limit     int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum source identifier matches to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset    int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based match offset. Defaults to 0 and must be non-negative."`
 }
 
 // SearchFunctionResponse is the common response envelope for typed
@@ -108,11 +123,32 @@ type SearchFunctionResponse struct {
 		Template string `json:"template"`
 	} `json:"url"`
 	Queries struct {
-		Request []QueryRequest `json:"request"`
-		Limit   int            `json:"limit"`
-		Offset  int            `json:"offset"`
+		Request    []QueryRequest `json:"request"`
+		Limit      int            `json:"limit"`
+		Offset     int            `json:"offset"`
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items interface{} `json:"items"`
+}
+
+// searchFunctionResponse is the typed OpenAPI response envelope for search
+// functions whose item shape is known at registration time. Runtime handlers
+// keep returning SearchFunctionResponse; the JSON fields are identical.
+type searchFunctionResponse[T any] struct {
+	Kind string `json:"kind"`
+	URL  struct {
+		Type     string `json:"type"`
+		Template string `json:"template"`
+	} `json:"url"`
+	Queries struct {
+		Request    []QueryRequest `json:"request"`
+		Limit      int            `json:"limit"`
+		Offset     int            `json:"offset"`
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
+	} `json:"queries"`
+	Items []T `json:"items"`
 }
 
 type apiCorrelatedSourceSearchResult struct {
@@ -233,21 +269,42 @@ func isSearchFunctionBadRequest(err error) bool {
 	return errors.As(err, &badRequest)
 }
 
+// searchFunctionPage wraps a paginated result so the shared response helper can
+// report effective pagination metadata without changing the executor signature
+// of unrelated typed search-function endpoints.
+type searchFunctionPage struct {
+	Items   interface{}
+	Limit   int
+	Offset  int
+	HasMore bool
+}
+
+func makeSearchFunctionPage[T any](items []T, limit, offset int) searchFunctionPage {
+	if items == nil {
+		items = []T{}
+	}
+	hasMore := limit > 0 && len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	return searchFunctionPage{Items: items, Limit: limit, Offset: offset, HasMore: hasMore}
+}
+
 func searchCorrelatedSourcesByDomainHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "correlated_sources#search", "correlated_sources", "domain", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "correlated_sources#search", "correlated_sources", "domain", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		if strings.TrimSpace(query.Domain) == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'domain' is required")
 		}
-		results, err := search.FindCorrelatedSourcesByDomain(ctx, db, query.Domain, searchFunctionOptions(query))
+		results, err := search.FindCorrelatedSourcesByDomain(ctx, db, query.Domain, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapCorrelatedSourceResults(results), nil
+		return makeSearchFunctionPage(mapCorrelatedSourceResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchPagesFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "pages#search", "pages", "q", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "pages#search", "pages", "q", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		if strings.TrimSpace(query.Q) == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'q' is required")
 		}
@@ -255,43 +312,69 @@ func searchPagesFunctionHandler(w http.ResponseWriter, r *http.Request) {
 		if lang == "" {
 			lang = defaultSearchFunctionLanguage
 		}
-		results, err := search.SearchPages(ctx, db, query.Q, lang, searchFunctionOptions(query))
+		results, err := search.SearchPages(ctx, db, query.Q, lang, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapPageSearchResults(results), nil
+		return makeSearchFunctionPage(mapPageSearchResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchWebObjectsBySourceIDHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "webobjects_by_source#search", "webobjects_by_source", "source_id", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "webobjects_by_source#search", "webobjects_by_source", "source_id", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		if query.SourceID <= 0 {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_id' is required and must be a positive BIGINT")
 		}
-		results, err := performWebObjectSearchBySourceID(ctx, query.SourceID, db)
+		opts, err := normalizeWebObjectPageOptions(query.Limit, query.Offset)
 		if err != nil {
 			return nil, err
 		}
-		return results.Items, nil
+		results, err := performWebObjectSearchBySourceID(ctx, query.SourceID, db, opts)
+		if err != nil {
+			return nil, err
+		}
+		return searchFunctionPage{
+			Items:   results.Items,
+			Limit:   opts.Limit,
+			Offset:  opts.Offset,
+			HasMore: results.Queries.HasMore,
+		}, nil
 	})
 }
 
 func searchWebObjectsBySourceUIDHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "webobjects_by_source_uid#search", "webobjects_by_source_uid", "source_uid", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "webobjects_by_source_uid#search", "webobjects_by_source_uid", "source_uid", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		sourceUID := strings.TrimSpace(query.SourceUID)
 		if sourceUID == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_uid' is required")
 		}
-		results, err := performWebObjectSearchBySourceUID(ctx, sourceUID, db)
+		opts, err := normalizeWebObjectPageOptions(query.Limit, query.Offset)
 		if err != nil {
 			return nil, err
 		}
-		return results.Items, nil
+		results, err := performWebObjectSearchBySourceUID(ctx, sourceUID, db, opts)
+		if err != nil {
+			return nil, err
+		}
+		return searchFunctionPage{
+			Items:   results.Items,
+			Limit:   opts.Limit,
+			Offset:  opts.Offset,
+			HasMore: results.Queries.HasMore,
+		}, nil
 	})
 }
 
+func normalizeWebObjectPageOptions(limit, offset int) (search.FunctionOptions, error) {
+	opts, err := search.NormalizeObjectPageOptions(search.FunctionOptions{Limit: limit, Offset: offset})
+	if err != nil {
+		return search.FunctionOptions{}, newSearchFunctionBadRequest("%v", err)
+	}
+	return opts, nil
+}
+
 func searchSourceStatusByUIDHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "source_status_by_uid#search", "source_status_by_uid", "source_uid", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "source_status_by_uid#search", "source_status_by_uid", "source_uid", false, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		sourceUID := strings.TrimSpace(query.SourceUID)
 		if sourceUID == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_uid' is required")
@@ -305,100 +388,100 @@ func searchSourceStatusByUIDHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func searchSourceUIDByNameHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "source_uid_by_name#search", "source_uid_by_name", "source_name", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "source_uid_by_name#search", "source_uid_by_name", "source_name", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		name := strings.TrimSpace(query.SourceName)
 		if name == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_name' is required")
 		}
-		results, err := search.FindSourceUIDsByName(ctx, db, name)
+		results, err := search.FindSourceUIDsByName(ctx, db, name, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapSourceUIDResults(results), nil
+		return makeSearchFunctionPage(mapSourceUIDResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchSourceUIDByURLHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "source_uid_by_url#search", "source_uid_by_url", "source_url", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "source_uid_by_url#search", "source_uid_by_url", "source_url", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		sourceURL := strings.TrimSpace(query.SourceURL)
 		if sourceURL == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'source_url' is required")
 		}
-		results, err := search.FindSourceUIDsByURL(ctx, db, sourceURL)
+		results, err := search.FindSourceUIDsByURL(ctx, db, sourceURL, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapSourceUIDResults(results), nil
+		return makeSearchFunctionPage(mapSourceUIDResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchScrapedDataFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "scraped_data_function#search", "scraped_data", "q", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "scraped_data_function#search", "scraped_data", "q", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		if strings.TrimSpace(query.Q) == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'q' is required")
 		}
-		results, err := search.SearchScrapedDataFunction(ctx, db, query.Q, searchFunctionOptions(query))
+		results, err := search.SearchScrapedDataFunction(ctx, db, query.Q, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapScrapedDataSearchResults(results), nil
+		return makeSearchFunctionPage(mapScrapedDataSearchResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchScrapedDataFieldFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "scraped_data_field#search", "scraped_data_field", "field_name", executeScrapedDataFieldSearch)
+	handleSearchFunctionEndpoint(w, r, "scraped_data_field#search", "scraped_data_field", "field_name", true, executeScrapedDataFieldSearch)
 }
 
 func searchArtifactsFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "artifacts#search", "artifacts", "q", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "artifacts#search", "artifacts", "q", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		if strings.TrimSpace(query.Q) == "" {
 			return nil, newSearchFunctionBadRequest("query parameter 'q' is required")
 		}
-		results, err := search.SearchArtifacts(ctx, db, query.Q, searchFunctionOptions(query))
+		results, err := search.SearchArtifacts(ctx, db, query.Q, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapArtifactSearchResults(results), nil
+		return makeSearchFunctionPage(mapArtifactSearchResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchArtifactsFieldFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "artifacts_field#search", "artifacts_field", "field_name", executeArtifactFieldSearch)
+	handleSearchFunctionEndpoint(w, r, "artifacts_field#search", "artifacts_field", "field_name", true, executeArtifactFieldSearch)
 }
 
 func searchArtifactsFieldsFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "artifacts_fields#search", "artifacts_fields", "filters", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "artifacts_fields#search", "artifacts_fields", "filters", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		filters, err := searchFunctionFilters(query)
 		if err != nil {
 			return nil, err
 		}
-		results, err := search.SearchArtifactsFields(ctx, db, filters, searchFunctionOptions(query))
+		results, err := search.SearchArtifactsFields(ctx, db, filters, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapArtifactFieldsSearchResults(results), nil
+		return makeSearchFunctionPage(mapArtifactFieldsSearchResults(results), query.Limit, query.Offset), nil
 	})
 }
 
 func searchArtifactsByAttributeFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "artifacts_attribute#search", "artifacts_attribute", "field_name", executeArtifactAttributeSearch)
+	handleSearchFunctionEndpoint(w, r, "artifacts_attribute#search", "artifacts_attribute", "field_name", true, executeArtifactAttributeSearch)
 }
 
 func searchObjectsByAttributeFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "objects_attribute#search", "objects_attribute", "field_name", executeObjectAttributeSearch)
+	handleSearchFunctionEndpoint(w, r, "objects_attribute#search", "objects_attribute", "field_name", true, executeObjectAttributeSearch)
 }
 
 func searchObjectsByAttributesFunctionHandler(w http.ResponseWriter, r *http.Request) {
-	handleSearchFunctionEndpoint(w, r, "objects_attributes#search", "objects_attributes", "filters", func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
+	handleSearchFunctionEndpoint(w, r, "objects_attributes#search", "objects_attributes", "filters", true, func(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 		filters, err := searchFunctionFilters(query)
 		if err != nil {
 			return nil, err
 		}
-		results, err := search.SearchObjectsByAttributes(ctx, db, filters, searchFunctionOptions(query))
+		results, err := search.SearchObjectsByAttributes(ctx, db, filters, searchFunctionLookaheadOptions(query))
 		if err != nil {
 			return nil, err
 		}
-		return mapObjectAttributesSearchResults(results), nil
+		return makeSearchFunctionPage(mapObjectAttributesSearchResults(results), query.Limit, query.Offset), nil
 	})
 }
 
@@ -406,47 +489,47 @@ func executeScrapedDataFieldSearch(ctx context.Context, query SearchFunctionQuer
 	if err := requireFieldSearchParams(query); err != nil {
 		return nil, err
 	}
-	results, err := search.SearchScrapedDataField(ctx, db, query.FieldName, query.FieldValue, searchFunctionOptions(query))
+	results, err := search.SearchScrapedDataField(ctx, db, query.FieldName, query.FieldValue, searchFunctionLookaheadOptions(query))
 	if err != nil {
 		return nil, err
 	}
-	return mapScrapedDataSearchResults(results), nil
+	return makeSearchFunctionPage(mapScrapedDataSearchResults(results), query.Limit, query.Offset), nil
 }
 
 func executeArtifactFieldSearch(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 	if err := requireFieldSearchParams(query); err != nil {
 		return nil, err
 	}
-	results, err := search.SearchArtifactsField(ctx, db, query.FieldName, query.FieldValue, searchFunctionOptions(query))
+	results, err := search.SearchArtifactsField(ctx, db, query.FieldName, query.FieldValue, searchFunctionLookaheadOptions(query))
 	if err != nil {
 		return nil, err
 	}
-	return mapArtifactSearchResults(results), nil
+	return makeSearchFunctionPage(mapArtifactSearchResults(results), query.Limit, query.Offset), nil
 }
 
 func executeArtifactAttributeSearch(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 	if err := requireFieldSearchParams(query); err != nil {
 		return nil, err
 	}
-	results, err := search.SearchArtifactsByAttribute(ctx, db, query.FieldName, query.FieldValue, searchFunctionOptions(query))
+	results, err := search.SearchArtifactsByAttribute(ctx, db, query.FieldName, query.FieldValue, searchFunctionLookaheadOptions(query))
 	if err != nil {
 		return nil, err
 	}
-	return mapArtifactAttributeSearchResults(results), nil
+	return makeSearchFunctionPage(mapArtifactAttributeSearchResults(results), query.Limit, query.Offset), nil
 }
 
 func executeObjectAttributeSearch(ctx context.Context, query SearchFunctionQuery, db *cdb.Handler) (interface{}, error) {
 	if err := requireFieldSearchParams(query); err != nil {
 		return nil, err
 	}
-	results, err := search.SearchObjectsByAttribute(ctx, db, query.FieldName, query.FieldValue, searchFunctionOptions(query))
+	results, err := search.SearchObjectsByAttribute(ctx, db, query.FieldName, query.FieldValue, searchFunctionLookaheadOptions(query))
 	if err != nil {
 		return nil, err
 	}
-	return mapObjectAttributeSearchResults(results), nil
+	return makeSearchFunctionPage(mapObjectAttributeSearchResults(results), query.Limit, query.Offset), nil
 }
 
-func handleSearchFunctionEndpoint(w http.ResponseWriter, r *http.Request, kind, templateKind, searchParam string, executor searchFunctionExecutor) {
+func handleSearchFunctionEndpoint(w http.ResponseWriter, r *http.Request, kind, templateKind, searchParam string, paginationEnabled bool, executor searchFunctionExecutor) {
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -460,18 +543,42 @@ func handleSearchFunctionEndpoint(w http.ResponseWriter, r *http.Request, kind, 
 		return
 	}
 
+	if !paginationEnabled {
+		if query.limitSet || query.offsetSet {
+			totalErrors.Add(1)
+			handleErrorAndRespond(w, newSearchFunctionBadRequest("pagination parameters are not supported for %s", templateKind), nil, "Invalid search-function request: %v", http.StatusBadRequest, http.StatusOK)
+			return
+		}
+	} else {
+		opts, err := search.NormalizeObjectPageOptions(search.FunctionOptions{Limit: query.Limit, Offset: query.Offset})
+		if err != nil {
+			totalErrors.Add(1)
+			handleErrorAndRespond(w, newSearchFunctionBadRequest("%v", err), nil, "Invalid search-function request: %v", http.StatusBadRequest, http.StatusOK)
+			return
+		}
+		query.Limit, query.Offset = opts.Limit, opts.Offset
+	}
+
 	items, err := executor(r.Context(), query, &dbHandler)
 	if err != nil {
 		totalErrors.Add(1)
 		errCode := http.StatusInternalServerError
-		if isSearchFunctionBadRequest(err) {
+		if isSearchFunctionBadRequest(err) || errors.Is(err, search.ErrInvalidPagination) {
 			errCode = http.StatusBadRequest
 		}
 		handleErrorAndRespond(w, err, nil, "Error performing search-function request: %v", errCode, http.StatusOK)
 		return
 	}
 
-	response := newSearchFunctionResponse(kind, templateKind, r.Method, query, searchParam, items)
+	var page *searchFunctionPage
+	if paged, ok := items.(searchFunctionPage); ok {
+		items = paged.Items
+		page = &paged
+	} else if paged, ok := items.(*searchFunctionPage); ok && paged != nil {
+		items = paged.Items
+		page = paged
+	}
+	response := newSearchFunctionResponseWithPage(kind, templateKind, r.Method, query, searchParam, items, page)
 	totalSuccess.Add(1)
 	handleErrorAndRespond(w, nil, response, "", http.StatusInternalServerError, http.StatusOK)
 }
@@ -479,10 +586,20 @@ func handleSearchFunctionEndpoint(w http.ResponseWriter, r *http.Request, kind, 
 func parseSearchFunctionQuery(r *http.Request) (SearchFunctionQuery, error) {
 	var query SearchFunctionQuery
 	if r.Method == http.MethodPost {
-		if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+		body, err := readAPIRequestBody(r)
+		if err != nil {
+			return query, err
+		}
+		if err := json.Unmarshal(body, &query); err != nil {
 			return query, fmt.Errorf("invalid JSON request body: %w", err)
 		}
-		return validateSearchFunctionPagination(query)
+		page, err := parsePaginationJSONFields(body)
+		if err != nil {
+			return query, err
+		}
+		query.Limit, query.Offset = page.Limit, page.Offset
+		query.limitSet, query.offsetSet = page.LimitSet, page.OffsetSet
+		return query, nil
 	}
 
 	values := r.URL.Query()
@@ -504,15 +621,12 @@ func parseSearchFunctionQuery(r *http.Request) (SearchFunctionQuery, error) {
 	query.FieldValue = values.Get("field_value")
 	query.Filters = values.Get("filters")
 
-	var err error
-	query.Limit, err = parseOptionalNonNegativeInt(values.Get("limit"), "limit")
+	page, err := parsePaginationQueryValues(values)
 	if err != nil {
 		return query, err
 	}
-	query.Offset, err = parseOptionalNonNegativeInt(values.Get("offset"), "offset")
-	if err != nil {
-		return query, err
-	}
+	query.Limit, query.Offset = page.Limit, page.Offset
+	query.limitSet, query.offsetSet = page.LimitSet, page.OffsetSet
 	return query, nil
 }
 
@@ -541,6 +655,10 @@ func searchFunctionOptions(query SearchFunctionQuery) search.FunctionOptions {
 	return search.FunctionOptions{Limit: query.Limit, Offset: query.Offset}
 }
 
+func searchFunctionLookaheadOptions(query SearchFunctionQuery) search.FunctionOptions {
+	return search.FunctionOptions{Limit: query.Limit + 1, Offset: query.Offset}
+}
+
 func requireFieldSearchParams(query SearchFunctionQuery) error {
 	if strings.TrimSpace(query.FieldName) == "" {
 		return newSearchFunctionBadRequest("query parameter 'field_name' is required")
@@ -566,19 +684,65 @@ func searchFunctionFilters(query SearchFunctionQuery) (map[string]string, error)
 	return filters, nil
 }
 
+type searchFunctionTemplateSpec struct {
+	selectors []string
+	paginated bool
+}
+
+var searchFunctionTemplateSpecs = map[string]searchFunctionTemplateSpec{
+	"correlated_sources":       {selectors: []string{"domain"}, paginated: true},
+	"pages":                    {selectors: []string{"q", "lang"}, paginated: true},
+	"webobjects_by_source":     {selectors: []string{"source_id"}, paginated: true},
+	"webobjects_by_source_uid": {selectors: []string{"source_uid"}, paginated: true},
+	"source_status_by_uid":     {selectors: []string{"source_uid"}, paginated: false},
+	"source_uid_by_name":       {selectors: []string{"source_name"}, paginated: true},
+	"source_uid_by_url":        {selectors: []string{"source_url"}, paginated: true},
+	"scraped_data":             {selectors: []string{"q"}, paginated: true},
+	"scraped_data_field":       {selectors: []string{"field_name", "field_value"}, paginated: true},
+	"artifacts":                {selectors: []string{"q"}, paginated: true},
+	"artifacts_field":          {selectors: []string{"field_name", "field_value"}, paginated: true},
+	"artifacts_fields":         {selectors: []string{"filters"}, paginated: true},
+	"artifacts_attribute":      {selectors: []string{"field_name", "field_value"}, paginated: true},
+	"objects_attribute":        {selectors: []string{"field_name", "field_value"}, paginated: true},
+	"objects_attributes":       {selectors: []string{"filters"}, paginated: true},
+}
+
 func newSearchFunctionResponse(kind, templateKind, method string, query SearchFunctionQuery, searchParam string, items interface{}) SearchFunctionResponse {
+	return newSearchFunctionResponseWithPage(kind, templateKind, method, query, searchParam, items, nil)
+}
+
+func newSearchFunctionResponseWithPage(kind, templateKind, method string, query SearchFunctionQuery, searchParam string, items interface{}, page *searchFunctionPage) SearchFunctionResponse {
 	count := searchFunctionItemCount(items)
+	effectiveLimit := query.Limit
+	effectiveOffset := query.Offset
+	hasMore := false
+	if page != nil {
+		effectiveLimit = page.Limit
+		effectiveOffset = page.Offset
+		hasMore = page.HasMore
+	}
 	response := SearchFunctionResponse{Kind: kind, Items: items}
 	response.URL.Type = jsonResponse
-	response.URL.Template = GetQueryTemplate(templateKind, "v1/search", method)
-	response.Queries.Limit = query.Limit
-	response.Queries.Offset = query.Offset
+	spec, ok := searchFunctionTemplateSpecs[templateKind]
+	if ok {
+		response.URL.Template = GetSearchQueryTemplate(templateKind, spec.selectors, spec.paginated, method)
+	} else {
+		response.URL.Template = GetQueryTemplate(templateKind, "v1/search", method)
+	}
+	response.Queries.Limit = effectiveLimit
+	response.Queries.Offset = effectiveOffset
+	response.Queries.HasMore = hasMore
+	if hasMore {
+		if nextOffset, err := search.NextPageOffset(effectiveOffset, count); err == nil {
+			response.Queries.NextOffset = &nextOffset
+		}
+	}
 	response.Queries.Request = []QueryRequest{{
 		Title:          "search",
 		TotalResults:   count,
 		SearchTerms:    searchFunctionSearchTerms(query, searchParam),
 		Count:          count,
-		StartIndex:     query.Offset,
+		StartIndex:     effectiveOffset,
 		InputEncoding:  "utf8",
 		OutputEncoding: "utf8",
 		Safe:           "off",
@@ -628,6 +792,13 @@ func searchFunctionItemCount(items interface{}) int {
 		return len(value)
 	case []WebObjectRow:
 		return len(value)
+	case searchFunctionPage:
+		return searchFunctionItemCount(value.Items)
+	case *searchFunctionPage:
+		if value == nil {
+			return 0
+		}
+		return searchFunctionItemCount(value.Items)
 	case []StatusResponseRow:
 		return len(value)
 	case []apiSourceUIDResult:
@@ -797,7 +968,13 @@ func nullTimePtr(value sql.NullTime) *time.Time {
 }
 
 func registerSearchFunctionRoute(path string, handler http.HandlerFunc, description string, querySchema interface{}) {
+	registerSearchFunctionRouteWithResponse(path, handler, description, querySchema, SearchFunctionResponse{})
+}
+
+func registerSearchFunctionRouteWithResponse(path string, handler http.HandlerFunc, description string, querySchema, responseSchema interface{}) {
 	tags_none := []string{}
 	http.Handle(path, withPublicMiddlewares(handler))
-	cmn.RegisterAPIRoute(path, []string{"GET"}, description, tags_none, false, false, 200, nil, querySchema, SearchFunctionResponse{})
+	// Every typed search-function handler parses GET query parameters and
+	// structured JSON POST bodies with the same public schema.
+	cmn.RegisterAPIRoute(path, []string{"GET", "POST"}, description, tags_none, false, false, 200, querySchema, querySchema, responseSchema)
 }

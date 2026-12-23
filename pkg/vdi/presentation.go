@@ -205,10 +205,11 @@ type LaunchOptionsSummary struct {
 // cannot yet establish, with the technical reason each is not surfaced — so a
 // consumer neither invents the value nor silently drops the requirement.
 type DiagnosticGaps struct {
-	// ProxyProvenance attributes the effective proxy to the configuration layer
-	// that supplied it: source, custom_vdi, vdi_default, no_proxy (a layer forced
-	// a direct connection) or none (no proxy layered). It is the one
-	// effective-setting-ownership fact derivable at the emit.
+	// ProxyProvenance attributes the effective proxy to the configuration
+	// resolver's ProxySource value: crawling_config.proxy, source.proxy_url,
+	// custom.vdi.proxy_url, vdi.proxy_url, vdi.sticky_session.proxy_url,
+	// no_proxy (an explicit direct decision) or direct (no proxy configured).
+	// It is the one effective-setting-ownership fact derivable at the emit.
 	ProxyProvenance string `json:"proxy_provenance,omitempty"`
 	// Notes lists the remaining requirements the current emit cannot derive, each
 	// a stable "key: reason" string documenting why the value is unavailable so a
@@ -334,8 +335,9 @@ type PresentationInput struct {
 	// identity script ("new_document_session" when CDP-applied, else
 	// "not_applied"); a structural fact, not an observation.
 	IdentityScriptScope string
-	// ProxyProvenance attributes the effective proxy to its config layer; the
-	// caller derives it via proxyProvenanceLayer. "" leaves it unattributed.
+	// ProxyProvenance attributes the effective proxy to the configuration
+	// resolver's ProxySource value (for example "crawling_config.proxy",
+	// "vdi.proxy_url", "no_proxy" or "direct"). "" leaves it unattributed.
 	ProxyProvenance string
 	// DiagnosticGapNotes documents the requirements not derivable at this emit
 	// (each a "key: reason" string); an empty slice emits no gaps.
@@ -498,39 +500,6 @@ func buildDiagnosticGaps(proxyProvenance string, notes []string) *DiagnosticGaps
 		copy(g.Notes, notes)
 	}
 	return g
-}
-
-// proxyProvenanceLayer attributes the effective proxy to the configuration layer
-// that supplied it, reproducing the exact precedence of effectiveSessionProxy:
-// the top-level source wins when present (a "no_proxy" source forces a direct
-// connection and overrides the lower layers); otherwise the merged custom.vdi
-// override applies; otherwise the VDI default. It returns "source", "custom_vdi",
-// "vdi_default", "no_proxy" (a layer forced a direct connection) or "none" (no
-// proxy layered). Because effectiveSessionProxy composes the effective value from
-// exactly one of these layers, the effective never fails to reconcile. It is a
-// pure best-effort diagnostic attribution, not a security boundary, and is tested
-// against effectiveSessionProxy.
-func proxyProvenanceLayer(sourceProxy string, sourceOK bool, customProxy, effective string) string {
-	trim := func(s string) string { return strings.TrimSpace(s) }
-	// The top-level source wins when it supplies a value or a no_proxy sentinel.
-	if sourceOK {
-		if sw := trim(sourceProxy); sw == "no_proxy" {
-			return "no_proxy"
-		} else if sw != "" {
-			return "source"
-		}
-	}
-	// Otherwise the composed base is the custom.vdi override, a forced direct
-	// connection, or the VDI default.
-	if cw := trim(customProxy); cw == "no_proxy" {
-		return "no_proxy"
-	} else if cw != "" {
-		return "custom_vdi"
-	}
-	if trim(effective) == "" {
-		return "none"
-	}
-	return "vdi_default"
 }
 
 // observeFromMap turns a getBrowserConfiguration map into an

@@ -670,7 +670,7 @@ func initAPIv1() {
 	cmn.RegisterAPIRoute(baseAPI+"schedule", []string{"POST"}, "Schedule a new event", tagsNone, false, false, 201, ScheduleEventRequest{}, nil, EventScheduleResponse{})
 
 	http.Handle(baseAPI+"status", checkEventWithMiddlewares)
-	cmn.RegisterAPIRoute(baseAPI+"status", []string{"GET"}, "Check the status of an event by its ID", tagsNone, false, false, 200, nil, cmn.StdAPIQuery{}, []cdb.Event{})
+	cmn.RegisterAPIRoute(baseAPI+"status", []string{"GET"}, "Check the status of an event by its ID", tagsNone, false, false, 200, nil, eventStatusQuery{}, []cdb.Event{})
 
 	http.Handle(baseAPI+"update", updateEventWithMiddlewares)
 	cmn.RegisterAPIRoute(baseAPI+"update", []string{"POST"}, "Update an existing event by its ID", tagsNone, false, false, 204, cdb.Event{}, nil, EventUpdateResponse{})
@@ -1057,6 +1057,11 @@ func scheduleEventHandler(w http.ResponseWriter, r *http.Request) {
 // APIEventREquest is the struct for the request of event removal
 type APIEventREquest struct {
 	EventID string `json:"event_id"`
+}
+
+// eventStatusQuery documents the singular event status lookup selector.
+type eventStatusQuery struct {
+	EventID string `json:"event_id" yaml:"event_id" required:"true" desc:"Event identifier (event_sha256) to look up. This is a singular lookup and has no pagination parameters."`
 }
 
 func removeEventHandler(w http.ResponseWriter, r *http.Request) {

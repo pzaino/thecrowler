@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	httpi "github.com/pzaino/thecrowler/v2/pkg/httpinfo"
@@ -300,8 +301,13 @@ type informationSeedEnableRequest struct {
 
 // StatusResponse represents the structure of the status response
 type StatusResponse struct {
-	Message string              `json:"message"`
-	Items   []StatusResponseRow `json:"items"`
+	Message    string              `json:"message"`
+	Items      []StatusResponseRow `json:"items"`
+	Limit      int                 `json:"limit"`
+	Offset     int                 `json:"offset"`
+	Count      int                 `json:"count"`
+	HasMore    bool                `json:"has_more"`
+	NextOffset *int                `json:"next_offset,omitempty"`
 }
 
 // StatusResponseRow represents the structure of the status response row
@@ -393,6 +399,17 @@ type addSourceRequest struct {
 	Config      SourceConfigRequest `json:"config,omitempty"`
 }
 
+// SearchResultItem represents one general search result row.
+type SearchResultItem struct {
+	SourceUID string `json:"source_uid"`
+	Title     string `json:"title"`   // Title of the page
+	Link      string `json:"link"`    // URL of the page
+	Summary   string `json:"summary"` // Summary of the page
+	DocType   string `json:"type"`    // Type of the document (e.g., "text/html")
+	Lang      string `json:"lang"`    // Language of the document (e.g., "en")
+	Snippet   string `json:"snippet"` // Snippet of the page
+}
+
 // SearchResult represents the structure of the search result
 // returned by the search engine. It designed to be similar
 // to the one returned by Google.
@@ -403,20 +420,14 @@ type SearchResult struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
-	Items []struct {
-		SourceUID string `json:"source_uid"`
-		Title     string `json:"title"`   // Title of the page
-		Link      string `json:"link"`    // URL of the page
-		Summary   string `json:"summary"` // Summary of the page
-		DocType   string `json:"type"`    // Type of the document (e.g., "text/html")
-		Lang      string `json:"lang"`    // Language of the document (e.g., "en")
-		Snippet   string `json:"snippet"` // Snippet of the page
-	} `json:"items"` // List of results
+	Items []SearchResultItem `json:"items"` // List of results
 }
 
 // APIResponse represents a closer approximation to the Google Search API response structure.
@@ -428,10 +439,12 @@ type APIResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []struct {
 		Kind        string `json:"kind"`           // Type of the search result, e.g., "customsearch#result"
@@ -471,19 +484,51 @@ type QueryRequest struct {
 	Cx             string `json:"cx"`             // Custom search engine ID
 }
 
+// generalSearchRequest represents the structured JSON body accepted by the
+// general search endpoint. Raw dorking expressions remain supported for legacy
+// POST clients.
+type generalSearchRequest struct {
+	Q      string `json:"q" required:"true" desc:"CROWler search expression, including supported dorking operators."`
+	Limit  int    `json:"limit,omitempty" desc:"Maximum number of results to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int    `json:"offset,omitempty" desc:"Zero-based result offset. Defaults to 0 and must be non-negative."`
+}
+
+// titleSearchRequest is the legacy POST request shape for NetInfo and
+// HTTPInfo searches. The selector field remains "title" for compatibility.
+type titleSearchRequest struct {
+	Title  string `json:"title" required:"true" desc:"Page title/URL search expression used by the legacy object search."`
+	Limit  int    `json:"limit,omitempty" desc:"Maximum number of results to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int    `json:"offset,omitempty" desc:"Zero-based result offset. Defaults to 0 and must be non-negative."`
+}
+
+// sourceStatusQuery documents the console status lookup and URL-filter query.
+type sourceStatusQuery struct {
+	Q      string `json:"q" required:"true" desc:"Literal source URL for the single lookup or URL fragment for the filtered lookup. Pagination parameters are parsed separately and are never appended to this value."`
+	Limit  int    `json:"limit,omitempty" desc:"Maximum number of status rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int    `json:"offset,omitempty" desc:"Zero-based status-row offset. Defaults to 0 and must be non-negative."`
+}
+
+// sourceStatusListQuery documents the collection-only status list query.
+type sourceStatusListQuery struct {
+	Limit  int `json:"limit,omitempty" desc:"Maximum number of status rows to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum."`
+	Offset int `json:"offset,omitempty" desc:"Zero-based status-row offset. Defaults to 0 and must be non-negative."`
+}
+
 // ScreenshotRequest represents the structure of the screenshot request POST
 type ScreenshotRequest struct {
 	URL        string `json:"url"`
 	Resolution string `json:"resolution,omitempty"`
 	FullPage   bool   `json:"fullPage,omitempty"`
 	Delay      int    `json:"delay,omitempty"`
+	Limit      int    `json:"limit,omitempty" desc:"Maximum number of screenshot rows to return. Defaults to 10; zero uses the default."`
+	Offset     int    `json:"offset,omitempty" desc:"Zero-based screenshot-row offset. Defaults to 0 and must be non-negative."`
 	Auth       struct {
 		Type string `json:"type,omitempty"`
 	} `json:"auth,omitempty"`
 }
 
-// ScreenshotResponse represents the structure of the screenshot response
-type ScreenshotResponse struct {
+// ScreenshotRow represents one selected screenshot row.
+type ScreenshotRow struct {
 	SourceUID     string `json:"source_uid"`
 	Link          string `json:"screenshot_link"`
 	CreatedAt     string `json:"created_at"`
@@ -493,8 +538,60 @@ type ScreenshotResponse struct {
 	Width         int    `json:"width"`
 	Height        int    `json:"height"`
 	ByteSize      int    `json:"byte_size"`
-	Limit         int    `json:"limit"`  // Limit of results
-	Offset        int    `json:"offset"` // Offset of results
+}
+
+// ScreenshotResponse represents the structure of the screenshot response.
+// Items contains every selected screenshot row. The legacy top-level
+// screenshot fields mirror the first item on the current page (or zero values
+// on an empty page) so existing single-result consumers keep working.
+type ScreenshotResponse struct {
+	Kind string `json:"kind,omitempty"`
+	URL  struct {
+		Type     string `json:"type"`
+		Template string `json:"template"`
+	} `json:"url,omitempty"`
+	Queries struct {
+		Request    []QueryRequest `json:"request"`
+		NextPage   []QueryRequest `json:"nextPage"`
+		Limit      int            `json:"limit"`
+		Offset     int            `json:"offset"`
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
+	} `json:"queries,omitempty"`
+	// Legacy compatibility fields mirror Items[0].
+	SourceUID     string          `json:"source_uid"`
+	Link          string          `json:"screenshot_link"`
+	CreatedAt     string          `json:"created_at"`
+	LastUpdatedAt string          `json:"updated_at"`
+	Type          string          `json:"type"`
+	Format        string          `json:"format"`
+	Width         int             `json:"width"`
+	Height        int             `json:"height"`
+	ByteSize      int             `json:"byte_size"`
+	Limit         int             `json:"limit"`  // Effective limit of results
+	Offset        int             `json:"offset"` // Effective offset of results
+	Count         int             `json:"count"`
+	HasMore       bool            `json:"has_more"`
+	NextOffset    *int            `json:"next_offset,omitempty"`
+	Items         []ScreenshotRow `json:"items"`
+}
+
+// IsEmpty returns true when no screenshot rows were selected.
+func (r *ScreenshotResponse) IsEmpty() bool {
+	return len(r.Items) == 0
+}
+
+// SetHeaderFields sets the screenshot response envelope fields.
+func (r *ScreenshotResponse) SetHeaderFields(kind, urlType, urlTemplate string, requests []QueryRequest) {
+	r.Kind = kind
+	r.URL.Type = urlType
+	r.URL.Template = urlTemplate
+	r.Queries.Request = requests
+}
+
+// Populate replaces the screenshot items from JSON data.
+func (r *ScreenshotResponse) Populate(data []byte) error {
+	return json.Unmarshal(data, &r.Items)
 }
 
 // NetInfoRow represents the structure of the network information response
@@ -513,10 +610,12 @@ type NetInfoResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []NetInfoRow `json:"items"`
 }
@@ -541,19 +640,21 @@ type HTTPInfoResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []HTTPInfoRow `json:"items"`
 }
 
 // WebObjectRequest represents the structure of the WebObject request POST
 type WebObjectRequest struct {
-	URL    string `json:"url"`
-	Limit  int    `json:"limit,omitempty"`
-	Offset int    `json:"offset,omitempty"`
+	URL    string `json:"url" required:"true"`
+	Limit  int    `json:"limit,omitempty" desc:"Maximum number of web-object rows to return. Defaults to 10; zero uses the default."`
+	Offset int    `json:"offset,omitempty" desc:"Zero-based web-object row offset. Defaults to 0 and must be non-negative."`
 }
 
 // WebObjectResponse represents the structure of the WebObject response
@@ -564,10 +665,12 @@ type WebObjectResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []WebObjectRow `json:"items"`
 }
@@ -575,6 +678,7 @@ type WebObjectResponse struct {
 // WebObjectRow represents the structure of the WebObject response
 type WebObjectRow struct {
 	SourceUID     string          `json:"source_uid"`
+	PageURL       string          `json:"page_url,omitempty"`
 	CreatedAt     string          `json:"created_at"`
 	LastUpdatedAt string          `json:"last_updated_at"`
 	ObjectLink    string          `json:"link"`
@@ -587,7 +691,9 @@ type WebObjectRow struct {
 
 // CorrelatedSitesRequest represents the structure of the Correlated Sites request POST
 type CorrelatedSitesRequest struct {
-	URL string `json:"url"`
+	URL    string `json:"url" required:"true"`
+	Limit  int    `json:"limit,omitempty" desc:"Maximum number of correlated-site rows to return. Defaults to 10; zero uses the default."`
+	Offset int    `json:"offset,omitempty" desc:"Zero-based correlated-site row offset. Defaults to 0 and must be non-negative."`
 }
 
 // CorrelatedSitesResponse represents the structure of the correlated sites response
@@ -598,10 +704,12 @@ type CorrelatedSitesResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []CorrelatedSitesRow `json:"items"`
 }
@@ -617,7 +725,9 @@ type CorrelatedSitesRow struct {
 
 // ScrapedDataRequest represents the structure of the Correlated Sites request POST
 type ScrapedDataRequest struct {
-	URL string `json:"url"`
+	URL    string `json:"url" required:"true"`
+	Limit  int    `json:"limit,omitempty" desc:"Maximum number of collected-data rows to return. Defaults to 10; zero uses the default."`
+	Offset int    `json:"offset,omitempty" desc:"Zero-based collected-data row offset. Defaults to 0 and must be non-negative."`
 }
 
 // ScrapedDataResponse represents the structure of the correlated sites response
@@ -628,10 +738,12 @@ type ScrapedDataResponse struct {
 		Template string `json:"template"` // URL template for requests
 	} `json:"url"`
 	Queries struct {
-		Request  []QueryRequest `json:"request"`  // The request that was made
-		NextPage []QueryRequest `json:"nextPage"` // Information for the next page of results
-		Limit    int            `json:"limit"`    // Limit of results
-		Offset   int            `json:"offset"`   // Offset of results
+		Request    []QueryRequest `json:"request"`  // The request that was made
+		NextPage   []QueryRequest `json:"nextPage"` // Information for the next page of results
+		Limit      int            `json:"limit"`    // Effective limit of results
+		Offset     int            `json:"offset"`   // Effective offset of results
+		HasMore    bool           `json:"has_more"`
+		NextOffset *int           `json:"next_offset,omitempty"`
 	} `json:"queries"`
 	Items []ScrapedDataRow `json:"items"`
 }
@@ -802,14 +914,58 @@ func (r *SearchResult) Populate(data []byte) error {
 	return nil
 }
 
-// GetQueryTemplate returns the query template for the given kind, version, and method
+// GetQueryTemplate returns the collection query template for the given kind,
+// version, and method. GET templates include the selector and pagination
+// placeholders; POST templates identify the endpoint path only.
 func GetQueryTemplate(kind string, version string, method string) string {
-	if method == "GET" {
-		return fmt.Sprintf("%s http(s)://%s/%s/%s?q={q}", method, config.API.Host+":"+strconv.Itoa(config.API.Port), version, kind)
-	}
+	return GetCollectionQueryTemplate(kind, version, method, "q", true)
+}
 
-	// return the template for POST requests
-	return fmt.Sprintf("%s http(s)://%s/%s/%s", method, config.API.Host+":"+strconv.Itoa(config.API.Port), version, kind)
+// GetCollectionQueryTemplate builds a query template using the actual endpoint
+// path and its typed selector(s). Pagination placeholders are included only
+// for paginated collection endpoints.
+func GetCollectionQueryTemplate(kind string, version string, method string, selector string, paginated bool) string {
+	base := fmt.Sprintf("%s http(s)://%s/%s/%s", method, config.API.Host+":"+strconv.Itoa(config.API.Port), version, kind)
+	if method == "GET" {
+		params := make([]string, 0, 3)
+		if strings.TrimSpace(selector) != "" {
+			params = append(params, selector+"={"+selector+"}")
+		}
+		if paginated {
+			params = append(params, "limit={limit}", "offset={offset}")
+		}
+		if len(params) > 0 {
+			return base + "?" + strings.Join(params, "&")
+		}
+	}
+	return base
+}
+
+// GetSearchQueryTemplate builds the GET template for a typed search-function
+// endpoint using its actual registered selectors and pagination parameters.
+func GetSearchQueryTemplate(kind string, selectors []string, paginated bool, method string) string {
+	base := fmt.Sprintf("%s http(s)://%s/v1/search/%s", method, config.API.Host+":"+strconv.Itoa(config.API.Port), kind)
+	if method != "GET" {
+		return base
+	}
+	params := make([]string, 0, len(selectors)+2)
+	for _, selector := range selectors {
+		params = append(params, selector+"={"+selector+"}")
+	}
+	if paginated {
+		params = append(params, "limit={limit}", "offset={offset}")
+	}
+	if len(params) == 0 {
+		return base
+	}
+	return base + "?" + strings.Join(params, "&")
+}
+
+// GetSourceWebObjectQueryTemplate returns the GET template for the source web
+// object endpoints using their required source selector and effective
+// pagination parameters instead of the generic q placeholder.
+func GetSourceWebObjectQueryTemplate(kind, selector, method string) string {
+	return GetSearchQueryTemplate(kind, []string{selector}, true, method)
 }
 
 // Enum for qType (query type)

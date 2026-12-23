@@ -134,10 +134,17 @@ type OpenAPIOptions struct {
 
 // StdAPIQuery represents a standard query structure that can be used for API endpoints
 // that support querying with pagination.
+// General search request schema: clients may send a structured JSON body
+// with q, limit and offset; legacy raw dorking-expression POST bodies remain
+// accepted. GET requires q; limit is defaulted to 10 (zero uses the default)
+// and offset defaults to 0. Explicit positive limits are honoured without an
+// arbitrary maximum. Negative, malformed, overflowing or non-representable
+// values return HTTP 400. Pagination is applied by the database using bound
+// LIMIT/OFFSET parameters.
 type StdAPIQuery struct {
-	Q      string `json:"q" yaml:"q" desc:"Search query string, e.g. to filter results based on certain criteria. criteria can be expressed as a simple keyword, or as a dorking format, for example q=title:example (to search for items with 'example' in the title) or even more complex queries like q=title:Harry||Potter&summary:\"a magic story\"."`
-	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of results to return. e.g. limit=10 will return at most 10 results. If not specified, the default is typically 20 or 100 depending on the API design."`
-	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Pagination offset. e.g. offset=20 will skip the first 20 results and return results starting from the 21st item. This is used in conjunction with limit for paginated results."`
+	Q      string `json:"q" required:"true" yaml:"q" desc:"Search query string, e.g. to filter results based on certain criteria. criteria can be expressed as a simple keyword, or as a dorking format, for example q=title:example (to search for items with 'example' in the title) or even more complex queries like q=title:Harry||Potter&summary:\"a magic story\"."`
+	Limit  int    `json:"limit,omitempty" yaml:"limit,omitempty" desc:"Maximum number of results to return. Defaults to 10; zero uses the default. Positive values are honoured without an arbitrary maximum. Negative, malformed, overflowing or non-representable values return HTTP 400."`
+	Offset int    `json:"offset,omitempty" yaml:"offset,omitempty" desc:"Zero-based pagination offset. Defaults to 0; positive values skip that many matching results. Negative, malformed, overflowing or non-representable values return HTTP 400."`
 }
 
 // StdAPIError represents a standard error response structure for API endpoints, including an error code, a short error message, and a more detailed message that can provide additional context about the error.

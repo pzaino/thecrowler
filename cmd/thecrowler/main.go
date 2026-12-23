@@ -67,6 +67,8 @@ type PipelineStatusReport struct {
 	VDIID           string           `json:"vdi_id"`
 	ContextID       string           `json:"context_id"`
 	PipelineStatus  string           `json:"pipeline_status"`
+	PipelineStage   string           `json:"pipeline_stage"`
+	VDIState        string           `json:"vdi_state"`
 	CrawlingStatus  string           `json:"crawling_status"`
 	NetInfoStatus   string           `json:"netinfo_status"`
 	HTTPInfoStatus  string           `json:"httpinfo_status"`
@@ -99,6 +101,8 @@ var (
 	dbHandler cdb.Handler
 	// Global Pipeline Status (read only!!!!!)
 	sysPipelineStatus *[]crowler.Status
+	// Global VDI pool pointer for read-only status/metrics snapshots.
+	sysVDIPool atomic.Pointer[vdi.Pool]
 )
 
 // WorkBlock is a struct that holds all the necessary information to instantiate a new
@@ -119,6 +123,121 @@ type WorkBlock struct {
 	RulesEngine    *rules.RuleEngine
 	PipelineStatus *[]crowler.Status
 	Config         *cfg.Config
+
+	// ctx bounds acquisition/shutdown work for this batch. Nil uses Background.
+	ctx context.Context
+	// vdiBlocked is set once the eligible pool cannot make progress (all
+	// quarantined/disabled/unconfigured). Pipeline workers stop consuming
+	// additional claimed sources instead of hot-looping or leaking them.
+	vdiBlocked       atomic.Bool
+	vdiBlockedReason atomic.Value
+}
+
+func (wb *WorkBlock) context() context.Context {
+	if wb != nil && wb.ctx != nil {
+		return wb.ctx
+	}
+	return context.Background()
+}
+
+func (wb *WorkBlock) markVDIBlocked(err error) {
+	if wb == nil || err == nil {
+		return
+	}
+	if wb.vdiBlocked.CompareAndSwap(false, true) {
+		wb.vdiBlockedReason.Store(err.Error())
+		cmn.DebugMsg(cmn.DbgLvlError,
+			"[DEBUG-VDI-Pool] no runnable eligible VDI remains; pausing source claims: %v", err)
+	}
+}
+
+func (wb *WorkBlock) vdiBlockedError() string {
+	if wb == nil || !wb.vdiBlocked.Load() {
+		return ""
+	}
+	if value := wb.vdiBlockedReason.Load(); value != nil {
+		if reason, ok := value.(string); ok {
+			return reason
+		}
+	}
+	return "eligible VDI pool unavailable"
+}
+
+// vdiAcquisitionTimeout bounds how long one claimed source may wait for an
+// eligible VDI lease. It is deliberately finite and can be shortened by a
+// shorter processing_timeout or remaining claim lease.
+var vdiAcquisitionTimeout = 5 * time.Minute
+
+func effectiveVDIAcquisitionTimeout(c *cfg.Config, source claimedSource) time.Duration {
+	timeout := vdiAcquisitionTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	if c != nil {
+		if processing := parseSourceCrawlConfigDuration(c.Crawler.ProcessingTimeout, 0); processing > 0 && processing < timeout {
+			timeout = processing
+		}
+	}
+	if source.Handoff != nil {
+		if expiry := source.Handoff.LeaseExpiresAt(); !expiry.IsZero() {
+			remaining := time.Until(expiry)
+			if remaining <= 0 {
+				return 0
+			}
+			if remaining < timeout {
+				timeout = remaining
+			}
+		}
+	}
+	return timeout
+}
+
+func reportClaimedSourceOutcome(db *cdb.Handler, source claimedSource, outcome cdb.SourceCrawlTerminalOutcome, err error, timeout time.Duration) {
+	if source.Handoff != nil {
+		crowler.ReportFencedCrawlOutcome(db, source.Handoff, outcome, timeout)
+		return
+	}
+	if err == nil {
+		err = fmt.Errorf("source crawl terminated: %s", outcome)
+	}
+	crowler.UpdateSourceState(*db, source.Source.URL, err)
+}
+
+func pipelineAttemptFailedStatus(status *crowler.Status, err error, quarantined bool) {
+	if status == nil {
+		return
+	}
+	status.PipelineRunning.Store(3)
+	if quarantined {
+		status.PipelineStage.Store(crowler.PipelineStageQuarantined)
+		status.Quarantined.Store(true)
+		status.Finalized.Store(false)
+	} else {
+		status.PipelineStage.Store(crowler.PipelineStageFailed)
+		status.Finalized.Store(true)
+		status.EndTime = time.Now()
+	}
+	if err != nil {
+		status.LastError = err.Error()
+		status.TotalErrors.Add(1)
+	}
+}
+
+func vdiUnavailableError(avail vdi.PoolAvailability, allowedNames string) error {
+	switch {
+	case avail.Eligible == 0 && avail.EndpointUnavailable > 0:
+		return fmt.Errorf("%w: %d configured slot(s) for %q lack a usable host/port",
+			vdi.ErrVDIEndpointUnavailable, avail.EndpointUnavailable, allowedNames)
+	case avail.Eligible == 0:
+		return fmt.Errorf("%w for allowed names %q", vdi.ErrNoEligibleVDI, allowedNames)
+	case avail.Available == 0 && avail.Leased == 0 && avail.Recovering == 0 && avail.Quarantined > 0:
+		return fmt.Errorf("%w: eligible=%d quarantined=%d disabled=%d",
+			vdi.ErrAllVDIsQuarantined, avail.Eligible, avail.Quarantined, avail.Disabled)
+	case avail.Available == 0 && avail.Leased == 0 && avail.Recovering == 0:
+		return fmt.Errorf("%w: eligible=%d disabled=%d", vdi.ErrNoEligibleVDI, avail.Eligible, avail.Disabled)
+	default:
+		return nil
+	}
 }
 
 // HealthCheck is a struct that holds the health status of the application.
@@ -440,6 +559,9 @@ func retrieveLegacySources(db cdb.Handler, maxSources int) (sourcesToCrawl []cla
 // and kickstart the crawling process for each of them
 func checkSources(db *cdb.Handler, sel *vdi.Pool, RulesEngine *rules.RuleEngine) {
 	cmn.DebugMsg(cmn.DbgLvlInfo, "Checking sources...")
+	if sel != nil {
+		sysVDIPool.Store(sel)
+	}
 	// Initialize the pipeline status slice
 	PipelineStatus := make([]crowler.Status, 0, len(config.Selenium))
 	// Assign the global pipeline status pointer
@@ -462,6 +584,19 @@ func checkSources(db *cdb.Handler, sel *vdi.Pool, RulesEngine *rules.RuleEngine)
 			configMutex.RUnlock()
 			time.Sleep(time.Duration(config.Crawler.QueryTimer) * time.Second)
 			continue
+		}
+
+		// Do not claim new sources when every eligible VDI is offline.
+		if sel != nil {
+			avail := sel.Availability(config.Crawler.VDIName)
+			if blockedErr := vdiUnavailableError(avail, config.Crawler.VDIName); blockedErr != nil &&
+				avail.Available == 0 && avail.Leased == 0 && avail.Recovering == 0 {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"[DEBUG-VDI-Pool] no runnable eligible VDI; deferring source claims: %v", blockedErr)
+				configMutex.RUnlock()
+				time.Sleep(time.Duration(config.Crawler.QueryTimer) * time.Second)
+				continue
+			}
 		}
 
 		// Retrieve the sources to crawl
@@ -510,6 +645,7 @@ func checkSources(db *cdb.Handler, sel *vdi.Pool, RulesEngine *rules.RuleEngine)
 			RulesEngine:    RulesEngine,
 			PipelineStatus: &PipelineStatus,
 			Config:         &config,
+			ctx:            context.Background(),
 		}
 		// Create a new WorkBlock for the crawling job
 		batchUID := cmn.GenerateUID()
@@ -681,7 +817,13 @@ func crawlSources(wb *WorkBlock) uint64 {
 	sourceChan := make(chan claimedSource, wb.Config.Crawler.MaxSources*2)
 
 	maxPipelines := len(config.Selenium) //nolint:gosec
-	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Pipeline] Max pipelines: %d", maxPipelines)
+	if wb.sel != nil {
+		eligible := wb.sel.Availability(wb.Config.Crawler.VDIName).Eligible
+		if eligible < maxPipelines {
+			maxPipelines = eligible
+		}
+	}
+	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Pipeline] Max pipelines: %d (eligible VDIs: %d)", maxPipelines, maxPipelines)
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Pipeline] Max sources: %d", wb.Config.Crawler.MaxSources*2)
 
 	// "Reports" go routine, used to produce periodic reports on the pipelines status (during crawling):
@@ -804,7 +946,8 @@ func crawlSources(wb *WorkBlock) uint64 {
 				configMutex.RUnlock()
 
 				// We are in active schedule, so check if we need to refill the source channel
-				if (wb.sel.Available() > 0) && (len(sourceChan) < lowWater) {
+				avail := wb.sel.Availability(wb.Config.Crawler.VDIName)
+				if avail.Available > 0 && len(sourceChan) < lowWater {
 					// We need to refill the source channel
 					need := highWater - len(sourceChan)
 
@@ -833,7 +976,15 @@ func crawlSources(wb *WorkBlock) uint64 {
 							resetTimer()
 						}
 					}
-				} else if (wb.sel.Available() == 0) || (len(sourceChan) >= highWater) {
+				} else if avail.Available == 0 || len(sourceChan) >= highWater {
+					if blockedErr := vdiUnavailableError(avail, wb.Config.Crawler.VDIName); blockedErr != nil &&
+						avail.Available == 0 && avail.Leased == 0 && avail.Recovering == 0 {
+						wb.markVDIBlocked(blockedErr)
+						BatchCompleted.Store(true)
+						closeChanOnce.Do(func() { close(sourceChan) })
+						refillLock.Unlock()
+						return
+					}
 					// Reset the timer, we are busy
 					resetTimer()
 				}
@@ -914,6 +1065,19 @@ func crawlSources(wb *WorkBlock) uint64 {
 			RefreshLastActivity() // Reset activity
 
 			for {
+				if wb.vdiBlocked.Load() {
+					cmn.DebugMsg(cmn.DbgLvlWarn,
+						"[DEBUG-Pipeline] VDI slot %d stopping claims: %s", vdiSlot+1, wb.vdiBlockedError())
+					return
+				}
+				if wb.sel != nil {
+					avail := wb.sel.Availability(wb.Config.Crawler.VDIName)
+					if blockedErr := vdiUnavailableError(avail, wb.Config.Crawler.VDIName); blockedErr != nil &&
+						avail.Available == 0 && avail.Leased == 0 && avail.Recovering == 0 {
+						wb.markVDIBlocked(blockedErr)
+						return
+					}
+				}
 				// This function logs vdiSlot in human readable format (starting from 1 instead
 				// of 0), this is because normally VDI instances are numbered starting from 1,
 				// so it will be more intuitive to log them starting from 1 as well.
@@ -992,7 +1156,8 @@ func crawlSources(wb *WorkBlock) uint64 {
 					EndTime:         time.Time{},
 					PipelineRunning: atomic.Int32{},
 				}
-				(*wb.PipelineStatus)[statusIdx].PipelineRunning.Store(1) // Set the pipeline running status
+				(*wb.PipelineStatus)[statusIdx].PipelineRunning.Store(1) // active pipeline; stage distinguishes waiting/running
+				(*wb.PipelineStatus)[statusIdx].PipelineStage.Store(crowler.PipelineStageWaitingForVDI)
 				statusLock.Unlock()
 
 				cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Pipeline] Received source: %s (ID: %d) for VDI slot %d on Pipeline: %d", source.Source.URL, source.Source.ID, vdiSlot+1, statusIdx+1)
@@ -1005,7 +1170,8 @@ func crawlSources(wb *WorkBlock) uint64 {
 				crawlWG.Wait()
 
 				status := &(*wb.PipelineStatus)[statusIdx]
-				if status.NetInfoRunning.Load() == 1 || status.HTTPInfoRunning.Load() == 1 {
+				if status.Quarantined.Load() || !status.Finalized.Load() ||
+					status.NetInfoRunning.Load() == 1 || status.HTTPInfoRunning.Load() == 1 {
 					currentStatusIdx = nil
 				} else {
 					currentStatusIdx = &statusIdx
@@ -1113,11 +1279,12 @@ func waitSomeTime(delay float64, SessionRefresh func()) (time.Duration, error) {
 }
 
 func monitorBatchAndRefill(wb *WorkBlock, need int) ([]claimedSource, error) {
-	if wb.sel.Available() <= 0 {
+	available := wb.sel.AvailableFor(wb.Config.Crawler.VDIName)
+	if available <= 0 {
 		return nil, nil
 	}
 	if need <= 0 {
-		need = wb.sel.Available()
+		need = available
 	}
 	newSources, err := retrieveAvailableSources(wb.db, need)
 	if err != nil {
@@ -1129,12 +1296,20 @@ func monitorBatchAndRefill(wb *WorkBlock, need int) ([]claimedSource, error) {
 func getAvailableOrNewPipelineStatus(wb *WorkBlock) int {
 	for idx := range *wb.PipelineStatus {
 		status := &(*wb.PipelineStatus)[idx]
-		if status.PipelineRunning.Load() != 1 && status.CrawlingRunning.Load() != 1 &&
-			status.NetInfoRunning.Load() != 1 && status.HTTPInfoRunning.Load() != 1 {
-			return idx //nolint:gosec // it's safe here.
+		if status.Quarantined.Load() {
+			// An old worker may still own references to this status slot.
+			continue
 		}
+		if status.PipelineRunning.Load() == 1 || status.CrawlingRunning.Load() == 1 ||
+			status.NetInfoRunning.Load() == 1 || status.HTTPInfoRunning.Load() == 1 {
+			continue
+		}
+		if status.PipelineRunning.Load() > 0 && !status.Finalized.Load() {
+			continue
+		}
+		return idx //nolint:gosec // it's safe here.
 	}
-	// All are busy or reserved → add a new one
+	// All are busy, quarantined or reserved → add a new one.
 	newIdx := len(*wb.PipelineStatus)
 	*wb.PipelineStatus = append(*wb.PipelineStatus, crowler.Status{
 		PipelineID: uint64(newIdx),
@@ -1147,95 +1322,192 @@ func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx 
 		wg.Add(1)
 	}
 
+	var status *crowler.Status
+	if wb != nil && wb.PipelineStatus != nil && idx >= 0 && idx < len(*wb.PipelineStatus) {
+		status = &((*wb.PipelineStatus)[idx])
+		if status != nil {
+			status.PipelineStage.Store(crowler.PipelineStageWaitingForVDI)
+		}
+	}
+
 	emailDependencies, err := newEmailPipelineDependencies(wb.Config.Email, wb.db)
 	if err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "configuring email crawling runtime: %v", err)
 	}
 
-	// Prepare the go routine parameters
-	args := crowler.Pars{
-		WG:                wg,
-		Context:           context.Background(),
-		SourceCrawl:       source.Handoff,
-		DB:                wb.db,
-		Src:               source.Source,
-		Sel:               wb.sel,
-		SelIdx:            0,
-		RE:                wb.RulesEngine,
-		Index:             uint64(idx),                  //nolint:gosec // it's safe here.
-		Status:            &((*wb.PipelineStatus)[idx]), // Pointer to a single status element
-		Refresh:           refresh,
-		EmailDependencies: emailDependencies,
-	}
-
-	// Start a goroutine to crawl the website
-	go func(args *crowler.Pars, c *cfg.Config) {
-		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-startCrawling] Waiting for available VDI instance...")
-
-		// Authoritatively revalidate the fenced claim before the possibly
-		// blocking VDI acquisition. A queued claim can expire, be superseded
-		// or lose its source while this goroutine waits for a slot.
-		if args.SourceCrawl != nil {
-			if err := crowler.ValidateFencedClaimStartup(&wb.db, args.SourceCrawl,
-				10*time.Second); err != nil {
-				cmn.DebugMsg(cmn.DbgLvlWarn,
-					"[DEBUG-startCrawling] fenced claim is not current before VDI acquisition for source %d: %v",
-					args.Src.ID, err)
-				crowler.ReportFencedCrawlOutcome(&wb.db, args.SourceCrawl,
-					cdb.SourceCrawlOutcomeFailed, 10*time.Second)
-				if wg != nil {
-					wg.Done()
+	go func() {
+		var (
+			lease          *vdi.Lease
+			browserStarted bool
+		)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				panicErr := fmt.Errorf("startCrawling panic recovered: %v", recovered)
+				cmn.DebugMsg(cmn.DbgLvlError, "%v for source %d", panicErr, source.Source.ID)
+				if lease != nil {
+					if browserStarted {
+						_ = lease.Quarantine("panic while crawl attempt owned the VDI lease")
+					} else {
+						_ = lease.Release()
+					}
 				}
-				return
-			}
-		}
-
-		// Fetch the next available Selenium instance (VDI)
-		vdiPool := args.Sel
-		index, vdiInstance, err := vdiPool.Acquire(c.Crawler.VDIName)
-		if err != nil {
-			// There are no available VDI instances right now, log and return an error
-			cmn.DebugMsg(cmn.DbgLvlWarn, "No VDI available right now: %v", err)
-			if source.Handoff != nil {
-				crowler.ReportFencedCrawlFailure(&wb.db, source.Handoff, 10*time.Second)
+				reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed, panicErr, 10*time.Second)
+				pipelineAttemptFailedStatus(status, panicErr, browserStarted)
 			}
 			if wg != nil {
 				wg.Done()
 			}
-			return
-		}
-		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-startCrawling] Acquired VDI instance '%s' at index %d and host %v", vdiInstance.Config.Name, index, vdiInstance.Config.Host)
-		args.SelIdx = index // Update the index in the args
-
-		// Assign VDI ID to the pipeline status
-		(*args.Status).VDIID = vdiInstance.Config.Name
-
-		// Create a channel that will signal when the VDI is no longer needed
-		releaseVDI := make(chan vdi.SeleniumInstance, 1) // Make it buffered
-
-		// Start the crawling in a separate goroutine
-		go func() {
-			crowler.CrawlWebsite(args, vdiInstance, releaseVDI)
 		}()
 
-		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-startCrawling] Waiting for VDI release (after any crawling activities are completed)...")
-
-		// Wait for `CrawlWebsite()` to release the VDI
-		for {
-			select {
-			case recoveredVDI := <-releaseVDI:
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-startCrawling] VDI instance '%s' with Address %v released for reuse", recoveredVDI.Config.Name, recoveredVDI.Config.Host)
-				// Return the VDI instance to the pool
-				vdiPool := args.Sel
-				vdiPool.Release(index, c.Crawler.VDIName)
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-startCrawling] quitting startCrawling() goroutine")
-				return // Exit the loop once VDI is returned
-
-			case <-time.After(10 * time.Minute): // Instead of quitting, just log
-				cmn.DebugMsg(cmn.DbgLvlWarn, "[DEBUG-startCrawling] VDI instance '%s' with Address %v is still in use after 10 minutes, continuing to wait...", vdiInstance.Config.Name, vdiInstance.Config.Host)
+		// Authoritatively revalidate the fenced claim before any potentially
+		// blocking VDI acquisition.
+		if source.Handoff != nil {
+			if claimErr := crowler.ValidateFencedClaimStartup(&wb.db, source.Handoff,
+				10*time.Second); claimErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"[DEBUG-startCrawling] fenced claim is not current before VDI acquisition for source %d: %v",
+					source.Source.ID, claimErr)
+				reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed, claimErr, 10*time.Second)
+				pipelineAttemptFailedStatus(status, claimErr, false)
+				return
 			}
 		}
-	}(&args, wb.Config)
+
+		acqTimeout := effectiveVDIAcquisitionTimeout(wb.Config, source)
+		if acqTimeout <= 0 {
+			acqErr := fmt.Errorf("source %d claim lease expired before VDI acquisition", source.Source.ID)
+			reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed, acqErr, 10*time.Second)
+			pipelineAttemptFailedStatus(status, acqErr, false)
+			return
+		}
+		if wb.sel == nil {
+			acqErr := errors.New("VDI pool is nil")
+			reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed, acqErr, 10*time.Second)
+			pipelineAttemptFailedStatus(status, acqErr, false)
+			return
+		}
+
+		acqCtx, cancelAcq := context.WithTimeout(wb.context(), acqTimeout)
+		lease, vdiInstance, acquireErr := wb.sel.AcquireContext(acqCtx, wb.Config.Crawler.VDIName)
+		cancelAcq()
+		if acquireErr != nil {
+			outcome := cdb.SourceCrawlOutcomeFailed
+			if errors.Is(acquireErr, context.Canceled) {
+				outcome = cdb.SourceCrawlOutcomeCancelled
+			}
+			if errors.Is(acquireErr, vdi.ErrAllVDIsQuarantined) ||
+				errors.Is(acquireErr, vdi.ErrNoEligibleVDI) ||
+				errors.Is(acquireErr, vdi.ErrVDIEndpointUnavailable) {
+				wb.markVDIBlocked(acquireErr)
+			}
+			avail := wb.sel.Availability(wb.Config.Crawler.VDIName)
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-startCrawling] VDI acquisition failed for source %d (%s) after %s: %v (eligible=%d available=%d leased=%d quarantined=%d recovering=%d disabled=%d)",
+				source.Source.ID, wb.Config.Crawler.VDIName, acqTimeout, acquireErr,
+				avail.Eligible, avail.Available, avail.Leased, avail.Quarantined, avail.Recovering, avail.Disabled)
+			reportClaimedSourceOutcome(&wb.db, source, outcome, acquireErr, 10*time.Second)
+			pipelineAttemptFailedStatus(status, acquireErr, false)
+			return
+		}
+
+		attemptID := ""
+		if source.Handoff != nil {
+			attemptID = source.Handoff.AttemptID()
+		}
+		lease.SetContextMetadata("", source.Source.ID, attemptID)
+
+		// Revalidate immediately after the wait and before any browser work:
+		// the claim may have expired or been superseded while waiting.
+		if source.Handoff != nil {
+			if claimErr := crowler.ValidateFencedClaimStartup(&wb.db, source.Handoff,
+				10*time.Second); claimErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"[DEBUG-startCrawling] fenced claim lost while waiting for VDI for source %d: %v",
+					source.Source.ID, claimErr)
+				if releaseErr := lease.Release(); releaseErr != nil {
+					cmn.DebugMsg(cmn.DbgLvlError,
+						"[DEBUG-startCrawling] could not release unused lease %s after claim loss: %v",
+						lease.LeaseID(), releaseErr)
+					_ = lease.Quarantine("claim lost after acquisition; unused lease release failed")
+				}
+				reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed, claimErr, 10*time.Second)
+				pipelineAttemptFailedStatus(status, claimErr, false)
+				return
+			}
+		}
+
+		if status != nil {
+			status.VDIID = vdiInstance.Config.Name
+			status.PipelineStage.Store(crowler.PipelineStageBrowserStarting)
+		}
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-startCrawling] acquired VDI instance '%s' slot=%d lease=%s for source %d (stage=browser_starting)",
+			vdiInstance.Config.Name, lease.Index, lease.LeaseID(), source.Source.ID)
+
+		completionCh := make(chan crowler.CrawlCompletion, 1)
+		releaseVDI := make(chan vdi.SeleniumInstance, 1)
+		args := crowler.Pars{
+			Context:           wb.context(),
+			SourceCrawl:       source.Handoff,
+			DB:                wb.db,
+			Src:               source.Source,
+			Sel:               wb.sel,
+			SelIdx:            lease.Index,
+			RE:                wb.RulesEngine,
+			Index:             uint64(idx), //nolint:gosec // idx is a small pipeline index.
+			Status:            status,
+			Refresh:           refresh,
+			EmailDependencies: emailDependencies,
+			VDILease:          lease,
+			Completion:        completionCh,
+		}
+		browserStarted = true
+		crawlErr := crowler.CrawlWebsite(&args, vdiInstance, releaseVDI)
+
+		var completion crowler.CrawlCompletion
+		select {
+		case completion = <-completionCh:
+		default:
+			// Defensive fallback: every CrawlWebsite path must signal. If it
+			// did not, keep the slot safe and still terminate the source.
+			fallbackErr := errors.New("crawl finalizer did not report a terminal disposition")
+			if crawlErr != nil {
+				fallbackErr = fmt.Errorf("%w (crawl error: %v)", fallbackErr, crawlErr)
+			}
+			disp := vdi.LeaseDisposition{
+				SlotIndex: lease.Index,
+				VDIName:   lease.VDIName,
+				LeaseID:   lease.LeaseID(),
+				Reason:    "missing finalizer disposition",
+				Err:       fallbackErr,
+			}
+			if qErr := lease.Quarantine(disp.Reason); qErr == nil {
+				disp.Quarantined = true
+			} else {
+				disp.Err = qErr
+			}
+			reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed, fallbackErr, 10*time.Second)
+			pipelineAttemptFailedStatus(status, fallbackErr, true)
+			completion = crowler.CrawlCompletion{Err: crawlErr, VDI: disp, Time: time.Now()}
+		}
+
+		if completion.VDI.Reusable() {
+			cmn.DebugMsg(cmn.DbgLvlDebug2,
+				"[DEBUG-startCrawling] VDI instance '%s' slot=%d lease=%s released for reuse (verified termination)",
+				vdiInstance.Config.Name, lease.Index, lease.LeaseID())
+		} else if completion.VDI.Quarantined {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-startCrawling] VDI instance '%s' slot=%d lease=%s quarantined; source %d lifecycle finalized: %s",
+				vdiInstance.Config.Name, lease.Index, lease.LeaseID(), source.Source.ID, completion.VDI.Reason)
+		} else if completion.VDI.Err != nil {
+			cmn.DebugMsg(cmn.DbgLvlError,
+				"[DEBUG-startCrawling] VDI instance '%s' slot=%d lease=%s disposition error: %v",
+				vdiInstance.Config.Name, lease.Index, lease.LeaseID(), completion.VDI.Err)
+		}
+		if status != nil && completion.Err != nil && !status.Quarantined.Load() && !status.Finalized.Load() {
+			pipelineAttemptFailedStatus(status, completion.Err, false)
+		}
+	}()
 }
 
 func logStatus(PipelineStatus *[]crowler.Status) {
@@ -1265,24 +1537,8 @@ func logStatus(PipelineStatus *[]crowler.Status) {
 		if totalLinksToGo < 0 {
 			totalLinksToGo = 0
 		}
-		// Detect if we are stale-processing
-		if (status.PipelineRunning.Load() == 1) && (totalRunningTime > time.Duration(2*time.Minute)) &&
-			(status.CrawlingRunning.Load() == 0) && (status.NetInfoRunning.Load() == 0) &&
-			(status.HTTPInfoRunning.Load() == 0) {
-			// We are in a stale-processing state
-			status.DetectedState.Store(1)
-		} else {
-			if (status.DetectedState.Load() & 0x01) != 0 {
-				tmp := status.DetectedState.Load() & 0xfffe
-				status.DetectedState.Store(tmp) // Reset the stale-processing state bit
-			}
-		}
-		/*
-			if (status.PipelineRunning == 1) && (status.CrawlingRunning > 1) &&
-				(status.NetInfoRunning > 1) && (status.HTTPInfoRunning > 1) {
-				status.PipelineRunning = status.CrawlingRunning | status.NetInfoRunning | status.HTTPInfoRunning
-			}
-		*/
+		// Reporting is observation only: stages are owned by the crawl/scheduler.
+		// Never mutate DetectedState or cancellation state from a report.
 
 		// Prepare the report (pipelineID + 1 is to avoid the pipeline 0 which seems to confuse many people)
 		report += fmt.Sprintf("               Pipeline: %d of %d\n", status.PipelineID+1, len(*PipelineStatus))
@@ -1292,6 +1548,8 @@ func logStatus(PipelineStatus *[]crowler.Status) {
 		report += fmt.Sprintf("         VDI Session ID: %s\n", status.VDISID)
 		report += fmt.Sprintf("              ContextID: %s\n", status.ContextID)
 		report += fmt.Sprintf("        Pipeline status: %s\n", StatusStr(int(status.PipelineRunning.Load())))
+		report += fmt.Sprintf("        Pipeline stage: %s\n", crowler.PipelineStageStr(status.PipelineStage.Load()))
+		report += fmt.Sprintf("            VDI state: %s\n", statusVDIState(status))
 		report += fmt.Sprintf("        Crawling status: %s\n", StatusStr(int(status.CrawlingRunning.Load())))
 		report += fmt.Sprintf("         NetInfo status: %s\n", StatusStr(int(status.NetInfoRunning.Load())))
 		report += fmt.Sprintf("        HTTPInfo status: %s\n", StatusStr(int(status.HTTPInfoRunning.Load())))
@@ -1307,7 +1565,7 @@ func logStatus(PipelineStatus *[]crowler.Status) {
 		report += fmt.Sprintf("        Last Page Retry: %d\n", status.LastRetry.Load())
 		report += fmt.Sprintf("         Last Page Wait: %f\n", status.LastWait)
 		report += fmt.Sprintf("        Last Page Delay: %f\n", status.LastDelay)
-		report += fmt.Sprintf("       Collection State: %s\n", CollectionState(int(status.DetectedState.Load())))
+		report += fmt.Sprintf("       Collection State: %s\n", pipelineCollectionState(status))
 		report += sepPLine + "\n"
 
 		// Update the metrics
@@ -1319,10 +1577,19 @@ func logStatus(PipelineStatus *[]crowler.Status) {
 			deleteMetricsFor(status)
 		}
 
-		// Reset the status if the pipeline has completed (display only the last report)
-		if status.PipelineRunning.Load() >= 2 {
+		// Reset only completed non-quarantined display slots; quarantined status
+		// slots remain visible and are never reused by a new attempt.
+		if status.PipelineRunning.Load() >= 2 && !status.Quarantined.Load() {
 			status.PipelineRunning.Store(0)
 		}
+	}
+	if pool := sysVDIPool.Load(); pool != nil {
+		updateVDIPoolMetrics(pool)
+		stats := pool.Stats()
+		avail := pool.Availability(config.Crawler.VDIName)
+		report += fmt.Sprintf("VDI pool: total=%d available=%d leased=%d quarantined=%d recovering=%d disabled=%d waiting=%d acquire_timeouts=%d eligible=%d eligible_quarantined=%d\n",
+			stats.Total, stats.Available, stats.Leased, stats.Quarantined, stats.Recovering, stats.Disabled,
+			stats.Waiting, stats.AcquireTimeouts, avail.Eligible, avail.Quarantined)
 	}
 	report += sepRLine + "\n"
 	engine := cmn.GetMicroServiceName()
@@ -1383,7 +1650,103 @@ var (
 	gaugeNetInfoRunning  = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_netinfo_running"}, []string{"engine", "pipeline_id", "source"})
 	gaugeHTTPInfoRunning = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_httpinfo_running"}, []string{"engine", "pipeline_id", "source"})
 	gaugeDetectedState   = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_detected_state"}, []string{"engine", "pipeline_id", "source"})
+	gaugePipelineStage   = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_pipeline_stage"}, []string{"engine", "pipeline_id", "source"})
+	gaugeVDISlots        = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_slots"}, []string{"engine", "state"})
+	gaugeVDIWaiting      = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_acquisition_waiting"}, []string{"engine"})
+	gaugeVDIAcquired     = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_acquisitions"}, []string{"engine"})
+	gaugeVDIReleased     = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_releases"}, []string{"engine"})
+	gaugeVDIQuarantined  = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_quarantines"}, []string{"engine"})
+	gaugeVDIRecovered    = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_recoveries"}, []string{"engine"})
+	gaugeVDITimeouts     = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_acquisition_timeouts"}, []string{"engine"})
+	gaugeVDIWaitSeconds  = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "crowler_vdi_acquisition_wait_seconds"}, []string{"engine"})
 )
+
+func updateVDIPoolMetrics(pool *vdi.Pool) {
+	if !config.Prometheus.Enabled || pool == nil {
+		return
+	}
+	engine := cmn.GetMicroServiceName()
+	stats := pool.Stats()
+	states := map[string]int{
+		"available":   stats.Available,
+		"leased":      stats.Leased,
+		"quarantined": stats.Quarantined,
+		"recovering":  stats.Recovering,
+		"disabled":    stats.Disabled,
+	}
+	for state, count := range states {
+		gaugeVDISlots.With(prometheus.Labels{"engine": engine, "state": state}).Set(float64(count))
+	}
+	engineLabels := prometheus.Labels{"engine": engine}
+	gaugeVDIWaiting.With(engineLabels).Set(float64(stats.Waiting))
+	gaugeVDIAcquired.With(engineLabels).Set(float64(stats.Acquired))
+	gaugeVDIReleased.With(engineLabels).Set(float64(stats.Released))
+	gaugeVDIQuarantined.With(engineLabels).Set(float64(stats.QuarantinedTotal))
+	gaugeVDIRecovered.With(engineLabels).Set(float64(stats.Recovered))
+	gaugeVDITimeouts.With(engineLabels).Set(float64(stats.AcquireTimeouts))
+	gaugeVDIWaitSeconds.With(engineLabels).Set(stats.AcquireWaitTotal.Seconds())
+}
+
+func vdiPoolSnapshot() map[string]interface{} {
+	snapshot := map[string]interface{}{}
+	pool := sysVDIPool.Load()
+	if pool == nil {
+		return snapshot
+	}
+	stats := pool.Stats()
+	allowed := ""
+	configMutex.RLock()
+	if config.Crawler.VDIName != "" {
+		allowed = config.Crawler.VDIName
+	}
+	configMutex.RUnlock()
+	avail := pool.Availability(allowed)
+	slots := make([]map[string]interface{}, 0)
+	for _, slot := range pool.SlotStatuses() {
+		entry := map[string]interface{}{
+			"index": slot.Index,
+			"name":  slot.VDIName,
+			"state": slot.State.String(),
+		}
+		if slot.LeaseID != "" {
+			entry["lease_id"] = slot.LeaseID
+		}
+		if slot.Quarantine != nil {
+			entry["quarantine"] = map[string]interface{}{
+				"reason":                  slot.Quarantine.Reason,
+				"since":                   slot.Quarantine.Since.Format(time.RFC3339),
+				"recovery_failure_reason": slot.Quarantine.RecoveryFailureReason,
+			}
+		}
+		slots = append(slots, entry)
+	}
+	snapshot["total"] = stats.Total
+	snapshot["available"] = stats.Available
+	snapshot["leased"] = stats.Leased
+	snapshot["quarantined"] = stats.Quarantined
+	snapshot["recovering"] = stats.Recovering
+	snapshot["disabled"] = stats.Disabled
+	snapshot["waiting"] = stats.Waiting
+	snapshot["acquired"] = stats.Acquired
+	snapshot["released"] = stats.Released
+	snapshot["quarantined_total"] = stats.QuarantinedTotal
+	snapshot["recovered"] = stats.Recovered
+	snapshot["acquisition_timeouts"] = stats.AcquireTimeouts
+	snapshot["allowed_names"] = allowed
+	snapshot["eligible"] = avail.Eligible
+	snapshot["eligible_available"] = avail.Available
+	snapshot["eligible_leased"] = avail.Leased
+	snapshot["eligible_quarantined"] = avail.Quarantined
+	snapshot["eligible_recovering"] = avail.Recovering
+	snapshot["eligible_disabled"] = avail.Disabled
+	snapshot["endpoint_unavailable"] = avail.EndpointUnavailable
+	snapshot["slots"] = slots
+	if blocked := vdiUnavailableError(avail, allowed); blocked != nil &&
+		avail.Available == 0 && avail.Leased == 0 && avail.Recovering == 0 {
+		snapshot["blocked_reason"] = blocked.Error()
+	}
+	return snapshot
+}
 
 func deleteMetricsFor(status *crowler.Status) {
 	if !config.Prometheus.Enabled {
@@ -1419,6 +1782,9 @@ func updateMetrics(status *crowler.Status) {
 	if stats, err := cdb.ConnectionStats(&dbHandler); err == nil {
 		engineDBMetrics.UpdatePool(stats)
 	}
+	if pool := sysVDIPool.Load(); pool != nil {
+		updateVDIPoolMetrics(pool)
+	}
 
 	// Update all metrics from Status
 	gaugeTotalPages.With(labels).Set(float64(status.TotalPages.Load()))
@@ -1438,6 +1804,7 @@ func updateMetrics(status *crowler.Status) {
 	gaugeNetInfoRunning.With(labels).Set(float64(status.NetInfoRunning.Load()))
 	gaugeHTTPInfoRunning.With(labels).Set(float64(status.HTTPInfoRunning.Load()))
 	gaugeDetectedState.With(labels).Set(float64(status.DetectedState.Load()))
+	gaugePipelineStage.With(labels).Set(float64(status.PipelineStage.Load()))
 
 	// Prepare push collector (NO grouping labels)
 	p := push.New(url, "crowler_engine").
@@ -1458,6 +1825,15 @@ func updateMetrics(status *crowler.Status) {
 		Collector(gaugeNetInfoRunning).
 		Collector(gaugeHTTPInfoRunning).
 		Collector(gaugeDetectedState).
+		Collector(gaugePipelineStage).
+		Collector(gaugeVDISlots).
+		Collector(gaugeVDIWaiting).
+		Collector(gaugeVDIAcquired).
+		Collector(gaugeVDIReleased).
+		Collector(gaugeVDIQuarantined).
+		Collector(gaugeVDIRecovered).
+		Collector(gaugeVDITimeouts).
+		Collector(gaugeVDIWaitSeconds).
 		Collector(totalPipelinesRunning)
 	for _, collector := range engineDBMetrics.Collectors() {
 		p = p.Collector(collector)
@@ -1478,6 +1854,51 @@ func updateMetrics(status *crowler.Status) {
 		} else {
 			cmn.DebugMsg(cmn.DbgLvlInfo, "Metrics deleted for engine=%s pipeline=%s", engine, pid)
 		}
+	}
+}
+
+func statusVDIState(status *crowler.Status) string {
+	if status == nil {
+		return "unknown"
+	}
+	if status.Quarantined.Load() {
+		return "quarantined"
+	}
+	if status.VDIID == "" {
+		if status.PipelineStage.Load() == crowler.PipelineStageWaitingForVDI {
+			return "waiting"
+		}
+		return "none"
+	}
+	if status.Finalized.Load() || status.PipelineRunning.Load() >= 2 {
+		return "released"
+	}
+	return "leased"
+}
+
+func pipelineCollectionState(status *crowler.Status) string {
+	if status == nil {
+		return "Fully operational"
+	}
+	if status.Quarantined.Load() || status.PipelineStage.Load() == crowler.PipelineStageQuarantined {
+		return "VDI quarantined (offline)"
+	}
+	if status.DetectedState.Load()&0x01 != 0 {
+		return "Stale-Processing detected!"
+	}
+	switch status.PipelineStage.Load() {
+	case crowler.PipelineStageWaitingForVDI:
+		return "Waiting for VDI"
+	case crowler.PipelineStageBrowserStarting:
+		return "Browser starting"
+	case crowler.PipelineStageFinalizing:
+		return "Finalizing"
+	case crowler.PipelineStageFailed:
+		return "Failed"
+	case crowler.PipelineStageCompleted:
+		return "Completed"
+	default:
+		return "Fully operational"
 	}
 }
 
@@ -1912,8 +2333,9 @@ func newHeartbeatResponseEvent(event cdb.Event, now time.Time) cdb.Event {
 	responseEvent.Details["origin_time"] = now.Format(time.RFC3339)
 	responseEvent.Details["status"] = "ok"
 	responseEvent.Details["type"] = "heartbeat_response"
-	// Add the current pipeline status to the response event
+	// Add the current pipeline status and VDI pool snapshot to the response event
 	responseEvent.Details["pipeline_status"] = pipelineStatusJSON(sysPipelineStatus)
+	responseEvent.Details["vdi_pool"] = vdiPoolSnapshot()
 
 	responseEvent.Action = "new"
 	return responseEvent
@@ -1943,20 +2365,8 @@ func pipelineStatusJSON(PipelineStatus *[]crowler.Status) []PipelineStatusReport
 			totalLinksToGo = 0
 		}
 
-		// Stale detection (same logic as in logStatus)
-		if (status.PipelineRunning.Load() == 1) &&
-			(totalRunningTime > 2*time.Minute) &&
-			(status.CrawlingRunning.Load() == 0) &&
-			(status.NetInfoRunning.Load() == 0) &&
-			(status.HTTPInfoRunning.Load() == 0) {
-
-			status.DetectedState.Store(1)
-		} else {
-			if (status.DetectedState.Load() & 0x01) != 0 {
-				tmp := status.DetectedState.Load() & 0xfffe
-				status.DetectedState.Store(tmp)
-			}
-		}
+		// Stale state is never derived or mutated by a status report. The
+		// pipeline stage is owned by the crawl/scheduler lifecycle.
 
 		reports = append(reports, PipelineStatusReport{
 			PipelineID:      status.PipelineID + 1,
@@ -1965,6 +2375,8 @@ func pipelineStatusJSON(PipelineStatus *[]crowler.Status) []PipelineStatusReport
 			VDIID:           status.VDIID,
 			ContextID:       status.ContextID,
 			PipelineStatus:  StatusStr(int(status.PipelineRunning.Load())),
+			PipelineStage:   crowler.PipelineStageStr(status.PipelineStage.Load()),
+			VDIState:        statusVDIState(status),
 			CrawlingStatus:  StatusStr(int(status.CrawlingRunning.Load())),
 			NetInfoStatus:   StatusStr(int(status.NetInfoRunning.Load())),
 			HTTPInfoStatus:  StatusStr(int(status.HTTPInfoRunning.Load())),
@@ -1980,11 +2392,11 @@ func pipelineStatusJSON(PipelineStatus *[]crowler.Status) []PipelineStatusReport
 			LastRetry:       int64(status.LastRetry.Load()),
 			LastWait:        status.LastWait,
 			LastDelay:       status.LastDelay,
-			CollectionState: CollectionState(int(status.DetectedState.Load())),
+			CollectionState: pipelineCollectionState(status),
 			EmailSummary:    status.EmailSummary,
 		})
 
-		if status.PipelineRunning.Load() >= 2 {
+		if status.PipelineRunning.Load() >= 2 && !status.Quarantined.Load() {
 			status.PipelineRunning.Store(0)
 		}
 	}

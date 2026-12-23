@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,9 @@ func searchEngine(db *cdb.Handler) *search.Searcher {
 	return search.NewSearcher(db, config)
 }
 
+// requestSearchQuery retains the historical helper contract for legacy
+// callers. New search paths use requestSearchQueryWithPage so pagination is
+// passed as structured options rather than appended to the search value.
 func requestSearchQuery(raw string, qType int, target interface{}, value func() string, pagination func() (int, int)) (string, error) {
 	if qType == getQuery {
 		return raw, nil
@@ -58,97 +62,286 @@ func requestSearchQuery(raw string, qType int, target interface{}, value func() 
 	return query, nil
 }
 
-func performSearch(ctx context.Context, query string, db *cdb.Handler) (SearchResult, error) {
-	result, err := searchEngine(db).SearchContext(ctx, query)
+func requestSearchQueryWithPage(raw string, qType int, target interface{}, value func() string, requestedPage search.PageOverride) (string, search.PageOverride, error) {
+	if qType == getQuery {
+		return raw, requestedPage, nil
+	}
+	body := strings.TrimSpace(raw)
+	if err := json.Unmarshal([]byte(body), target); err != nil {
+		return "", search.PageOverride{}, newSearchRequestBadRequest("invalid JSON request body: %v", err)
+	}
+	page, err := parsePaginationJSONFields([]byte(body))
+	if err != nil {
+		return "", search.PageOverride{}, err
+	}
+	query := strings.TrimSpace(value())
+	if query == "" {
+		return "", search.PageOverride{}, newSearchRequestBadRequest(noQueryProvided)
+	}
+	return query, page, nil
+}
+
+func requestedPageOverride(requested []search.PageOverride) search.PageOverride {
+	if len(requested) > 0 {
+		return requested[0]
+	}
+	return search.PageOverride{}
+}
+
+// apiLookAheadPage opts the API search boundary into fetching one internal
+// limit-plus-one row for continuation metadata. Ordinary Go users of
+// pkg/search leave LookAhead false and receive at most their requested rows.
+func apiLookAheadPage(page search.PageOverride) search.PageOverride {
+	page.LookAhead = true
+	return page
+}
+
+func trimPageSlice[T any](items []T, limit int) ([]T, bool) {
+	if limit > 0 && len(items) > limit {
+		return items[:limit], true
+	}
+	return items, false
+}
+
+func pageNextOffset(offset, count int, hasMore bool) (*int, error) {
+	if !hasMore {
+		return nil, nil
+	}
+	next, err := search.NextPageOffset(offset, count)
+	if err != nil {
+		return nil, err
+	}
+	return &next, nil
+}
+
+func parseGeneralSearchRequest(raw string, requested search.PageOverride) (string, search.PageOverride, error) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		// Preserve the historical raw dorking-expression POST body.
+		return raw, requested, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &fields); err != nil {
+		return "", search.PageOverride{}, newSearchRequestBadRequest("invalid JSON request body: %v", err)
+	}
+	if fields == nil {
+		return "", search.PageOverride{}, newSearchRequestBadRequest("invalid JSON request body: expected object")
+	}
+	page, err := parsePaginationJSONFields([]byte(trimmed))
+	if err != nil {
+		return "", search.PageOverride{}, err
+	}
+	rawQuery, ok := fields["q"]
+	if !ok {
+		return "", search.PageOverride{}, newSearchRequestBadRequest("query parameter 'q' is required")
+	}
+	var query string
+	if err := json.Unmarshal(rawQuery, &query); err != nil {
+		return "", search.PageOverride{}, newSearchRequestBadRequest("invalid q value: must be a string")
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return "", search.PageOverride{}, newSearchRequestBadRequest("query parameter 'q' is required")
+	}
+	return query, page, nil
+}
+
+func performSearch(ctx context.Context, query string, db *cdb.Handler, requested ...search.PageOverride) (SearchResult, error) {
+	searchQuery, page, err := parseGeneralSearchRequest(query, requestedPageOverride(requested))
+	if err != nil {
+		return SearchResult{}, err
+	}
+	result, err := searchEngine(db).SearchContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return SearchResult{}, err
 	}
 	defer result.Rows.Close() //nolint:errcheck
 
-	var response SearchResult
+	response := SearchResult{Items: []SearchResultItem{}}
 	for result.Rows.Next() {
-		var item struct {
-			SourceUID string `json:"source_uid"`
-			Title     string `json:"title"`
-			Link      string `json:"link"`
-			Summary   string `json:"summary"`
-			DocType   string `json:"type"`
-			Lang      string `json:"lang"`
-			Snippet   string `json:"snippet"`
-		}
-		if err := result.Rows.Scan(&item.SourceUID, &item.Title, &item.Link, &item.Summary, &item.DocType, &item.Lang, &item.Snippet); err != nil {
+		var sourceUID, title, link, summary, docType, lang, snippet sql.NullString
+		if err := result.Rows.Scan(&sourceUID, &title, &link, &summary, &docType, &lang, &snippet); err != nil {
 			return SearchResult{}, err
+		}
+		item := SearchResultItem{
+			SourceUID: sourceUID.String,
+			Title:     title.String,
+			Link:      link.String,
+			Summary:   summary.String,
+			DocType:   docType.String,
+			Lang:      lang.String,
+			Snippet:   snippet.String,
 		}
 		response.Items = append(response.Items, item)
 	}
 	if err := result.Rows.Err(); err != nil {
 		return SearchResult{}, err
 	}
+	response.Items, result.HasMore = trimPageSlice(response.Items, result.Limit)
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	response.Queries.NextOffset = nextOffset
 	return response, nil
 }
 
-func performScreenshotSearch(ctx context.Context, query string, qType int, db *cdb.Handler) (ScreenshotResponse, error) {
+func performScreenshotSearch(ctx context.Context, query string, qType int, db *cdb.Handler, requested ...search.PageOverride) (ScreenshotResponse, error) {
 	var req ScreenshotRequest
-	searchQuery, err := requestSearchQuery(query, qType, &req, func() string { return req.URL }, nil)
+	searchQuery, page, err := requestSearchQueryWithPage(query, qType, &req, func() string { return req.URL }, requestedPageOverride(requested))
 	if err != nil {
 		return ScreenshotResponse{}, err
 	}
-	result, err := searchEngine(db).SearchScreenshotsContext(ctx, searchQuery)
+	result, err := searchEngine(db).SearchScreenshotsContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return ScreenshotResponse{}, err
 	}
 	defer result.Rows.Close() //nolint:errcheck
 
-	response := ScreenshotResponse{Limit: result.Limit, Offset: result.Offset}
+	response := ScreenshotResponse{Items: []ScreenshotRow{}}
 	for result.Rows.Next() {
-		if err := result.Rows.Scan(&response.SourceUID, &response.Link, &response.CreatedAt, &response.LastUpdatedAt, &response.Type, &response.Format, &response.Width, &response.Height, &response.ByteSize); err != nil {
+		var row ScreenshotRow
+		if err := result.Rows.Scan(&row.SourceUID, &row.Link, &row.CreatedAt, &row.LastUpdatedAt, &row.Type, &row.Format, &row.Width, &row.Height, &row.ByteSize); err != nil {
 			return ScreenshotResponse{}, err
 		}
+		response.Items = append(response.Items, row)
 	}
 	if err := result.Rows.Err(); err != nil {
 		return ScreenshotResponse{}, err
 	}
+	response.Items, result.HasMore = trimPageSlice(response.Items, result.Limit)
+	response.Limit, response.Offset = result.Limit, result.Offset
+	response.Count = len(response.Items)
+	response.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return ScreenshotResponse{}, err
+	}
+	response.NextOffset = nextOffset
+	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	response.Queries.NextOffset = nextOffset
+	if len(response.Items) > 0 {
+		legacy := response.Items[0]
+		response.SourceUID = legacy.SourceUID
+		response.Link = legacy.Link
+		response.CreatedAt = legacy.CreatedAt
+		response.LastUpdatedAt = legacy.LastUpdatedAt
+		response.Type = legacy.Type
+		response.Format = legacy.Format
+		response.Width = legacy.Width
+		response.Height = legacy.Height
+		response.ByteSize = legacy.ByteSize
+	}
 	return response, nil
 }
 
-func performWebObjectSearch(ctx context.Context, query string, qType int, db *cdb.Handler) (WebObjectResponse, error) {
+func performWebObjectSearch(ctx context.Context, query string, qType int, db *cdb.Handler, requested ...search.PageOverride) (WebObjectResponse, error) {
 	var req WebObjectRequest
-	searchQuery, err := requestSearchQuery(query, qType, &req, func() string { return req.URL }, func() (int, int) { return req.Limit, req.Offset })
+	searchQuery, page, err := requestSearchQueryWithPage(query, qType, &req, func() string { return req.URL }, requestedPageOverride(requested))
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
-	result, err := searchEngine(db).SearchWebObjectsContext(ctx, searchQuery)
-	if err != nil {
-		return WebObjectResponse{}, err
-	}
-	return readWebObjects(result)
-}
-
-func performWebObjectSearchBySourceID(ctx context.Context, sourceID int64, db *cdb.Handler) (WebObjectResponse, error) {
-	result, err := searchEngine(db).SearchWebObjectsBySourceIDContext(ctx, sourceID)
+	result, err := searchEngine(db).SearchWebObjectsContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
 	return readWebObjects(result)
 }
 
-func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db *cdb.Handler) (WebObjectResponse, error) {
-	result, err := searchEngine(db).SearchWebObjectsBySourceUIDContext(ctx, sourceUID)
+func performWebObjectSearchBySourceID(ctx context.Context, sourceID int64, db *cdb.Handler, requested ...search.FunctionOptions) (WebObjectResponse, error) {
+	var raw search.FunctionOptions
+	if len(requested) > 0 {
+		raw = requested[0]
+	}
+	opts, err := search.NormalizeObjectPageOptions(raw)
 	if err != nil {
 		return WebObjectResponse{}, err
 	}
-	return readWebObjects(result)
+	result, err := searchEngine(db).SearchWebObjectsBySourceIDContext(ctx, sourceID, opts)
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	return readSourceWebObjects(result)
 }
 
+func performWebObjectSearchBySourceUID(ctx context.Context, sourceUID string, db *cdb.Handler, requested ...search.FunctionOptions) (WebObjectResponse, error) {
+	var raw search.FunctionOptions
+	if len(requested) > 0 {
+		raw = requested[0]
+	}
+	opts, err := search.NormalizeObjectPageOptions(raw)
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	result, err := searchEngine(db).SearchWebObjectsBySourceUIDContext(ctx, sourceUID, opts)
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	return readSourceWebObjects(result)
+}
+
+// readWebObjects scans the generic /v1/search/webobject projection, which
+// does not select a page URL. Source-specific endpoints use
+// readSourceWebObjects with their page URL and has_more projection.
 func readWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
+	return readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) (bool, error) {
+		return false, result.Rows.Scan(
+			&row.SourceUID,
+			&row.ObjectLink,
+			&row.CreatedAt,
+			&row.LastUpdatedAt,
+			&row.ObjectType,
+			&row.ObjectHash,
+			&row.ObjectContent,
+			&row.ObjectHTML,
+			details,
+		)
+	})
+}
+
+func readSourceWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
+	response, err := readWebObjectRows(result, func(row *WebObjectRow, details *[]byte) (bool, error) {
+		var hasMore bool
+		err := result.Rows.Scan(
+			&row.SourceUID,
+			&row.PageURL,
+			&row.ObjectLink,
+			&row.CreatedAt,
+			&row.LastUpdatedAt,
+			&row.ObjectType,
+			&row.ObjectHash,
+			&row.ObjectContent,
+			&row.ObjectHTML,
+			details,
+			&hasMore,
+		)
+		return hasMore, err
+	})
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	if response.Items == nil {
+		response.Items = []WebObjectRow{}
+	}
+	return response, nil
+}
+
+func readWebObjectRows(result *search.QueryResult, scan func(*WebObjectRow, *[]byte) (bool, error)) (WebObjectResponse, error) {
 	defer result.Rows.Close() //nolint:errcheck
-	var response WebObjectResponse
+	response := WebObjectResponse{Items: []WebObjectRow{}}
+	rowHasMore := false
 	for result.Rows.Next() {
 		var row WebObjectRow
 		var details []byte
-		if err := result.Rows.Scan(&row.SourceUID, &row.ObjectLink, &row.CreatedAt, &row.LastUpdatedAt, &row.ObjectType, &row.ObjectHash, &row.ObjectContent, &row.ObjectHTML, &details); err != nil {
+		hasMore, err := scan(&row, &details)
+		if err != nil {
 			return WebObjectResponse{}, err
+		}
+		if hasMore {
+			rowHasMore = true
 		}
 		if !json.Valid(details) {
 			return WebObjectResponse{}, fmt.Errorf("invalid WebObjects.details JSON for %q", row.ObjectLink)
@@ -159,28 +352,43 @@ func readWebObjects(result *search.QueryResult) (WebObjectResponse, error) {
 	if err := result.Rows.Err(); err != nil {
 		return WebObjectResponse{}, err
 	}
+	var trimmedMore bool
+	response.Items, trimmedMore = trimPageSlice(response.Items, result.Limit)
+	result.HasMore = result.HasMore || rowHasMore || trimmedMore
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return WebObjectResponse{}, err
+	}
+	response.Queries.NextOffset = nextOffset
 	return response, nil
 }
 
-func performScrapedDataSearch(ctx context.Context, query string, qType int, db *cdb.Handler) (ScrapedDataResponse, error) {
+func performScrapedDataSearch(ctx context.Context, query string, qType int, db *cdb.Handler, requested ...search.PageOverride) (ScrapedDataResponse, error) {
 	var req ScrapedDataRequest
-	searchQuery, err := requestSearchQuery(query, qType, &req, func() string { return req.URL }, nil)
+	searchQuery, page, err := requestSearchQueryWithPage(query, qType, &req, func() string { return req.URL }, requestedPageOverride(requested))
 	if err != nil {
 		return ScrapedDataResponse{}, err
 	}
-	result, err := searchEngine(db).SearchScrapedDataContext(ctx, searchQuery)
+	result, err := searchEngine(db).SearchScrapedDataContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return ScrapedDataResponse{}, err
 	}
 	defer result.Rows.Close() //nolint:errcheck
-	var response ScrapedDataResponse
+	response := ScrapedDataResponse{Items: []ScrapedDataRow{}}
 	for result.Rows.Next() {
 		var row ScrapedDataRow
+		var sourceID sql.NullInt64
+		var sourceUID, pageURL, collectedAt sql.NullString
 		var details []byte
-		if err := result.Rows.Scan(&row.SourceID, &row.SourceUID, &row.URL, &row.CollectedAt, &details); err != nil {
+		if err := result.Rows.Scan(&sourceID, &sourceUID, &pageURL, &collectedAt, &details); err != nil {
 			return ScrapedDataResponse{}, err
 		}
+		row.SourceID = uint64(sourceID.Int64)
+		row.SourceUID = sourceUID.String
+		row.URL = pageURL.String
+		row.CollectedAt = collectedAt.String
 		if len(details) > 0 {
 			if err := json.Unmarshal(details, &row.Details); err != nil {
 				return ScrapedDataResponse{}, err
@@ -191,25 +399,32 @@ func performScrapedDataSearch(ctx context.Context, query string, qType int, db *
 	if err := result.Rows.Err(); err != nil {
 		return ScrapedDataResponse{}, err
 	}
+	response.Items, result.HasMore = trimPageSlice(response.Items, result.Limit)
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return ScrapedDataResponse{}, err
+	}
+	response.Queries.NextOffset = nextOffset
 	return response, nil
 }
 
-func performCorrelatedSitesSearch(ctx context.Context, query string, qType int, db *cdb.Handler) (CorrelatedSitesResponse, error) {
+func performCorrelatedSitesSearch(ctx context.Context, query string, qType int, db *cdb.Handler, requested ...search.PageOverride) (CorrelatedSitesResponse, error) {
 	var req CorrelatedSitesRequest
-	searchQuery, err := requestSearchQuery(query, qType, &req, func() string { return req.URL }, nil)
+	searchQuery, page, err := requestSearchQueryWithPage(query, qType, &req, func() string { return req.URL }, requestedPageOverride(requested))
 	if err != nil {
 		return CorrelatedSitesResponse{}, err
 	}
-	result, err := searchEngine(db).SearchCorrelatedSitesContext(ctx, searchQuery)
+	result, err := searchEngine(db).SearchCorrelatedSitesContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return CorrelatedSitesResponse{}, err
 	}
 	defer result.Rows.Close() //nolint:errcheck
-	var response CorrelatedSitesResponse
+	response := CorrelatedSitesResponse{Items: []CorrelatedSitesRow{}}
 	for result.Rows.Next() {
 		var row CorrelatedSitesRow
-		var createdAt string
+		var createdAt sql.NullString
 		var whois, ssl []byte
 		if err := result.Rows.Scan(&row.SourceID, &row.SourceUID, &row.URL, &createdAt, &whois, &ssl); err != nil {
 			return CorrelatedSitesResponse{}, err
@@ -229,22 +444,29 @@ func performCorrelatedSitesSearch(ctx context.Context, query string, qType int, 
 	if err := result.Rows.Err(); err != nil {
 		return CorrelatedSitesResponse{}, err
 	}
+	response.Items, result.HasMore = trimPageSlice(response.Items, result.Limit)
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return CorrelatedSitesResponse{}, err
+	}
+	response.Queries.NextOffset = nextOffset
 	return response, nil
 }
 
-func performNetInfoSearch(ctx context.Context, query string, qType int, db *cdb.Handler) (NetInfoResponse, error) {
-	var req QueryRequest
-	searchQuery, err := requestSearchQuery(query, qType, &req, func() string { return req.Title }, nil)
+func performNetInfoSearch(ctx context.Context, query string, qType int, db *cdb.Handler, requested ...search.PageOverride) (NetInfoResponse, error) {
+	var req titleSearchRequest
+	searchQuery, page, err := requestSearchQueryWithPage(query, qType, &req, func() string { return req.Title }, requestedPageOverride(requested))
 	if err != nil {
 		return NetInfoResponse{}, err
 	}
-	result, err := searchEngine(db).SearchNetInfoContext(ctx, searchQuery)
+	result, err := searchEngine(db).SearchNetInfoContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return NetInfoResponse{}, err
 	}
 	defer result.Rows.Close() //nolint:errcheck
-	var response NetInfoResponse
+	response := NetInfoResponse{Items: []NetInfoRow{}}
 	for result.Rows.Next() {
 		var row NetInfoRow
 		var details []byte
@@ -261,22 +483,29 @@ func performNetInfoSearch(ctx context.Context, query string, qType int, db *cdb.
 	if err := result.Rows.Err(); err != nil {
 		return NetInfoResponse{}, err
 	}
+	response.Items, result.HasMore = trimPageSlice(response.Items, result.Limit)
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return NetInfoResponse{}, err
+	}
+	response.Queries.NextOffset = nextOffset
 	return response, nil
 }
 
-func performHTTPInfoSearch(ctx context.Context, query string, qType int, db *cdb.Handler) (HTTPInfoResponse, error) {
-	var req QueryRequest
-	searchQuery, err := requestSearchQuery(query, qType, &req, func() string { return req.Title }, nil)
+func performHTTPInfoSearch(ctx context.Context, query string, qType int, db *cdb.Handler, requested ...search.PageOverride) (HTTPInfoResponse, error) {
+	var req titleSearchRequest
+	searchQuery, page, err := requestSearchQueryWithPage(query, qType, &req, func() string { return req.Title }, requestedPageOverride(requested))
 	if err != nil {
 		return HTTPInfoResponse{}, err
 	}
-	result, err := searchEngine(db).SearchHTTPInfoContext(ctx, searchQuery)
+	result, err := searchEngine(db).SearchHTTPInfoContext(ctx, searchQuery, apiLookAheadPage(page))
 	if err != nil {
 		return HTTPInfoResponse{}, err
 	}
 	defer result.Rows.Close() //nolint:errcheck
-	var response HTTPInfoResponse
+	response := HTTPInfoResponse{Items: []HTTPInfoRow{}}
 	for result.Rows.Next() {
 		var row HTTPInfoRow
 		var details []byte
@@ -293,6 +522,13 @@ func performHTTPInfoSearch(ctx context.Context, query string, qType int, db *cdb
 	if err := result.Rows.Err(); err != nil {
 		return HTTPInfoResponse{}, err
 	}
+	response.Items, result.HasMore = trimPageSlice(response.Items, result.Limit)
 	response.Queries.Limit, response.Queries.Offset = result.Limit, result.Offset
+	response.Queries.HasMore = result.HasMore
+	nextOffset, err := pageNextOffset(result.Offset, len(response.Items), result.HasMore)
+	if err != nil {
+		return HTTPInfoResponse{}, err
+	}
+	response.Queries.NextOffset = nextOffset
 	return response, nil
 }

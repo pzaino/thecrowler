@@ -62,6 +62,82 @@ func TestWebObjectsBySourceIDQueryUsesBIGINTParameter(t *testing.T) {
 	}
 }
 
+func TestSourceWebObjectQueriesJoinSearchIndexForPageURL(t *testing.T) {
+	queries := map[string]string{
+		"source_id":  sqlWebObjectsBySourceID,
+		"source_uid": sqlWebObjectsBySourceUID,
+	}
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			for _, fragment := range []string{
+				"SearchIndex AS si ON woi.index_id = si.index_id",
+				"si.page_url",
+				"wo.object_link",
+				"wo.details",
+			} {
+				if !strings.Contains(query, fragment) {
+					t.Fatalf("%s query missing %q: %s", name, fragment, query)
+				}
+			}
+			if strings.Index(query, "si.page_url") > strings.Index(query, "wo.object_link") {
+				t.Fatalf("%s query projects page_url after object_link: %s", name, query)
+			}
+			if strings.Contains(query, "LEFT JOIN\n    SearchIndex AS si") {
+				t.Fatalf("%s query must require the indexed page association: %s", name, query)
+			}
+		})
+	}
+}
+
+func TestSourceWebObjectQueriesUseDeterministicBoundedAssociations(t *testing.T) {
+	queries := map[string]string{
+		"source_id":  sqlWebObjectsBySourceID,
+		"source_uid": sqlWebObjectsBySourceUID,
+	}
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			for _, fragment := range []string{
+				"WITH source_associations AS",
+				"LIMIT $2 OFFSET $3",
+				"ROW_NUMBER() OVER",
+				"COUNT(*) OVER ()",
+				"page_position < $2",
+				"association_count >= $2",
+				"ORDER BY",
+				"wo.created_at DESC",
+				"wo.object_id DESC",
+				"si.index_id DESC",
+			} {
+				if !strings.Contains(query, fragment) {
+					t.Fatalf("%s query missing %q: %s", name, fragment, query)
+				}
+			}
+			limitPosition := strings.Index(query, "LIMIT $2 OFFSET $3")
+			if limitPosition < 0 {
+				t.Fatalf("%s query has no LIMIT/OFFSET clause", name)
+			}
+			payloadPosition := strings.Index(query, "wo.object_content")
+			if payloadPosition <= limitPosition {
+				t.Fatalf("%s query loads full object payload before paging associations", name)
+			}
+			if strings.Contains(query[:limitPosition], "wo.object_content") ||
+				strings.Contains(query[:limitPosition], "wo.object_html") ||
+				strings.Contains(query[:limitPosition], "wo.details") {
+				t.Fatalf("%s association page loads large payload columns: %s", name, query)
+			}
+		})
+	}
+}
+
+func TestGenericWebObjectQueryProjectionRemainsUnchanged(t *testing.T) {
+	if strings.Contains(sqlWebObjectsBody, "si.page_url") {
+		t.Fatalf("generic webobject projection unexpectedly changed: %s", sqlWebObjectsBody)
+	}
+	if strings.Contains(sqlWebObjectsBody, "page_url") {
+		t.Fatalf("generic webobject projection unexpectedly selects page_url: %s", sqlWebObjectsBody)
+	}
+}
+
 func TestSourceUIDQueriesUseParametersAndReturnStableIdentifier(t *testing.T) {
 	queries := map[string]struct {
 		query     string
@@ -161,7 +237,7 @@ func TestCorrelatedSitesDirectQueryUsesTypedPaginationParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sqlQuery := sqlCorrelatedSitesBody + " ORDER BY created_at DESC LIMIT $2 OFFSET $3;"
+	sqlQuery := sqlCorrelatedSitesBody + " ORDER BY created_at DESC, source_id DESC, url ASC, order_netinfo_id DESC NULLS LAST, order_httpinfo_id DESC NULLS LAST LIMIT $2 OFFSET $3;"
 	params := []any{domain, limit, offset}
 	if params[0] != "example.com" {
 		t.Fatalf("domain parameter = %#v, want raw domain", params[0])
@@ -253,9 +329,9 @@ func TestParseAdvancedQueryKeepsURLQueryStringTogether(t *testing.T) {
 	}
 }
 
-func TestParseAdvancedQueryPreservesURLQueryParametersAndPagination(t *testing.T) {
+func TestParseAdvancedQueryPreservesLiteralURLQueryParametersNamedLimitAndOffset(t *testing.T) {
 	engine := NewSearcher(nil, cfg.Config{})
-	input := "https://example.com/login?first=one&second=two&limit:7&offset:3"
+	input := "https://example.com/login?first=one&second=two&limit=7&offset=3"
 
 	parsed, err := engine.ParseAdvancedQuery("SELECT * FROM table WHERE ", input, "")
 	if err != nil {
@@ -263,10 +339,26 @@ func TestParseAdvancedQueryPreservesURLQueryParametersAndPagination(t *testing.T
 	}
 
 	params := parsed.Params()
-	if got, want := params[0], "%https://example.com/login?first=one&second=two%"; got != want {
+	if got, want := params[0], "%"+strings.ToLower(input)+"%"; got != want {
 		t.Fatalf("search parameter = %#v, want %#v", got, want)
 	}
-	if parsed.Limit() != 7 || parsed.Offset() != 3 {
-		t.Fatalf("pagination = (%d, %d), want (7, 3)", parsed.Limit(), parsed.Offset())
+	if parsed.Limit() != DefaultObjectPageLimit || parsed.Offset() != 0 {
+		t.Fatalf("pagination = (%d, %d), want (%d, 0)", parsed.Limit(), parsed.Offset(), DefaultObjectPageLimit)
+	}
+}
+
+func TestParseAdvancedQueryExplicitPageOverridesEmbeddedModifiers(t *testing.T) {
+	engine := NewSearcher(nil, cfg.Config{})
+	parsed, err := engine.ParseAdvancedQueryWithPage(
+		"SELECT * FROM table WHERE ",
+		"login &limit:25 &offset:5",
+		"",
+		PageOverride{Limit: 1000, LimitSet: true, Offset: 0, OffsetSet: true},
+	)
+	if err != nil {
+		t.Fatalf("ParseAdvancedQueryWithPage() error = %v", err)
+	}
+	if parsed.Limit() != 1000 || parsed.Offset() != 0 {
+		t.Fatalf("pagination = (%d, %d), want (1000, 0)", parsed.Limit(), parsed.Offset())
 	}
 }

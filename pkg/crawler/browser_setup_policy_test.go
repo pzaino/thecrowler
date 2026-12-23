@@ -99,8 +99,8 @@ func TestBrowserSetupPolicyOnSessionStartResetsForReplacementSession(t *testing.
 func TestBrowserSetupPolicyFailedSetupIsRetried(t *testing.T) {
 	driver := &fakeSetupDriver{sessionID: "sess-failure", getErr: errors.New("blank navigation failed")}
 	ctx := browserSetupPolicyContext(cfg.BrowserSetupPolicyOnSessionStart, driver)
-	if err := setupBrowserForPurpose(driver, ctx, urlPurposePage); err != nil {
-		t.Fatalf("setup failure must preserve the historical log-and-continue path: %v", err)
+	if err := setupBrowserForPurpose(driver, ctx, urlPurposePage); err == nil {
+		t.Fatal("setup failure must be returned to the caller")
 	}
 	if driver.getCalls != 1 {
 		t.Fatalf("first attempt navigations = %d, want 1", driver.getCalls)
@@ -124,8 +124,8 @@ func TestBrowserSetupPolicyFailedSetupIsRetried(t *testing.T) {
 func TestBrowserSetupPolicyPartialSetupFailureIsRetried(t *testing.T) {
 	driver := &fakeSetupDriver{sessionID: "sess-partial", scriptErr: errors.New("reinforcement failed")}
 	ctx := browserSetupPolicyContext(cfg.BrowserSetupPolicyOnSessionStart, driver)
-	if err := setupBrowserForPurpose(driver, ctx, urlPurposePage); err != nil {
-		t.Fatalf("partial setup failure must preserve the historical log-and-continue path: %v", err)
+	if err := setupBrowserForPurpose(driver, ctx, urlPurposePage); err == nil {
+		t.Fatal("partial setup failure must be returned to the caller")
 	}
 	if ctx.browserSetupSessionID != "" {
 		t.Fatalf("partial failed setup recorded session %q", ctx.browserSetupSessionID)

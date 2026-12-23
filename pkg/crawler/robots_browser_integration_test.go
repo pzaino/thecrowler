@@ -48,6 +48,9 @@ const (
 	robotsFixtureRedirect    robotsFixtureMode = "redirect"
 	robotsFixtureNoContent   robotsFixtureMode = "no-content"
 	robotsFixtureLongChain   robotsFixtureMode = "long-chain"
+	robotsFixtureCorrupted   robotsFixtureMode = "corrupted"
+	robotsFixtureRateLimited robotsFixtureMode = "rate-limited"
+	robotsFixtureProhibiting robotsFixtureMode = "prohibiting"
 )
 
 type robotsFixtureServer struct {
@@ -135,6 +138,16 @@ func (f *robotsFixtureServer) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		case robotsFixtureLongChain:
 			http.Redirect(w, r, "/robots-hop/1", http.StatusFound)
+		case robotsFixtureCorrupted:
+			// No line terminator within the supported parse limit: the
+			// incomplete oversized line cannot be interpreted safely.
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(strings.Repeat("x", robotsMaxDocumentBytes+1024)))
+		case robotsFixtureRateLimited:
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case robotsFixtureProhibiting:
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte("User-agent: *\nDisallow: /seed\n"))
 		default:
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			_, _ = w.Write([]byte("User-agent: *\nDisallow: /private\nAllow: /private/allowed\nDisallow: /a/b$\nDisallow: /blocked\nDisallow: /search?q=%27$\nDisallow: /search?q=%22$\n"))
@@ -645,23 +658,27 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 		t.Fatalf("404-policy target requests = %d, want 1", notFound.count("/ok"))
 	}
 
-	// 9. 503 is unreachable and denies the origin without a target request.
+	// 9. 503 leaves the policy unavailable in the diagnostic state and is
+	// ignored at admission; the target is collected normally.
 	unavailableCtx := robotsIntegrationContext(t, unavailable.base+"/seed", driver, true)
 	if err := unavailableCtx.ensureRobotsPolicy("e2e"); err != nil {
 		t.Fatalf("503 ensureRobotsPolicy: %v", err)
 	}
 	if policy, found := unavailableCtx.robotsPolicyForOrigin(unavailable.base); !found || policy.state != robotsPolicyUnreachable {
-		t.Fatalf("503 policy state = %+v found=%v, want unreachable", policy, found)
+		t.Fatalf("503 policy state = %+v found=%v, want unreachable diagnostic state", policy, found)
 	}
-	if !skipURL(unavailableCtx, "e2e", unavailable.base+"/ok") {
-		t.Fatal("unreachable origin was admitted")
+	if skipURL(unavailableCtx, "e2e", unavailable.base+"/ok") {
+		t.Fatal("unavailable robots policy must not block the target")
 	}
-	if unavailable.count("/ok") != 0 {
-		t.Fatalf("unreachable-policy target requests = %d, want 0", unavailable.count("/ok"))
+	if _, _, err := getURLContent(unavailable.base+"/ok", unavailableCtx.wd, 1, unavailableCtx, "e2e", urlPurposePage); err != nil {
+		t.Fatalf("503-policy target navigation: %v", err)
+	}
+	if unavailable.count("/ok") != 1 {
+		t.Fatalf("503-policy target requests = %d, want 1", unavailable.count("/ok"))
 	}
 
 	// 10. A confirmed 204 has no committed document but is a known empty
-	// policy; the narrow frame-only fallback must not deny the origin.
+	// policy; the narrow frame-only fallback must install that known outcome.
 	noContentCtx := robotsIntegrationContext(t, noContent.base+"/seed", driver, true)
 	if err := noContentCtx.ensureRobotsPolicy("e2e"); err != nil {
 		t.Fatalf("204 ensureRobotsPolicy: %v", err)
@@ -698,22 +715,103 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 		t.Fatalf("redirected-policy denied target requests = %d, want 0", redirected.count("/blocked"))
 	}
 
-	// 12. More than five observed hops must not install an allow policy.
+	// 12. More than five observed hops cannot produce a usable policy; the
+	// unavailable policy is ignored and the target remains collectable.
 	chainCtx := robotsIntegrationContext(t, longChain.base+"/seed", driver, true)
 	if err := chainCtx.ensureRobotsPolicy("e2e"); err != nil {
 		t.Fatalf("long-chain ensureRobotsPolicy: %v", err)
 	}
 	if policy, found := chainCtx.robotsPolicyForOrigin(longChain.base); !found || policy.state != robotsPolicyUnreachable {
-		t.Fatalf("long-chain policy state = %+v found=%v, want unreachable", policy, found)
+		t.Fatalf("long-chain policy state = %+v found=%v, want unreachable diagnostic state", policy, found)
 	}
-	if !skipURL(chainCtx, "e2e", longChain.base+"/ok") {
-		t.Fatal("long-chain origin was admitted")
+	if skipURL(chainCtx, "e2e", longChain.base+"/ok") {
+		t.Fatal("long-chain unavailable policy must not block the target")
 	}
-	if longChain.count("/ok") != 0 {
-		t.Fatalf("long-chain target requests = %d, want 0", longChain.count("/ok"))
+	if _, _, err := getURLContent(longChain.base+"/ok", chainCtx.wd, 1, chainCtx, "e2e", urlPurposePage); err != nil {
+		t.Fatalf("long-chain-policy target navigation: %v", err)
+	}
+	if longChain.count("/ok") != 1 {
+		t.Fatalf("long-chain target requests = %d, want 1", longChain.count("/ok"))
 	}
 
-	// 14. Disabled mode performs no policy prefetch and keeps ordinary
+	// 13. Every unavailable/empty policy fixture must complete a full initial
+	// source collection, cache the policy outcome, and keep policy metadata
+	// isolated from the collected page. 404/204 are known empty policies; 503,
+	// 429 and corrupted/oversized documents are diagnostic ignored policies.
+	ignoredModes := []struct {
+		name      string
+		mode      robotsFixtureMode
+		wantState robotsPolicyState
+	}{
+		{name: "missing-404", mode: robotsFixtureNotFound, wantState: robotsPolicyKnown},
+		{name: "unavailable-503", mode: robotsFixtureUnavailable, wantState: robotsPolicyUnreachable},
+		{name: "empty-204", mode: robotsFixtureNoContent, wantState: robotsPolicyKnown},
+		{name: "corrupted-oversized", mode: robotsFixtureCorrupted, wantState: robotsPolicyUnreachable},
+		{name: "rate-limited-429", mode: robotsFixtureRateLimited, wantState: robotsPolicyUnreachable},
+	}
+	for _, tc := range ignoredModes {
+		fixture := newRobotsFixtureServer(t, tc.mode)
+		ctx := robotsIntegrationContext(t, fixture.base+"/seed", driver, true)
+		page, currentURL, html, _, err := ctx.crawlInitialURLVDI("e2e-" + tc.name)
+		if err != nil {
+			t.Fatalf("%s crawlInitialURLVDI: %v", tc.name, err)
+		}
+		if page == nil || currentURL != fixture.base+"/seed" || !strings.Contains(html, "fixture") {
+			t.Fatalf("%s seed page not collected: pageNil=%v current=%q htmlLen=%d", tc.name, page == nil, currentURL, len(html))
+		}
+		if fixture.count("/robots.txt") != 1 || fixture.count("/seed") != 1 {
+			t.Fatalf("%s requests: robots=%d seed=%d, want 1/1",
+				tc.name, fixture.count("/robots.txt"), fixture.count("/seed"))
+		}
+		if fixture.indexOf("/robots.txt") > fixture.indexOf("/seed") {
+			t.Fatalf("%s robots must precede seed: %v", tc.name, fixture.sequence())
+		}
+		policy, found := ctx.robotsPolicyForOrigin(fixture.base)
+		if !found || policy.state != tc.wantState {
+			t.Fatalf("%s policy = %+v found=%v, want state %v", tc.name, policy, found, tc.wantState)
+		}
+		if ctx.Status.TotalErrors.Load() != 0 || ctx.Status.LastError != "" {
+			t.Fatalf("%s policy outcome was recorded as a collection error: errors=%d last=%q",
+				tc.name, ctx.Status.TotalErrors.Load(), ctx.Status.LastError)
+		}
+		if ctx.Status.TotalPages.Load() != 0 {
+			t.Fatalf("%s direct policy/seed navigation incremented TotalPages: %d", tc.name, ctx.Status.TotalPages.Load())
+		}
+		assertSeedLogIsolation(t, ctx, fixture.base+"/seed", fixture.base+"/robots.txt")
+
+		// The failed/empty policy outcome is cached for this collection.
+		if skipURL(ctx, "e2e-"+tc.name, fixture.base+"/second") {
+			t.Fatalf("%s cached policy blocked a second target", tc.name)
+		}
+		if _, _, err := getURLContent(fixture.base+"/second", ctx.wd, 1, ctx, "e2e-"+tc.name, urlPurposePage); err != nil {
+			t.Fatalf("%s second target navigation: %v", tc.name, err)
+		}
+		if fixture.count("/second") != 1 || fixture.count("/robots.txt") != 1 {
+			t.Fatalf("%s cached requests: second=%d robots=%d, want 1/1",
+				tc.name, fixture.count("/second"), fixture.count("/robots.txt"))
+		}
+		if ctx.Status.TotalErrors.Load() != 0 || ctx.Status.LastError != "" {
+			t.Fatalf("%s collection errors after second target: errors=%d last=%q",
+				tc.name, ctx.Status.TotalErrors.Load(), ctx.Status.LastError)
+		}
+	}
+
+	// 14. A valid prohibiting policy remains enforced: robots is requested,
+	// the denied initial seed is not requested, and it is not collected.
+	prohibiting := newRobotsFixtureServer(t, robotsFixtureProhibiting)
+	prohibitingCtx := robotsIntegrationContext(t, prohibiting.base+"/seed", driver, true)
+	if _, _, _, _, err := prohibitingCtx.crawlInitialURLVDI("e2e-prohibiting"); !errors.Is(err, errRobotsDisallowed) {
+		t.Fatalf("prohibiting policy err = %v, want errRobotsDisallowed", err)
+	}
+	if prohibiting.count("/robots.txt") != 1 || prohibiting.count("/seed") != 0 {
+		t.Fatalf("prohibiting policy requests: robots=%d seed=%d, want 1/0",
+			prohibiting.count("/robots.txt"), prohibiting.count("/seed"))
+	}
+	if prohibitingCtx.Status.TotalPages.Load() != 0 {
+		t.Fatalf("prohibiting policy collected a page: %d", prohibitingCtx.Status.TotalPages.Load())
+	}
+
+	// 15. Disabled mode performs no policy prefetch and keeps ordinary
 	// navigation working.
 	disabled := robotsIntegrationContext(t, plain.base+"/seed", driver, false)
 	disabledRobotsBefore := plain.count("/robots.txt")
@@ -731,7 +829,7 @@ func TestRobotsTxtBrowserFixture(t *testing.T) {
 		t.Fatalf("disabled navigation did not request the target: %d -> %d", beforePrivate, plain.count("/private/x"))
 	}
 
-	// 15. Disabled mode uses a fresh origin and proves the browser's actual
+	// 16. Disabled mode uses a fresh origin and proves the browser's actual
 	// query serialization reaches the wire without a policy prefetch.
 	queryDisabled := newRobotsFixtureServer(t, robotsFixtureRules)
 	disabledQuery := robotsIntegrationContext(t, queryDisabled.base+"/seed", driver, false)

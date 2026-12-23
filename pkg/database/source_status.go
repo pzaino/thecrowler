@@ -19,6 +19,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
@@ -60,6 +62,14 @@ type SourceEmailStatusRow struct {
 	ProcessedCount        uint64
 	FailedCount           uint64
 	LastErrorCategory     string
+}
+
+// SourceStatusPage is one bounded page of source status rows. HasMore is
+// determined from a single lightweight look-ahead row before email-status
+// enrichment runs for the selected page only.
+type SourceStatusPage struct {
+	Rows    []SourceStatusRow
+	HasMore bool
 }
 
 const sourceStatusSelect = `
@@ -117,28 +127,33 @@ func GetSourceStatusByURL(db *Handler, sourceURL string) ([]SourceStatusRow, err
 
 // GetSourceStatusByURLContext retrieves source status rows using ctx.
 func GetSourceStatusByURLContext(ctx context.Context, db *Handler, sourceURL string) ([]SourceStatusRow, error) {
-	if db == nil || *db == nil {
-		return nil, fmt.Errorf("database handler is nil")
+	_, query, args, err := sourceStatusByURLQuery(db, sourceURL)
+	if err != nil {
+		return nil, err
 	}
+	return queryUnboundedSourceStatuses(ctx, db, query, args, "retrieve source status by URL")
+}
 
+func sourceStatusByURLQuery(db *Handler, sourceURL string) (string, string, []any, error) {
+	if db == nil || *db == nil {
+		return "", "", nil, fmt.Errorf("database handler is nil")
+	}
 	normalizedURL := cmn.NormalizeURL(sourceURL)
 	cmn.DebugMsg(cmn.DbgLvlDebug5, "Source URL: %s", normalizedURL)
+	args := []any{"%" + normalizedURL + "%"}
+	query := sourceStatusSelect + "\n\tWHERE url LIKE " + sourceStatusPlaceholderAt(db, len(args)) + "\n\tORDER BY source_id ASC"
+	return normalizedURL, query, args, nil
+}
 
-	query := sourceStatusSelect + "\n\tWHERE url LIKE " + sourceStatusPlaceholder(db)
-	rows, err := (*db).QueryContext(ctx, query, "%"+normalizedURL+"%")
+// GetSourceStatusByURLPageContext returns one bounded page ordered by source_id.
+// Pagination is applied in SQL before email enrichment and only selected rows
+// are enriched.
+func GetSourceStatusByURLPageContext(ctx context.Context, db *Handler, sourceURL string, limit, offset int) (SourceStatusPage, error) {
+	_, query, args, err := sourceStatusByURLQuery(db, sourceURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve source status by URL: %w", err)
+		return SourceStatusPage{}, err
 	}
-	defer rows.Close() //nolint:errcheck // We can't check return value on defer
-
-	statuses, err := scanSourceStatusRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	if err := attachSourceEmailStatuses(ctx, db, statuses); err != nil {
-		return nil, err
-	}
-	return statuses, nil
+	return querySourceStatusPage(ctx, db, query, args, limit, offset, "retrieve source status by URL")
 }
 
 // ListSourceStatusesByURLFilter retrieves source status rows whose URL contains urlFilter.
@@ -149,26 +164,31 @@ func ListSourceStatusesByURLFilter(db *Handler, urlFilter string) ([]SourceStatu
 
 // ListSourceStatusesByURLFilterContext lists filtered source statuses using ctx.
 func ListSourceStatusesByURLFilterContext(ctx context.Context, db *Handler, urlFilter string) ([]SourceStatusRow, error) {
+	query, args, err := sourceStatusByURLFilterQuery(db, urlFilter)
+	if err != nil {
+		return nil, err
+	}
+	return queryUnboundedSourceStatuses(ctx, db, query, args, "list source statuses by URL filter")
+}
+
+func sourceStatusByURLFilterQuery(db *Handler, urlFilter string) (string, []any, error) {
 	if db == nil || *db == nil {
-		return nil, fmt.Errorf("database handler is nil")
+		return "", nil, fmt.Errorf("database handler is nil")
 	}
-
 	filter := strings.TrimSpace(urlFilter)
-	query := sourceStatusSelect + "\n\tWHERE url LIKE " + sourceStatusPlaceholder(db)
-	rows, err := (*db).QueryContext(ctx, query, "%"+filter+"%")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list source statuses by URL filter: %w", err)
-	}
-	defer rows.Close() //nolint:errcheck // We can't check return value on defer
+	args := []any{"%" + filter + "%"}
+	query := sourceStatusSelect + "\n\tWHERE url LIKE " + sourceStatusPlaceholderAt(db, len(args)) + "\n\tORDER BY source_id ASC"
+	return query, args, nil
+}
 
-	statuses, err := scanSourceStatusRows(rows)
+// ListSourceStatusesByURLFilterPageContext returns one bounded filtered page.
+// Pagination is applied in SQL before email enrichment.
+func ListSourceStatusesByURLFilterPageContext(ctx context.Context, db *Handler, urlFilter string, limit, offset int) (SourceStatusPage, error) {
+	query, args, err := sourceStatusByURLFilterQuery(db, urlFilter)
 	if err != nil {
-		return nil, err
+		return SourceStatusPage{}, err
 	}
-	if err := attachSourceEmailStatuses(ctx, db, statuses); err != nil {
-		return nil, err
-	}
-	return statuses, nil
+	return querySourceStatusPage(ctx, db, query, args, limit, offset, "list source statuses by URL filter")
 }
 
 // ListSourceStatuses retrieves all source status rows.
@@ -181,14 +201,29 @@ func ListSourceStatusesContext(ctx context.Context, db *Handler) ([]SourceStatus
 	if db == nil || *db == nil {
 		return nil, fmt.Errorf("database handler is nil")
 	}
+	query := sourceStatusSelect + "\n\tORDER BY source_id ASC"
+	return queryUnboundedSourceStatuses(ctx, db, query, []any{}, "list source statuses")
+}
 
-	rows, err := (*db).QueryContext(ctx, sourceStatusSelect)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list source statuses: %w", err)
+// ListSourceStatusesPageContext returns one bounded page of all source statuses
+// ordered by source_id. Pagination is applied before email enrichment.
+func ListSourceStatusesPageContext(ctx context.Context, db *Handler, limit, offset int) (SourceStatusPage, error) {
+	if db == nil || *db == nil {
+		return SourceStatusPage{}, fmt.Errorf("database handler is nil")
 	}
-	defer rows.Close() //nolint:errcheck // We can't check return value on defer
+	query := sourceStatusSelect + "\n\tORDER BY source_id ASC"
+	return querySourceStatusPage(ctx, db, query, []any{}, limit, offset, "list source statuses")
+}
 
+func queryUnboundedSourceStatuses(ctx context.Context, db *Handler, query string, args []any, operation string) ([]SourceStatusRow, error) {
+	rows, err := (*db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to %s: %w", operation, err)
+	}
 	statuses, err := scanSourceStatusRows(rows)
+	if closeErr := rows.Close(); closeErr != nil && err == nil {
+		err = fmt.Errorf("failed to close source status rows: %w", closeErr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -198,12 +233,53 @@ func ListSourceStatusesContext(ctx context.Context, db *Handler) ([]SourceStatus
 	return statuses, nil
 }
 
+func querySourceStatusPage(ctx context.Context, db *Handler, query string, args []any, limit, offset int, operation string) (SourceStatusPage, error) {
+	if limit <= 0 {
+		return SourceStatusPage{}, fmt.Errorf("limit must be positive")
+	}
+	if offset < 0 {
+		return SourceStatusPage{}, fmt.Errorf("offset must be non-negative")
+	}
+	if limit > math.MaxInt-1 {
+		return SourceStatusPage{}, fmt.Errorf("limit exceeds maximum representable value %d", math.MaxInt-1)
+	}
+	// One lightweight look-ahead row determines continuation without enriching
+	// a row outside the selected page.
+	args = append(args, limit+1)
+	query += "\n\tLIMIT " + sourceStatusPlaceholderAt(db, len(args))
+	args = append(args, offset)
+	query += "\n\tOFFSET " + sourceStatusPlaceholderAt(db, len(args))
+	rows, err := (*db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return SourceStatusPage{}, fmt.Errorf("failed to %s: %w", operation, err)
+	}
+	statuses, err := scanSourceStatusRows(rows)
+	if closeErr := rows.Close(); closeErr != nil && err == nil {
+		err = fmt.Errorf("failed to close source status rows: %w", closeErr)
+	}
+	if err != nil {
+		return SourceStatusPage{}, err
+	}
+	page := SourceStatusPage{Rows: statuses, HasMore: len(statuses) > limit}
+	if page.HasMore {
+		page.Rows = page.Rows[:limit]
+	}
+	if err := attachSourceEmailStatuses(ctx, db, page.Rows); err != nil {
+		return SourceStatusPage{}, err
+	}
+	return page, nil
+}
+
 func sourceStatusPlaceholder(db *Handler) string {
+	return sourceStatusPlaceholderAt(db, 1)
+}
+
+func sourceStatusPlaceholderAt(db *Handler, position int) string {
 	switch normalizeInformationSeedDBMS((*db).DBMS()) {
 	case DBMySQLStr, DBSQLiteStr:
 		return "?"
 	default:
-		return "$1"
+		return "$" + strconv.Itoa(position)
 	}
 }
 
@@ -250,7 +326,9 @@ const sourceEmailStatusSelect = `
 		       SUM(CASE WHEN disposition = 'quarantined' THEN 1 ELSE 0 END) AS failed_count
 		FROM EmailMessageState
 		GROUP BY source_id
-	) messages ON messages.source_id = mailbox.source_id
+	) messages ON messages.source_id = mailbox.source_id`
+
+const sourceEmailStatusGroupBy = `
 	GROUP BY mailbox.source_id, messages.processed_count, messages.failed_count`
 
 const sourceEmailLastErrorsSelect = `
@@ -265,7 +343,23 @@ func attachSourceEmailStatuses(ctx context.Context, db *Handler, statuses []Sour
 	}
 
 	bySourceID := make(map[uint64]*SourceEmailStatusRow, len(statuses))
-	rows, err := (*db).QueryContext(ctx, sourceEmailStatusSelect)
+	sourceIDs := make([]uint64, 0, len(statuses))
+	seenSourceIDs := make(map[uint64]struct{}, len(statuses))
+	for _, status := range statuses {
+		if _, seen := seenSourceIDs[status.SourceID]; seen {
+			continue
+		}
+		seenSourceIDs[status.SourceID] = struct{}{}
+		sourceIDs = append(sourceIDs, status.SourceID)
+	}
+	placeholders := make([]string, len(sourceIDs))
+	emailArgs := make([]any, len(sourceIDs))
+	for i, sourceID := range sourceIDs {
+		placeholders[i] = sourceStatusPlaceholderAt(db, i+1)
+		emailArgs[i] = sourceID
+	}
+	query := sourceEmailStatusSelect + "\n\tWHERE mailbox.source_id IN (" + strings.Join(placeholders, ", ") + ")" + sourceEmailStatusGroupBy
+	rows, err := (*db).QueryContext(ctx, query, emailArgs...)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve source email status: %w", err)
 	}

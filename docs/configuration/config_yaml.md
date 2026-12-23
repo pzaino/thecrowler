@@ -342,12 +342,28 @@ between two maintenance operations.
 `check_for_robots` is disabled by default. When enabled, the engine retrieves
 `/robots.txt` from each HTTP(S) source origin through the VDI session it already
 leased for that source, before the first target navigation. The file is parsed
-locally and the resulting rules become the final local admission check for crawl
-targets (after `restricted`, `unwanted_urls`, execution-plan URL filters and the
-other existing exclusions). Deliberate browser navigation is checked against the
-effective browser request target, including dot-segment resolution, while the
-original discovered URL is retained as data. Disallowed links remain
-discoverable; they are simply not navigated to.
+locally and the resulting valid rules become the final local admission check
+for crawl targets (after `restricted`, `unwanted_urls`, execution-plan URL
+filters and the other existing exclusions). Deliberate browser navigation is
+checked against the effective browser request target, including dot-segment
+resolution, while the original discovered URL is retained as data. Disallowed
+links remain discoverable; they are simply not navigated to.
+
+Policy retrieval is best-effort. Missing/empty responses, confirmed 4xx
+responses (including `401`, `403`, `404` and `410`) and `204`/`205` responses
+are treated as a known empty policy; valid applicable `Allow`/`Disallow` rules
+are enforced. `429`, `5xx`, DNS/network/connection failures, policy-specific
+request timeouts, missing browser response metadata, unusable redirect chains
+and corrupted, unusable, oversized or unparseable documents cause the
+unavailable policy to be ignored for that crawl, so normal source collection
+continues. Failed outcomes are cached per origin for the current collection and
+a subsequent source collection can acquire a fresh policy. Actual crawl
+cancellation, overall processing deadline exhaustion, lost/fenced ownership,
+returned or quarantined VDI sessions and uncertain browser navigation preserve
+the existing termination/recovery lifecycle. This best-effort handling
+deliberately differs from RFC 9309 section 2.3.1.4 conservative denial for
+unreachable `robots.txt` and does not claim full RFC 9309 compliance for
+unreachable-policy cases.
 
 ```yaml
 crawler:
@@ -594,6 +610,58 @@ identity.
 Rotation changes the upstream sticky-session identifier. It does not guarantee a
 different public IP. See [Sticky sessions and per-source proxies](../sticky-sessions.md)
 for the complete operational contract, troubleshooting and limitations.
+
+## VDI slot quarantine and recovery
+
+The VDI pool tracks every slot explicitly as `available`, `leased`,
+`quarantined`, `recovering` or `disabled`. Leases carry an owner identity and
+generation, so an outdated release, cleanup or compatibility call cannot free a
+slot that has already been handed to another crawl.
+
+A browser session is returned to the available pool only when its termination
+is proven, or when the remote session is confirmed already ended. If
+`Close`/`Quit` fails with an ambiguous transport error, or a navigation timeout
+leaves an outstanding remote command, the engine withholds the slot and logs a
+quarantine reason. It does not hand that browser to another crawl, and it issues
+no further WebDriver or CDP commands to a quarantined or unsettled session
+(including deferred robots-policy cleanup, logging and screenshots).
+
+When an outstanding browser command has a completion handle, the pool starts a
+bounded single recovery worker per quarantined slot. Recovery waits for that
+command to finish before terminating the old session. A slot becomes available
+again only after verified termination; a recovery timeout or unverified result
+leaves the slot quarantined with the failure reason and never makes it
+reusable. If no completion handle exists (for example a worker panicked or an
+unverified transport failure), the slot stays quarantined until an operator or
+the deployment lifecycle replaces it.
+
+Waiting for a VDI is bounded by the engine acquisition timeout, the source's
+processing timeout and any active source-claim expiry, and a fenced or expired
+claim is revalidated before and after the wait. Acquisition fails promptly with
+a typed reason when no configured VDI matches the engine's `crawler.engine[].vdi_name` allow
+list, when every eligible slot is quarantined or disabled, or when the wait
+deadline expires. VDIs assigned to other engines are never consumed.
+
+Pipeline reports expose the current `pipeline_stage` and `vdi_state` alongside
+the existing status fields, and the heartbeat includes a `vdi_pool` snapshot.
+Waiting for a VDI is a normal active stage: stale reporting never marks it as
+`Stale-Processing`, never mutates `DetectedState` and never cancels a crawl.
+Stale execution detection remains a separate execution-fence decision. The
+engine also exports VDI slot and acquisition counters through Prometheus when
+metrics are enabled.
+
+For an operator, a persistently quarantined slot reduces capacity until it is
+recovered automatically through verified termination or by the deployment's
+normal pool/container lifecycle. For a Compose deployment, identify the
+affected VDI from the heartbeat `vdi_pool` snapshot or quarantine logs and
+restart its container (and any per-VDI microproxy process) during a maintenance
+window, then restart the engine worker that owned it. For orchestrated
+deployments, replace the affected VDI instance through the orchestrator's
+normal reconciliation path. Do not point another engine at the same Selenium
+endpoint while the old session may still be alive, and do not reuse a
+quarantined slot manually. Quarantine logs and snapshots contain a reason
+category and safe ownership metadata, not credentials, sticky tokens or page
+content.
 
 ## Adding configuration validation in VSCode
 

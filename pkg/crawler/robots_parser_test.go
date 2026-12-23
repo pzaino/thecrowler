@@ -306,7 +306,7 @@ func TestParseRobotsTruncationAndLimits(t *testing.T) {
 		fmt.Fprintf(&builder, "Disallow: /rule-%d\n", index)
 	}
 	if _, err := parseRobotsDocument([]byte(builder.String()), robotsProductToken); err == nil {
-		t.Fatal("exceeding the bounded rule count must fail closed")
+		t.Fatal("exceeding the bounded rule count must return a parse error so the policy is ignored")
 	}
 }
 

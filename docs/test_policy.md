@@ -644,3 +644,41 @@ historical redirect behaviour. Required coverage:
 - **Real browser.** The opt-in integration test must use controlled `.test`
   fixtures and an explicitly enabled Selenium endpoint. A skipped run is not a
   release pass.
+
+## Browser URL, validation and outcome tests
+
+The 2.3.3 browser-correctness work requires deterministic local coverage for:
+
+- `crawling_config.load_validation` round trips through `SourceConfig`, API
+  create/update, CLI ingestion and stored-document readback. A validation-only
+  `crawling_config` is not empty.
+- DOM validation result semantics: a missing required element, nonmatching
+  text/attribute or out-of-range count is `false, nil`; a lookup/session error
+  is `false, error`. A normal assertion failure must not use the legacy
+  all-broken fail-open path. AND/OR checks, `any_validation_satisfies`, group
+  scope, retry budgets and every `on_fail` action are covered.
+- Raw href versus resolved destination versus effective document URL. Cover
+  root-, document- and parent-relative links, query-only references,
+  scheme-relative references, `<base href>`, absolute-spelling preservation,
+  malformed references and out-of-scope bases.
+- Human and right-click redirect policy parity with recursive mode; a permitted
+  redirect is accepted and indexed under the effective absolute URL, while a
+  forbidden redirect is rejected.
+- Right-click selector escaping for quotes, backslashes and control
+  characters; a lookup failure is not reported as success.
+- Bounded document outcomes: main-document 2xx/3xx/4xx/5xx, redirect chains,
+  iframe documents, secondary-resource failures, transport failures, missing
+  telemetry, and a previous page's response never being attached to the next
+  navigation.
+- Collection parity across modes for validation, readiness, cookies, keywords,
+  metrics/page-event/XHR flags and indexing-error propagation.
+- Crawl-fence checks before click/right-click side effects, Action Rules,
+  indexing and deferred history navigation.
+- Browser request timeout/cancellation uncertainty, no overlapping commands on
+  the same session, verified history restoration, and VDI release only after
+  termination or an already-ended session is proven. An ambiguous termination
+  withholds the slot rather than returning it to the pool.
+
+These tests must use controlled local fixtures and existing test doubles. A
+skipped Selenium integration test is not evidence that the corresponding
+browser path passed.

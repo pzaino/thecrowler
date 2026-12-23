@@ -435,6 +435,9 @@ func (c Config) ValidateSourceVDIIdentityOverrides(source SourceConfig) error {
 // source-start boundary but may still use a browser for optional email-link
 // browsing. The ordinary precedence and sentinel behavior are preserved.
 func ResolveSourceProxy(in EffectiveVDIInput) (ProxyResolution, error) {
+	if err := normalizeCrawlingProxyAlias(&in.Source.CrawlingConfig); err != nil {
+		return ProxyResolution{}, fmt.Errorf("crawling_config: %w", err)
+	}
 	index, err := effectiveVDIIndex(in.Leased, in.Merged, in.LeasedIndex)
 	if err != nil {
 		return ProxyResolution{}, err
@@ -527,6 +530,9 @@ func applyLeasedVDIIdentity(candidate *Selenium, leased Selenium) {
 
 // ResolveEffectiveVDI applies the documented per-crawl selection order.
 func ResolveEffectiveVDI(in EffectiveVDIInput) (EffectiveVDISelection, error) {
+	if err := normalizeCrawlingProxyAlias(&in.Source.CrawlingConfig); err != nil {
+		return EffectiveVDISelection{}, fmt.Errorf("crawling_config: %w", err)
+	}
 	index, err := effectiveVDIIndex(in.Leased, in.Merged, in.LeasedIndex)
 	if err != nil {
 		return EffectiveVDISelection{}, err
@@ -556,6 +562,9 @@ func ResolveEffectiveVDI(in EffectiveVDIInput) (EffectiveVDISelection, error) {
 		}
 		preliminary, err := resolveNonStickyForSelection(in, custom)
 		if err != nil {
+			return EffectiveVDISelection{}, err
+		}
+		if err := rejectExplicitDirectStickyProxyConflict(in, custom, preliminary, approved); err != nil {
 			return EffectiveVDISelection{}, err
 		}
 		if match, ok, err := matchKnownStickyListener(preliminary.URL, approved); err != nil {
@@ -590,6 +599,9 @@ func ResolveEffectiveVDI(in EffectiveVDIInput) (EffectiveVDISelection, error) {
 	if err != nil {
 		return EffectiveVDISelection{}, err
 	}
+	if err := rejectExplicitDirectStickyProxyConflict(in, custom, preliminary, approved); err != nil {
+		return EffectiveVDISelection{}, err
+	}
 	if match, ok, err := matchKnownStickyListener(preliminary.URL, approved); err != nil {
 		return EffectiveVDISelection{}, err
 	} else if ok {
@@ -612,14 +624,84 @@ func ResolveEffectiveVDI(in EffectiveVDIInput) (EffectiveVDISelection, error) {
 }
 
 func hasExplicitSourceProxy(in EffectiveVDIInput, custom SourceCustomVDIEntry) bool {
-	if strings.TrimSpace(in.Source.CrawlingConfig.Proxy) != "" {
-		return true
+	return len(explicitSourceProxyValues(in, custom)) > 0
+}
+
+// explicitSourceProxyValues lists every non-empty explicit source proxy
+// override regardless of precedence: canonical crawling_config.proxy, the
+// legacy root proxy_url, and the positional custom.vdi proxy_url. It is used
+// for conflict detection and diagnostics only; resolution still applies the
+// documented precedence.
+func explicitSourceProxyValues(in EffectiveVDIInput, custom SourceCustomVDIEntry) []string {
+	values := make([]string, 0, 3)
+	if value := strings.TrimSpace(in.Source.CrawlingConfig.Proxy); value != "" {
+		values = append(values, value)
+	}
+	if legacy, present := legacySourceProxy(in); present && strings.TrimSpace(legacy) != "" {
+		values = append(values, strings.TrimSpace(legacy))
 	}
 	if custom.ProxyPresent && strings.TrimSpace(custom.ProxyURL) != "" {
-		return true
+		values = append(values, strings.TrimSpace(custom.ProxyURL))
 	}
+	return values
+}
+
+// legacySourceProxy returns the historical root proxy_url from the raw
+// document when available, falling back to the typed SourceConfig.ProxyURL
+// field so callers that decode and pass a typed SourceConfig without Raw still
+// preserve the legacy layer.
+func legacySourceProxy(in EffectiveVDIInput) (string, bool) {
 	legacy, present := LegacyTopLevelProxy(in.Raw)
-	return present && strings.TrimSpace(legacy) != ""
+	if present {
+		return legacy, true
+	}
+	if strings.TrimSpace(in.Source.ProxyURL) != "" {
+		return in.Source.ProxyURL, true
+	}
+	return "", false
+}
+
+// legacySourceProxyStrict is the fail-closed sticky variant of
+// legacySourceProxy.
+func legacySourceProxyStrict(in EffectiveVDIInput) (string, bool, error) {
+	legacy, present, err := LegacyTopLevelProxyStrict(in.Raw)
+	if err != nil {
+		return "", present, err
+	}
+	if present {
+		return legacy, true, nil
+	}
+	if strings.TrimSpace(in.Source.ProxyURL) != "" {
+		return in.Source.ProxyURL, true, nil
+	}
+	return "", false, nil
+}
+
+// rejectExplicitDirectStickyProxyConflict rejects a source that selects both
+// explicit direct browsing (no_proxy at whichever layer wins) and an explicit
+// source-supplied proxy that targets a known sticky listener. The inherited
+// VDI default listener is intentionally excluded: explicit direct suppresses
+// inherited sticky rotation, but a contradictory source override is a
+// configuration error before browser startup or sticky rotation.
+func rejectExplicitDirectStickyProxyConflict(in EffectiveVDIInput, custom SourceCustomVDIEntry, resolution ProxyResolution, approved []StickySessionConfig) error {
+	if !resolution.ExplicitDirect {
+		return nil
+	}
+	for _, value := range explicitSourceProxyValues(in, custom) {
+		if value == ProxySourceNoProxySentinel {
+			continue
+		}
+		match, ok, err := matchKnownStickyListener(value, approved)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return fmt.Errorf(
+				"crawling_config.proxy: %s cannot be combined with an explicit sticky proxy listener for VDI %q (provider %q)",
+				ProxySourceNoProxySentinel, in.Leased.Name, match.Provider)
+		}
+	}
+	return nil
 }
 
 func finishSelection(selection EffectiveVDISelection, resolution ProxyResolution, profile StickySessionConfig, origin StickySelectionOrigin) (EffectiveVDISelection, error) {
@@ -684,7 +766,7 @@ func effectiveVDIIndex(leased Selenium, merged []Selenium, leasedIndex int) (int
 }
 
 func resolveNonStickyForSelection(in EffectiveVDIInput, custom SourceCustomVDIEntry) (ProxyResolution, error) {
-	legacy, legacyPresent := LegacyTopLevelProxy(in.Raw)
+	legacy, legacyPresent := legacySourceProxy(in)
 	return ResolveEffectiveProxy(EffectiveProxyInput{
 		SourceProxy:             in.Source.CrawlingConfig.Proxy,
 		LegacyProxy:             legacy,
@@ -698,7 +780,7 @@ func resolveNonStickyForSelection(in EffectiveVDIInput, custom SourceCustomVDIEn
 }
 
 func resolveStickyForSelection(in EffectiveVDIInput, custom SourceCustomVDIEntry, profile StickySessionConfig) (ProxyResolution, error) {
-	legacy, legacyPresent, err := LegacyTopLevelProxyStrict(in.Raw)
+	legacy, legacyPresent, err := legacySourceProxyStrict(in)
 	if err != nil {
 		return ProxyResolution{}, fmt.Errorf("sticky_session: %w", err)
 	}
@@ -747,20 +829,10 @@ func selectStickyProfile(in EffectiveVDIInput, custom SourceCustomVDIEntry, appr
 }
 
 func selectExplicitProxyProfile(in EffectiveVDIInput, custom SourceCustomVDIEntry, approved []StickySessionConfig) (StickySessionConfig, bool, error) {
-	values := make([]string, 0, 3)
-	if value := strings.TrimSpace(in.Source.CrawlingConfig.Proxy); value != "" {
-		values = append(values, value)
-	}
-	legacy, legacyPresent, err := LegacyTopLevelProxyStrict(in.Raw)
-	if err != nil {
+	if _, _, err := legacySourceProxyStrict(in); err != nil {
 		return StickySessionConfig{}, false, fmt.Errorf("sticky_session: %w", err)
 	}
-	if legacyPresent && strings.TrimSpace(legacy) != "" {
-		values = append(values, strings.TrimSpace(legacy))
-	}
-	if custom.ProxyPresent && strings.TrimSpace(custom.ProxyURL) != "" {
-		values = append(values, strings.TrimSpace(custom.ProxyURL))
-	}
+	values := explicitSourceProxyValues(in, custom)
 	matched := make([]StickySessionConfig, 0, 1)
 	for _, value := range values {
 		if value == "no_proxy" {

@@ -498,11 +498,11 @@ func TestSearchFunctionOpenAPIQueryParametersMatchDatabaseFunctions(t *testing.T
 	expected := map[string][]string{
 		"/v1/search/correlated_sources":       {"domain", "limit", "offset"},
 		"/v1/search/pages":                    {"q", "lang", "limit", "offset"},
-		"/v1/search/webobjects_by_source":     {"source_id"},
-		"/v1/search/webobjects_by_source_uid": {"source_uid"},
+		"/v1/search/webobjects_by_source":     {"source_id", "limit", "offset"},
+		"/v1/search/webobjects_by_source_uid": {"source_uid", "limit", "offset"},
 		"/v1/search/source_status_by_uid":     {"source_uid"},
-		"/v1/search/source_uid_by_name":       {"source_name"},
-		"/v1/search/source_uid_by_url":        {"source_url"},
+		"/v1/search/source_uid_by_name":       {"source_name", "limit", "offset"},
+		"/v1/search/source_uid_by_url":        {"source_url", "limit", "offset"},
 		"/v1/search/scraped_data":             {"q", "limit", "offset"},
 		"/v1/search/scraped_data_field":       {"field_name", "field_value", "limit", "offset"},
 		"/v1/search/artifacts":                {"q", "limit", "offset"},
@@ -524,5 +524,243 @@ func TestSearchFunctionOpenAPIQueryParametersMatchDatabaseFunctions(t *testing.T
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Fatalf("GET %s parameters = %v, want %v", path, got, want)
 		}
+	}
+}
+
+func TestSourceWebObjectRoutesOpenAPIExposePageURL(t *testing.T) {
+	oldMux := http.DefaultServeMux
+	oldLimiter := limiter
+	oldConfig := config
+	http.DefaultServeMux = http.NewServeMux()
+	limiter = rate.NewLimiter(rate.Inf, 0)
+	config = cfg.Config{}
+	config.API.DisableDefault = false
+	config.API.EnableConsole = false
+	config.API.EnableAPIDocs = true
+	config.API.Plugins.Enabled = false
+	t.Cleanup(func() {
+		http.DefaultServeMux = oldMux
+		limiter = oldLimiter
+		config = oldConfig
+	})
+
+	initAPIv1()
+	spec := cmn.BuildOpenAPISpec(cmn.GetAPIRoutes(), cmn.OpenAPIOptions{Title: "test", Version: "v1"})
+	for _, path := range []string{"/v1/search/webobjects_by_source", "/v1/search/webobjects_by_source_uid"} {
+		operation, ok := spec.Paths[path]["get"]
+		if !ok {
+			t.Fatalf("OpenAPI specification is missing GET %s", path)
+		}
+		schema := operation.Responses["200"].Content["application/json"].Schema
+		if schema == nil {
+			t.Fatalf("OpenAPI response schema is missing for GET %s", path)
+		}
+		encoded, err := json.Marshal(schema)
+		if err != nil {
+			t.Fatalf("marshal OpenAPI response schema for %s: %v", path, err)
+		}
+		for _, field := range []string{`"page_url"`, `"has_more"`, `"next_offset"`} {
+			if !strings.Contains(string(encoded), field) {
+				t.Fatalf("OpenAPI response schema for %s is missing %s: %s", path, field, encoded)
+			}
+		}
+	}
+}
+
+func TestPaginationOpenAPIContractsMatchHandlers(t *testing.T) {
+	oldMux := http.DefaultServeMux
+	oldLimiter := limiter
+	oldConfig := config
+	http.DefaultServeMux = http.NewServeMux()
+	limiter = rate.NewLimiter(rate.Inf, 0)
+	config = cfg.Config{}
+	config.API.DisableDefault = false
+	config.API.EnableConsole = true
+	config.API.EnableAPIDocs = true
+	config.API.Plugins.Enabled = false
+	t.Cleanup(func() {
+		http.DefaultServeMux = oldMux
+		limiter = oldLimiter
+		config = oldConfig
+	})
+
+	initAPIv1()
+	spec := cmn.BuildOpenAPISpec(cmn.GetAPIRoutes(), cmn.OpenAPIOptions{Title: "test", Version: "v1"})
+
+	legacyBodies := map[string][]string{
+		"/v1/search/general":          {"q", "limit", "offset"},
+		"/v1/search/netinfo":          {"title", "limit", "offset"},
+		"/v1/search/httpinfo":         {"title", "limit", "offset"},
+		"/v1/search/screenshot":       {"url", "limit", "offset"},
+		"/v1/search/webobject":        {"url", "limit", "offset"},
+		"/v1/search/correlated_sites": {"url", "limit", "offset"},
+		"/v1/search/collected_data":   {"url", "limit", "offset"},
+	}
+	for path, bodyFields := range legacyBodies {
+		operations, ok := spec.Paths[path]
+		if !ok {
+			t.Fatalf("OpenAPI missing path %s", path)
+		}
+		getOp, getOK := operations["get"]
+		postOp, postOK := operations["post"]
+		if !getOK || !postOK {
+			t.Fatalf("OpenAPI %s methods = %v, want GET and POST", path, operations)
+		}
+		queryNames := map[string]bool{}
+		for _, param := range getOp.Parameters {
+			queryNames[param.Name] = true
+		}
+		for _, name := range []string{"q", "limit", "offset"} {
+			if !queryNames[name] {
+				t.Fatalf("OpenAPI GET %s missing query parameter %s", path, name)
+			}
+		}
+		if postOp.RequestBody == nil {
+			t.Fatalf("OpenAPI POST %s missing JSON request body schema", path)
+		}
+		schema, ok := postOp.RequestBody.Content["application/json"].Schema.(cmn.OpenAPISchema)
+		if !ok {
+			t.Fatalf("OpenAPI POST %s has unexpected body schema type", path)
+		}
+		for _, name := range bodyFields {
+			if _, exists := schema.Properties[name]; !exists {
+				t.Fatalf("OpenAPI POST %s body missing %s: %#v", path, name, schema.Properties)
+			}
+		}
+	}
+
+	typedCollectionPaths := []string{
+		"/v1/search/correlated_sources",
+		"/v1/search/pages",
+		"/v1/search/webobjects_by_source",
+		"/v1/search/webobjects_by_source_uid",
+		"/v1/search/source_uid_by_name",
+		"/v1/search/source_uid_by_url",
+		"/v1/search/scraped_data",
+		"/v1/search/scraped_data_field",
+		"/v1/search/artifacts",
+		"/v1/search/artifacts_field",
+		"/v1/search/artifacts_fields",
+		"/v1/search/artifacts_attribute",
+		"/v1/search/objects_attribute",
+		"/v1/search/objects_attributes",
+	}
+	for _, path := range typedCollectionPaths {
+		operations := spec.Paths[path]
+		getOp, getOK := operations["get"]
+		postOp, postOK := operations["post"]
+		if !getOK || !postOK {
+			t.Fatalf("OpenAPI %s methods = %v, want GET and POST", path, operations)
+		}
+		names := map[string]bool{}
+		for _, param := range getOp.Parameters {
+			names[param.Name] = true
+		}
+		if !names["limit"] || !names["offset"] {
+			t.Fatalf("OpenAPI GET %s missing pagination parameters: %v", path, names)
+		}
+		if postOp.RequestBody == nil {
+			t.Fatalf("OpenAPI POST %s missing JSON body schema", path)
+		}
+		schema, ok := postOp.RequestBody.Content["application/json"].Schema.(cmn.OpenAPISchema)
+		if !ok {
+			t.Fatalf("OpenAPI POST %s has unexpected body schema", path)
+		}
+		if _, ok := schema.Properties["limit"]; !ok {
+			t.Fatalf("OpenAPI POST %s body missing limit: %#v", path, schema.Properties)
+		}
+		if _, ok := schema.Properties["offset"]; !ok {
+			t.Fatalf("OpenAPI POST %s body missing offset: %#v", path, schema.Properties)
+		}
+	}
+
+	// Singular source status lookup is not a collection and must not advertise
+	// or accept pagination parameters.
+	statusByUID := spec.Paths["/v1/search/source_status_by_uid"]["get"]
+	if len(statusByUID.Parameters) != 1 || statusByUID.Parameters[0].Name != "source_uid" {
+		t.Fatalf("source_status_by_uid parameters = %+v, want only source_uid", statusByUID.Parameters)
+	}
+	statusByUIDPost := spec.Paths["/v1/search/source_status_by_uid"]["post"]
+	if statusByUIDPost.RequestBody == nil {
+		t.Fatal("source_status_by_uid POST body schema missing")
+	}
+	if schema, ok := statusByUIDPost.RequestBody.Content["application/json"].Schema.(cmn.OpenAPISchema); !ok {
+		t.Fatal("source_status_by_uid POST body schema has unexpected type")
+	} else if _, ok := schema.Properties["limit"]; ok {
+		t.Fatalf("source_status_by_uid POST advertises limit: %#v", schema.Properties)
+	}
+
+	// All three console status collection routes document pagination.
+	for path, want := range map[string][]string{
+		"/v1/source/status":          {"q", "limit", "offset"},
+		"/v1/source/statuses":        {"limit", "offset"},
+		"/v1/source/statuses/filter": {"q", "limit", "offset"},
+	} {
+		operation, ok := spec.Paths[path]["get"]
+		if !ok {
+			t.Fatalf("OpenAPI missing GET %s", path)
+		}
+		got := make([]string, 0, len(operation.Parameters))
+		for _, parameter := range operation.Parameters {
+			got = append(got, parameter.Name)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("GET %s parameters = %v, want %v", path, got, want)
+		}
+	}
+
+	encodedSpec, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encodedSpec), "maximum 100") || strings.Contains(string(encodedSpec), "<= 100") {
+		t.Fatalf("OpenAPI specification still documents obsolete object page ceiling: %s", encodedSpec)
+	}
+}
+
+func TestPaginationURLTemplatesUseActualPathsAndSelectors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		got      string
+		contains []string
+	}{
+		{
+			name:     "general legacy GET",
+			got:      GetQueryTemplate("general", "v1/search", "GET"),
+			contains: []string{"/v1/search/general?q={q}&limit={limit}&offset={offset}"},
+		},
+		{
+			name:     "correlated sites legacy GET",
+			got:      GetQueryTemplate("correlated_sites", "v1/search", "GET"),
+			contains: []string{"/v1/search/correlated_sites?q={q}&limit={limit}&offset={offset}"},
+		},
+		{
+			name:     "collected data legacy POST",
+			got:      GetQueryTemplate("collected_data", "v1/search", "POST"),
+			contains: []string{"POST http(s)://", "/v1/search/collected_data"},
+		},
+		{
+			name:     "source webobjects",
+			got:      GetSourceWebObjectQueryTemplate("webobjects_by_source", "source_id", "GET"),
+			contains: []string{"/v1/search/webobjects_by_source?source_id={source_id}&limit={limit}&offset={offset}"},
+		},
+		{
+			name:     "typed correlated sources",
+			got:      GetSearchQueryTemplate("correlated_sources", []string{"domain"}, true, "GET"),
+			contains: []string{"/v1/search/correlated_sources?domain={domain}&limit={limit}&offset={offset}"},
+		},
+		{
+			name:     "singleton source status",
+			got:      GetSearchQueryTemplate("source_status_by_uid", []string{"source_uid"}, false, "GET"),
+			contains: []string{"/v1/search/source_status_by_uid?source_uid={source_uid}"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, fragment := range tc.contains {
+				if !strings.Contains(tc.got, fragment) {
+					t.Fatalf("template = %q, want substring %q", tc.got, fragment)
+				}
+			}
+		})
 	}
 }

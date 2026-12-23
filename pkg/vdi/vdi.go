@@ -153,19 +153,137 @@ type WebElement = selenium.WebElement
 // Service Abstract type for a Service
 type Service = selenium.Service
 
-// Pool is a pool of VDI instances
+// SlotState is the explicit synchronized lifecycle state of one VDI pool slot.
+type SlotState uint8
+
+const (
+	SlotStateAvailable SlotState = iota
+	SlotStateLeased
+	SlotStateQuarantined
+	SlotStateRecovering
+	SlotStateDisabled
+)
+
+func (s SlotState) String() string {
+	switch s {
+	case SlotStateAvailable:
+		return "available"
+	case SlotStateLeased:
+		return "leased"
+	case SlotStateQuarantined:
+		return "quarantined"
+	case SlotStateRecovering:
+		return "recovering"
+	case SlotStateDisabled:
+		return "disabled"
+	default:
+		return "unknown"
+	}
+}
+
+var (
+	// ErrNoEligibleVDI means no configured slot matched the allowed VDI names.
+	ErrNoEligibleVDI = errors.New("no eligible configured VDI")
+	// ErrAllVDIsBusy means every eligible slot is currently leased/recovering.
+	ErrAllVDIsBusy = errors.New("all eligible VDI slots are busy")
+	// ErrAllVDIsQuarantined means every eligible slot is quarantined (or
+	// otherwise offline) and no live lease can make one available.
+	ErrAllVDIsQuarantined = errors.New("all eligible VDI slots are quarantined")
+	// ErrVDIEndpointUnavailable means matching slots exist but none has a
+	// usable configured host/port endpoint.
+	ErrVDIEndpointUnavailable = errors.New("eligible VDI endpoint is unavailable")
+	// ErrLeaseIdentityModified means the public slot identity fields on a
+	// Lease no longer match the private identity it was issued with.
+	ErrLeaseIdentityModified = errors.New("VDI lease identity was modified")
+	// ErrLeaseNotOwner means a lease is not the active owner of its slot.
+	ErrLeaseNotOwner = errors.New("VDI slot is owned by another lease")
+	// ErrLeaseQuarantined means a quarantined lease cannot be released for
+	// reuse until its termination has been independently verified.
+	ErrLeaseQuarantined = errors.New("VDI lease is quarantined")
+	// ErrLeaseNotQuarantined means recovery was requested for a lease that
+	// is not in the quarantined state.
+	ErrLeaseNotQuarantined = errors.New("VDI lease is not quarantined")
+	// ErrVDITerminationUnverified means cleanup could not prove that the old
+	// remote browser session is gone; the slot must remain unavailable.
+	ErrVDITerminationUnverified = errors.New("VDI termination could not be verified")
+)
+
+// QuarantineRecord is the observable diagnostic record for an unavailable slot.
+type QuarantineRecord struct {
+	SlotIndex             int
+	VDIName               string
+	LeaseID               string
+	SessionID             string
+	SourceID              uint64
+	AttemptID             string
+	Reason                string
+	Since                 time.Time
+	RecoveryStartedAt     time.Time
+	RecoveryFailureReason string
+}
+
+// PoolSlotStatus is an immutable snapshot of one slot for diagnostics/health.
+type PoolSlotStatus struct {
+	Index      int
+	VDIName    string
+	State      SlotState
+	LeaseID    string
+	Quarantine *QuarantineRecord
+}
+
+// PoolStats is a point-in-time snapshot of pool state and lifecycle counters.
+type PoolStats struct {
+	Total            int
+	Available        int
+	Leased           int
+	Quarantined      int
+	Recovering       int
+	Disabled         int
+	Waiting          int
+	Acquired         uint64
+	Released         uint64
+	QuarantinedTotal uint64
+	Recovered        uint64
+	AcquireTimeouts  uint64
+	AcquireWaitTotal time.Duration
+}
+
+// PoolAvailability summarizes eligibility for a requested allowed-name set.
+type PoolAvailability struct {
+	Eligible            int
+	Available           int
+	Leased              int
+	Quarantined         int
+	Recovering          int
+	Disabled            int
+	EndpointUnavailable int
+}
+
+// Pool is a pool of VDI instances.
 type Pool struct {
-	mu     sync.Mutex
-	slot   []SeleniumInstance
-	busy   map[int]bool // or status flags
-	leases map[int]*Lease
-	wakeup chan struct{}
+	mu               sync.Mutex
+	slot             []SeleniumInstance
+	states           map[int]SlotState
+	leases           map[int]*Lease
+	quarantine       map[int]*QuarantineRecord
+	legacyLeases     map[int]*Lease
+	legacyUsed       map[int]bool
+	wakeup           chan struct{}
+	nextLeaseID      uint64
+	waiting          int
+	acquired         uint64
+	released         uint64
+	quarantined      uint64
+	recovered        uint64
+	acquireTimeouts  uint64
+	acquireWaitTotal time.Duration
 }
 
 // Lease represents exclusive ownership of one VDI pool slot.
 //
 // Index and VDIName identify the acquired slot. Call Release when the VDI is no
-// longer needed; repeated calls are safe.
+// longer needed; repeated calls are safe. Quarantine records an unavailable
+// slot; only Recover(true) or verified recovery can make it available again.
 type Lease struct {
 	Index   int
 	VDIName string
@@ -173,33 +291,95 @@ type Lease struct {
 	pool        *Pool
 	index       int
 	vdiName     string
-	releaseOnce sync.Once
-	releaseErr  error
+	id          string
+	generation  uint64
+	legacy      bool
+	released    bool
+	quarantined bool
+	sessionID   string
+	sourceID    uint64
+	attemptID   string
 }
 
-// Init initializes the VDI pool
+// LeaseID returns a stable diagnostic identifier for this lease generation.
+func (l *Lease) LeaseID() string {
+	if l == nil {
+		return ""
+	}
+	return l.id
+}
+
+// State returns the current pool state for this lease's slot when it is still
+// the active owner, or available when it was released/recovered. It is a
+// read-only diagnostic helper.
+func (l *Lease) State() SlotState {
+	if l == nil || l.pool == nil {
+		return SlotStateDisabled
+	}
+	p := l.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	if l.released {
+		return SlotStateAvailable
+	}
+	if l.index >= 0 && l.index < len(p.slot) {
+		if active := p.leases[l.index]; active == l {
+			return p.states[l.index]
+		}
+	}
+	return SlotStateDisabled
+}
+
+// SetContextMetadata attaches safe diagnostic ownership metadata.
+func (l *Lease) SetContextMetadata(sessionID string, sourceID uint64, attemptID string) {
+	if l == nil || l.pool == nil {
+		return
+	}
+	l.pool.mu.Lock()
+	defer l.pool.mu.Unlock()
+	l.sessionID = sessionID
+	l.sourceID = sourceID
+	l.attemptID = attemptID
+	if rec := l.pool.quarantine[l.index]; rec != nil && l.pool.leases[l.index] == l {
+		rec.SessionID = sessionID
+		rec.SourceID = sourceID
+		rec.AttemptID = attemptID
+	}
+}
+
+// Init initializes the VDI pool.
 func (p *Pool) Init(size int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	//p.slot = make([]SeleniumInstance, size)
-	p.busy = make(map[int]bool, size)
-	p.leases = make(map[int]*Lease, size)
-	p.wakeup = make(chan struct{})
-	for i := 0; i < size; i++ {
-		p.busy[i] = false
+	if size < 0 {
+		size = 0
 	}
+	p.states = make(map[int]SlotState, size)
+	p.leases = make(map[int]*Lease, size)
+	p.quarantine = make(map[int]*QuarantineRecord)
+	p.legacyLeases = make(map[int]*Lease)
+	p.legacyUsed = make(map[int]bool)
+	p.wakeup = make(chan struct{})
+	p.waiting = 0
+	p.acquired = 0
+	p.released = 0
+	p.quarantined = 0
+	p.recovered = 0
+	p.acquireTimeouts = 0
+	p.acquireWaitTotal = 0
 	cmn.DebugMsg(cmn.DbgLvlInfo, "VDI pool initialized with %d instances", size)
 }
 
-// NewPool creates a new pool of VDI instances
+// NewPool creates a new pool of VDI instances.
 func NewPool(size int) *Pool {
 	p := &Pool{}
 	p.Init(size)
 	return p
 }
 
-// Add adds a new VDI instance to the pool
+// Add adds a new VDI instance to the pool.
 func (p *Pool) Add(instance SeleniumInstance) error {
 	if p == nil {
 		return fmt.Errorf("pool is nil")
@@ -213,29 +393,55 @@ func (p *Pool) Add(instance SeleniumInstance) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ensureStateLocked()
+	index := len(p.slot)
 	p.slot = append(p.slot, instance)
-	p.busy[len(p.slot)-1] = false
+	p.states[index] = SlotStateAvailable
 	p.signalLocked()
+	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-VDI] slot=%d name=%q state=available action=added", index, instance.Config.Name)
 	return nil
 }
 
-// Remove removes a VDI instance from the pool
+// Remove removes a VDI instance from the pool. Removal is refused while any
+// lease, quarantine, recovery or disabled slot exists because removing would
+// shift active slot indices and could orphan an owner. When idle, slot indices
+// are rebuilt consistently.
 func (p *Pool) Remove(index int) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if index >= 0 && index < len(p.slot) {
-		p.slot = append(p.slot[:index], p.slot[index+1:]...)
-		delete(p.busy, index)
-		cmn.DebugMsg(cmn.DbgLvlDebug2, "VDI instance removed from the pool")
-	} else {
+	p.ensureStateLocked()
+	if index < 0 || index >= len(p.slot) {
 		cmn.DebugMsg(cmn.DbgLvlError, "Invalid index for VDI instance removal: %d", index)
+		return
 	}
+	if len(p.leases) != 0 || len(p.quarantine) != 0 {
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-VDI] refusing removal of slot=%d while leases=%d quarantined=%d are active",
+			index, len(p.leases), len(p.quarantine))
+		return
+	}
+	for _, state := range p.states {
+		if state != SlotStateAvailable {
+			cmn.DebugMsg(cmn.DbgLvlWarn,
+				"[DEBUG-VDI] refusing removal of slot=%d while another slot is in state=%s",
+				index, state.String())
+			return
+		}
+	}
+	p.slot = append(p.slot[:index], p.slot[index+1:]...)
+	p.states = make(map[int]SlotState, len(p.slot))
+	for i := range p.slot {
+		p.states[i] = SlotStateAvailable
+	}
+	p.legacyLeases = make(map[int]*Lease)
+	p.legacyUsed = make(map[int]bool)
+	p.signalLocked()
+	cmn.DebugMsg(cmn.DbgLvlDebug2, "VDI instance removed from the pool")
 }
 
-// Get returns a a reference to a VDI instance in the pool
+// Get returns a reference to a VDI instance in the pool.
 func (p *Pool) Get(index int) (*SeleniumInstance, error) {
 	if p == nil {
 		return nil, fmt.Errorf("pool is nil")
@@ -248,7 +454,7 @@ func (p *Pool) Get(index int) (*SeleniumInstance, error) {
 	return nil, fmt.Errorf("invalid index for VDI instance: %d", index)
 }
 
-// Stop will stop the specified VDI instance
+// Stop will stop the specified VDI instance.
 func (p *Pool) Stop(index int) error {
 	if p == nil {
 		return fmt.Errorf("pool is nil")
@@ -267,7 +473,7 @@ func (p *Pool) Stop(index int) error {
 	return nil
 }
 
-// StopAll will stop all VDI instances in the pool
+// StopAll will stop all VDI instances in the pool.
 func (p *Pool) StopAll() {
 	if p == nil {
 		return
@@ -286,7 +492,7 @@ func (p *Pool) StopAll() {
 	cmn.DebugMsg(cmn.DbgLvlInfo, "All Selenium instances stopped successfully.")
 }
 
-// Size returns the size of the pool
+// Size returns the size of the pool.
 func (p *Pool) Size() int {
 	if p == nil {
 		return 0
@@ -298,9 +504,15 @@ func (p *Pool) Size() int {
 
 // AcquireContext acquires a VDI instance from the pool based on the provided
 // comma-separated list of allowed VDI names. An empty list allows any valid
-// instance. If every matching instance is busy, AcquireContext waits until the
-// context is canceled or a matching instance is released.
+// instance. If every matching instance is leased, AcquireContext waits until
+// the context is canceled or a matching instance is released. If every
+// matching instance is quarantined/disabled/unconfigured, it returns promptly
+// with a typed non-blocking error.
 func (p *Pool) AcquireContext(ctx context.Context, allowedNames string) (*Lease, SeleniumInstance, error) {
+	return p.acquireContext(ctx, allowedNames, false)
+}
+
+func (p *Pool) acquireContext(ctx context.Context, allowedNames string, legacy bool) (*Lease, SeleniumInstance, error) {
 	if p == nil {
 		return nil, SeleniumInstance{}, fmt.Errorf("acquire failed, pool is nil")
 	}
@@ -315,65 +527,126 @@ func (p *Pool) AcquireContext(ctx context.Context, allowedNames string) (*Lease,
 	allowed := splitAllowedNames(allowedNames)
 	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-VDI-Acquire] Trying to acquire VDI: %s", allowedNames)
 
+	started := time.Now()
+	recordedWait := false
 	for {
 		p.mu.Lock()
 		p.ensureStateLocked()
-
 		if err := ctx.Err(); err != nil {
+			if recordedWait {
+				p.waiting--
+				p.acquireWaitTotal += time.Since(started)
+				if errors.Is(err, context.DeadlineExceeded) {
+					p.acquireTimeouts++
+				}
+			}
 			p.mu.Unlock()
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, SeleniumInstance{}, fmt.Errorf("%w: %w", ErrAllVDIsBusy, err)
+			}
 			return nil, SeleniumInstance{}, err
 		}
 
-		matchingInstance := false
-		for i := range p.slot {
-			instance := p.slot[i]
-			if instance.Config.Host == "" || instance.Config.Port == 0 {
-				cmn.DebugMsg(cmn.DbgLvlError, "VDI instance %d is not initialized", i)
-				continue
+		avail := p.availabilityLocked(allowed, legacy)
+		if avail.Available > 0 {
+			// Select the first eligible available slot in stable index order.
+			chosen := -1
+			for i := range p.slot {
+				inst := p.slot[i]
+				if inst.Config.Host == "" || inst.Config.Port == 0 || !nameAllowed(inst.Config.Name, allowed) {
+					continue
+				}
+				if legacy && p.legacyUsed[i] {
+					continue
+				}
+				if p.states[i] == SlotStateAvailable {
+					chosen = i
+					break
+				}
 			}
-			if !nameAllowed(instance.Config.Name, allowed) {
-				continue
+			if chosen >= 0 {
+				inst := p.slot[chosen]
+				p.nextLeaseID++
+				lease := &Lease{
+					Index:      chosen,
+					VDIName:    inst.Config.Name,
+					pool:       p,
+					index:      chosen,
+					vdiName:    inst.Config.Name,
+					id:         fmt.Sprintf("%s#%d", inst.Config.Name, p.nextLeaseID),
+					generation: p.nextLeaseID,
+					legacy:     legacy,
+				}
+				p.states[chosen] = SlotStateLeased
+				p.leases[chosen] = lease
+				if legacy {
+					p.legacyLeases[chosen] = lease
+					p.legacyUsed[chosen] = true
+				}
+				p.acquired++
+				if recordedWait {
+					p.waiting--
+					p.acquireWaitTotal += time.Since(started)
+				}
+				p.mu.Unlock()
+				cmn.DebugMsg(cmn.DbgLvlDebug2,
+					"[DEBUG-VDI] slot=%d name=%q lease=%s state=leased action=acquired",
+					chosen, inst.Config.Name, lease.id)
+				return lease, inst, nil
 			}
-
-			matchingInstance = true
-			if p.busy[i] {
-				continue
-			}
-
-			lease := &Lease{
-				Index:   i,
-				VDIName: instance.Config.Name,
-				pool:    p,
-				index:   i,
-				vdiName: instance.Config.Name,
-			}
-			p.busy[i] = true
-			p.leases[i] = lease
-			p.mu.Unlock()
-			return lease, instance, nil
 		}
 
-		if !matchingInstance {
+		if avail.Eligible == 0 {
+			if recordedWait {
+				p.waiting--
+				p.acquireWaitTotal += time.Since(started)
+			}
 			p.mu.Unlock()
-			return nil, SeleniumInstance{}, fmt.Errorf("acquire failed, no matching VDI available out of %d slots", len(p.slot))
+			if avail.EndpointUnavailable > 0 {
+				return nil, SeleniumInstance{}, fmt.Errorf("%w: %d configured slot(s) lack a usable host/port", ErrVDIEndpointUnavailable, avail.EndpointUnavailable)
+			}
+			return nil, SeleniumInstance{}, fmt.Errorf("%w for allowed VDI names %q", ErrNoEligibleVDI, allowedNames)
+		}
+		if avail.Leased == 0 && avail.Recovering == 0 {
+			if recordedWait {
+				p.waiting--
+				p.acquireWaitTotal += time.Since(started)
+			}
+			p.mu.Unlock()
+			if avail.Quarantined > 0 {
+				return nil, SeleniumInstance{}, fmt.Errorf("%w (eligible=%d quarantined=%d disabled=%d)", ErrAllVDIsQuarantined, avail.Eligible, avail.Quarantined, avail.Disabled)
+			}
+			if avail.Disabled > 0 {
+				return nil, SeleniumInstance{}, fmt.Errorf("%w: all eligible slots are disabled", ErrNoEligibleVDI)
+			}
+			return nil, SeleniumInstance{}, fmt.Errorf("%w for allowed VDI names %q", ErrNoEligibleVDI, allowedNames)
 		}
 
+		if !recordedWait {
+			recordedWait = true
+			p.waiting++
+			cmn.DebugMsg(cmn.DbgLvlDebug2,
+				"[DEBUG-VDI-Acquire] no available matching slot (eligible=%d leased=%d quarantined=%d recovering=%d); waiting",
+				avail.Eligible, avail.Leased, avail.Quarantined, avail.Recovering)
+		}
 		wakeup := p.wakeup
 		p.mu.Unlock()
-		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Acquire] No matching VDI instances available in the pool, waiting...")
 
 		select {
 		case <-ctx.Done():
-			return nil, SeleniumInstance{}, ctx.Err()
+			// Re-check on the next iteration so cancellation accounting is exact.
 		case <-wakeup:
 		}
 	}
 }
 
 // Acquire acquires a VDI instance using a background context. It is retained
-// for compatibility with callers that release instances by index and name.
+// only for compatibility; new callers must use AcquireContext and Lease.Release.
+// Compatible release is accepted only for the exact compatibility lease that
+// was issued and only once per slot, preventing a stale index/name release from
+// affecting a later owner.
 func (p *Pool) Acquire(allowedNames string) (int, SeleniumInstance, error) {
-	lease, instance, err := p.AcquireContext(context.Background(), allowedNames)
+	lease, instance, err := p.acquireContext(context.Background(), allowedNames, true)
 	if err != nil {
 		return -1, SeleniumInstance{}, err
 	}
@@ -381,94 +654,418 @@ func (p *Pool) Acquire(allowedNames string) (int, SeleniumInstance, error) {
 }
 
 // Release relinquishes this lease. It is safe to call Release more than once.
-// A stale or altered lease cannot release a slot owned by another acquisition.
+// A stale or altered lease cannot release a slot owned by another acquisition,
+// and a quarantined lease cannot be released until recovery is verified.
 func (l *Lease) Release() error {
 	if l == nil || l.pool == nil {
 		return nil
 	}
-
-	l.releaseOnce.Do(func() {
-		l.releaseErr = l.release()
-	})
-	return l.releaseErr
-}
-
-func (l *Lease) release() error {
 	p := l.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ensureStateLocked()
-
-	if l.Index != l.index || !strings.EqualFold(strings.TrimSpace(l.VDIName), strings.TrimSpace(l.vdiName)) {
-		return fmt.Errorf("release failed, lease identity was modified")
-	}
-	if l.index < 0 || l.index >= len(p.slot) {
-		return fmt.Errorf("release failed, invalid VDI index: %d", l.index)
-	}
-	if !strings.EqualFold(strings.TrimSpace(l.vdiName), strings.TrimSpace(p.slot[l.index].Config.Name)) {
-		return fmt.Errorf("release failed, VDI name %q does not match slot %d", l.vdiName, l.index)
-	}
-
-	active, ok := p.leases[l.index]
-	if !ok {
+	if l.released {
 		return nil
 	}
-	if active != l {
-		return fmt.Errorf("release failed, VDI slot %d is owned by another lease", l.index)
+	idx, err := l.validateOwnerLocked(p)
+	if err != nil {
+		return err
 	}
-
-	p.releaseLocked(l.index)
+	if l.quarantined || p.states[idx] == SlotStateQuarantined || p.states[idx] == SlotStateRecovering {
+		return ErrLeaseQuarantined
+	}
+	if p.states[idx] != SlotStateLeased {
+		return ErrLeaseNotOwner
+	}
+	delete(p.leases, idx)
+	if p.legacyLeases[idx] == l {
+		delete(p.legacyLeases, idx)
+	}
+	p.states[idx] = SlotStateAvailable
+	l.released = true
+	l.quarantined = false
+	p.released++
+	p.signalLocked()
+	name := p.slot[idx].Config.Name
+	leaseID := l.id
+	cmn.DebugMsg(cmn.DbgLvlDebug2,
+		"[DEBUG-VDI] slot=%d name=%q lease=%s state=available action=released",
+		idx, name, leaseID)
 	return nil
 }
 
+// Quarantine marks this exact lease unavailable and records its reason.
+func (l *Lease) Quarantine(reason string) error {
+	if l == nil || l.pool == nil {
+		return ErrLeaseNotOwner
+	}
+	p := l.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	if l.released {
+		return ErrLeaseNotOwner
+	}
+	idx, err := l.validateOwnerLocked(p)
+	if err != nil {
+		return err
+	}
+	if l.quarantined && p.states[idx] == SlotStateQuarantined {
+		return nil
+	}
+	if p.states[idx] != SlotStateLeased && p.states[idx] != SlotStateQuarantined && p.states[idx] != SlotStateRecovering {
+		return ErrLeaseNotOwner
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "unspecified unsafe session state"
+	}
+	l.quarantined = true
+	p.states[idx] = SlotStateQuarantined
+	rec := p.quarantine[idx]
+	if rec == nil {
+		rec = &QuarantineRecord{SlotIndex: idx, VDIName: l.vdiName, LeaseID: l.id}
+		p.quarantine[idx] = rec
+	}
+	rec.Reason = reason
+	rec.Since = time.Now()
+	rec.SessionID = l.sessionID
+	rec.SourceID = l.sourceID
+	rec.AttemptID = l.attemptID
+	p.quarantined++
+	p.signalLocked()
+	cmn.DebugMsg(cmn.DbgLvlWarn,
+		"[DEBUG-VDI] slot=%d name=%q lease=%s source=%d attempt=%s state=quarantined action=quarantined reason=%q",
+		idx, l.vdiName, l.id, l.sourceID, l.attemptID, reason)
+	return nil
+}
+
+// Recover transitions a quarantined lease back to available only when caller
+// supplies proof that the old remote session was terminated. An unverified
+// attempt leaves the slot quarantined.
+func (l *Lease) Recover(terminationVerified bool) error {
+	if l == nil || l.pool == nil {
+		return ErrLeaseNotOwner
+	}
+	p := l.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	if l.released {
+		return nil
+	}
+	idx, err := l.validateOwnerLocked(p)
+	if err != nil {
+		return err
+	}
+	state := p.states[idx]
+	if state != SlotStateQuarantined && state != SlotStateRecovering {
+		return ErrLeaseNotQuarantined
+	}
+	if !terminationVerified {
+		if rec := p.quarantine[idx]; rec != nil {
+			rec.RecoveryFailureReason = "VDI recovery could not verify termination"
+		}
+		p.states[idx] = SlotStateQuarantined
+		p.signalLocked()
+		return ErrVDITerminationUnverified
+	}
+	delete(p.leases, idx)
+	if p.legacyLeases[idx] == l {
+		delete(p.legacyLeases, idx)
+	}
+	delete(p.quarantine, idx)
+	p.states[idx] = SlotStateAvailable
+	l.released = true
+	l.quarantined = false
+	p.recovered++
+	p.signalLocked()
+	cmn.DebugMsg(cmn.DbgLvlInfo,
+		"[DEBUG-VDI] slot=%d name=%q lease=%s state=available action=recovered",
+		idx, l.vdiName, l.id)
+	return nil
+}
+
+// StartRecovery performs a bounded, observable recovery workflow for a
+// quarantined lease. waitFor, when non-nil, must close only when the unsettled
+// remote browser operation has actually completed. terminate is called only
+// after waitFor closes and must not issue commands concurrently with an
+// outstanding operation; its true return means termination was proven.
+func (l *Lease) StartRecovery(waitFor <-chan struct{}, terminate func() bool, timeout time.Duration) error {
+	if l == nil || l.pool == nil {
+		return ErrLeaseNotOwner
+	}
+	p := l.pool
+	if timeout <= 0 {
+		timeout = defaultLeaseRecoveryTimeout
+	}
+	p.mu.Lock()
+	p.ensureStateLocked()
+	if l.released {
+		p.mu.Unlock()
+		return nil
+	}
+	idx, err := l.validateOwnerLocked(p)
+	if err != nil {
+		p.mu.Unlock()
+		return err
+	}
+	if p.states[idx] != SlotStateQuarantined {
+		p.mu.Unlock()
+		if p.states[idx] == SlotStateRecovering {
+			return fmt.Errorf("VDI slot %d recovery is already in progress", idx)
+		}
+		return ErrLeaseNotQuarantined
+	}
+	p.states[idx] = SlotStateRecovering
+	if rec := p.quarantine[idx]; rec != nil {
+		rec.RecoveryStartedAt = time.Now()
+		rec.RecoveryFailureReason = ""
+	}
+	p.mu.Unlock()
+	cmn.DebugMsg(cmn.DbgLvlInfo,
+		"[DEBUG-VDI] slot=%d name=%q lease=%s state=recovering action=recovery_started",
+		idx, l.vdiName, l.id)
+
+	go func() {
+		if waitFor != nil {
+			timer := time.NewTimer(timeout)
+			select {
+			case <-waitFor:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			case <-timer.C:
+				l.finishRecoveryUnverified("recovery timed out waiting for unsettled browser operation")
+				return
+			}
+		}
+		verified := false
+		if terminate != nil {
+			resultCh := make(chan bool, 1)
+			go func() {
+				ok := false
+				defer func() {
+					if recover() != nil {
+						ok = false
+					}
+					resultCh <- ok
+				}()
+				ok = terminate()
+			}()
+			timer := time.NewTimer(timeout)
+			select {
+			case verified = <-resultCh:
+				if verified {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+				}
+			case <-timer.C:
+				l.finishRecoveryUnverified("recovery termination check timed out")
+				return
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		if verified {
+			if err := l.Recover(true); err != nil {
+				cmn.DebugMsg(cmn.DbgLvlError,
+					"[DEBUG-VDI] slot=%d lease=%s recovery release failed: %v", idx, l.id, err)
+			}
+			return
+		}
+		l.finishRecoveryUnverified("recovery could not verify old session termination")
+	}()
+	return nil
+}
+
+const defaultLeaseRecoveryTimeout = 2 * time.Minute
+
+func (l *Lease) finishRecoveryUnverified(reason string) {
+	if l == nil || l.pool == nil {
+		return
+	}
+	p := l.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	if l.released || p.leases[l.index] != l || p.states[l.index] != SlotStateRecovering {
+		return
+	}
+	p.states[l.index] = SlotStateQuarantined
+	if rec := p.quarantine[l.index]; rec != nil {
+		rec.RecoveryFailureReason = reason
+	}
+	p.signalLocked()
+	cmn.DebugMsg(cmn.DbgLvlError,
+		"[DEBUG-VDI] slot=%d name=%q lease=%s state=quarantined action=recovery_failed reason=%q",
+		l.index, l.vdiName, l.id, reason)
+}
+
+func (l *Lease) validateOwnerLocked(p *Pool) (int, error) {
+	if l.Index != l.index || !strings.EqualFold(strings.TrimSpace(l.VDIName), strings.TrimSpace(l.vdiName)) {
+		return -1, ErrLeaseIdentityModified
+	}
+	if l.index < 0 || l.index >= len(p.slot) {
+		return -1, fmt.Errorf("release failed, invalid VDI index: %d", l.index)
+	}
+	if !strings.EqualFold(strings.TrimSpace(l.vdiName), strings.TrimSpace(p.slot[l.index].Config.Name)) {
+		return -1, fmt.Errorf("VDI slot %d name mismatch: lease=%q slot=%q", l.index, l.vdiName, p.slot[l.index].Config.Name)
+	}
+	if active, ok := p.leases[l.index]; !ok || active != l {
+		return -1, ErrLeaseNotOwner
+	}
+	return l.index, nil
+}
+
+// Pool.QuarantineLease is the pool-level wrapper for Lease.Quarantine.
+func (p *Pool) QuarantineLease(lease *Lease, reason string) error {
+	if lease == nil || lease.pool != p {
+		return ErrLeaseNotOwner
+	}
+	return lease.Quarantine(reason)
+}
+
+// Pool.RecoverLease is the pool-level wrapper for Lease.Recover.
+func (p *Pool) RecoverLease(lease *Lease, terminationVerified bool) error {
+	if lease == nil || lease.pool != p {
+		return ErrLeaseNotOwner
+	}
+	return lease.Recover(terminationVerified)
+}
+
 // Release releases a VDI instance acquired through the compatibility Acquire
-// method. The supplied name may be the acquired name or the original allowed
-// name list, but Release never redirects the request to another pool index.
+// method. An old index/name caller cannot release a later owner; the
+// compatibility release is accepted only for the exact compatibility lease
+// issued for this slot before it has been re-used.
 func (p *Pool) Release(index int, vdiName string) {
 	if p == nil {
 		return
 	}
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ensureStateLocked()
-
-	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Release] Received request to release VDI instance with index %d and name '%s' back to pool", index, vdiName)
+	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Release] Received compatibility release request for index %d and name '%s'", index, vdiName)
 	if index < 0 || index >= len(p.slot) {
 		return
 	}
 	if strings.TrimSpace(vdiName) != "" && !nameAllowed(p.slot[index].Config.Name, splitAllowedNames(vdiName)) {
 		return
 	}
-	if _, ok := p.leases[index]; !ok {
+	active := p.leases[index]
+	legacy := p.legacyLeases[index]
+	if active == nil || legacy == nil || active != legacy {
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-Release] rejecting stale/incompatible release for slot=%d name=%q; use Lease.Release",
+			index, p.slot[index].Config.Name)
 		return
 	}
-
-	p.releaseLocked(index)
+	if active.quarantined || p.states[index] != SlotStateLeased {
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-Release] rejecting compatibility release for unavailable slot=%d state=%s",
+			index, p.states[index].String())
+		return
+	}
+	delete(p.leases, index)
+	delete(p.legacyLeases, index)
+	p.states[index] = SlotStateAvailable
+	active.released = true
+	active.quarantined = false
+	p.released++
+	p.signalLocked()
+	cmn.DebugMsg(cmn.DbgLvlDebug2,
+		"[DEBUG-VDI] slot=%d name=%q lease=%s state=available action=released",
+		index, p.slot[index].Config.Name, active.id)
 }
 
 func (p *Pool) ensureStateLocked() {
-	if p.busy == nil {
-		p.busy = make(map[int]bool, len(p.slot))
+	if p.states == nil {
+		p.states = make(map[int]SlotState, len(p.slot))
 	}
 	if p.leases == nil {
 		p.leases = make(map[int]*Lease, len(p.slot))
 	}
+	if p.quarantine == nil {
+		p.quarantine = make(map[int]*QuarantineRecord)
+	}
+	if p.legacyLeases == nil {
+		p.legacyLeases = make(map[int]*Lease)
+	}
+	if p.legacyUsed == nil {
+		p.legacyUsed = make(map[int]bool)
+	}
 	if p.wakeup == nil {
 		p.wakeup = make(chan struct{})
 	}
-}
-
-func (p *Pool) releaseLocked(index int) {
-	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Release] Releasing VDI instance '%s' with index %d back to pool", p.slot[index].Config.Name, index)
-	delete(p.leases, index)
-	p.busy[index] = false
-	p.signalLocked()
+	for i := range p.slot {
+		if _, ok := p.states[i]; !ok {
+			p.states[i] = SlotStateAvailable
+		}
+	}
 }
 
 func (p *Pool) signalLocked() {
 	close(p.wakeup)
 	p.wakeup = make(chan struct{})
+}
+
+func (p *Pool) availabilityLocked(allowed []string, legacy bool) PoolAvailability {
+	var result PoolAvailability
+	for i := range p.slot {
+		inst := p.slot[i]
+		if !nameAllowed(inst.Config.Name, allowed) {
+			continue
+		}
+		if legacy && p.legacyUsed[i] {
+			continue
+		}
+		result.Eligible++
+		if inst.Config.Host == "" || inst.Config.Port == 0 {
+			result.Eligible--
+			result.EndpointUnavailable++
+			continue
+		}
+		switch p.states[i] {
+		case SlotStateAvailable:
+			result.Available++
+		case SlotStateLeased:
+			result.Leased++
+		case SlotStateQuarantined:
+			result.Quarantined++
+		case SlotStateRecovering:
+			result.Recovering++
+		case SlotStateDisabled:
+			result.Disabled++
+		}
+	}
+	return result
+}
+
+// Availability summarizes matching slots for an allowed VDI-name set.
+func (p *Pool) Availability(allowedNames string) PoolAvailability {
+	if p == nil {
+		return PoolAvailability{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	return p.availabilityLocked(splitAllowedNames(strings.TrimSpace(allowedNames)), false)
+}
+
+// AvailableFor returns the number of available matching slots, respecting the
+// engine's configured allowed VDI names.
+func (p *Pool) AvailableFor(allowedNames string) int {
+	return p.Availability(allowedNames).Available
 }
 
 func splitAllowedNames(allowedNames string) []string {
@@ -496,30 +1093,106 @@ func nameAllowed(name string, allowed []string) bool {
 	return false
 }
 
-// This is a special implementation for internal use-only
+// This is a special implementation for internal use-only.
 func checkAvailable(p *Pool) int {
 	if p == nil {
 		return -1
 	}
-
 	available := 0
-	for _, busy := range p.busy {
-		if !busy {
+	for index := range p.slot {
+		if p.states[index] == SlotStateAvailable {
 			available++
 		}
 	}
 	return available
 }
 
-// Available returns the number of available VDI instances in the pool
+// Available returns the number of available VDI instances in the pool.
 func (p *Pool) Available() int {
 	if p == nil {
 		return 0
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
+	p.ensureStateLocked()
 	return checkAvailable(p)
+}
+
+// Stats returns a thread-safe snapshot of pool states and lifecycle counters.
+func (p *Pool) Stats() PoolStats {
+	if p == nil {
+		return PoolStats{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	stats := PoolStats{
+		Total:            len(p.slot),
+		Waiting:          p.waiting,
+		Acquired:         p.acquired,
+		Released:         p.released,
+		QuarantinedTotal: p.quarantined,
+		Recovered:        p.recovered,
+		AcquireTimeouts:  p.acquireTimeouts,
+		AcquireWaitTotal: p.acquireWaitTotal,
+	}
+	for i := range p.slot {
+		switch p.states[i] {
+		case SlotStateAvailable:
+			stats.Available++
+		case SlotStateLeased:
+			stats.Leased++
+		case SlotStateQuarantined:
+			stats.Quarantined++
+		case SlotStateRecovering:
+			stats.Recovering++
+		case SlotStateDisabled:
+			stats.Disabled++
+		}
+	}
+	return stats
+}
+
+// SlotStatuses returns a thread-safe immutable snapshot of every slot.
+func (p *Pool) SlotStatuses() []PoolSlotStatus {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	result := make([]PoolSlotStatus, 0, len(p.slot))
+	for i := range p.slot {
+		status := PoolSlotStatus{
+			Index:   i,
+			VDIName: p.slot[i].Config.Name,
+			State:   p.states[i],
+		}
+		if lease := p.leases[i]; lease != nil {
+			status.LeaseID = lease.id
+		}
+		if rec := p.quarantine[i]; rec != nil {
+			copyRecord := *rec
+			status.Quarantine = &copyRecord
+		}
+		result = append(result, status)
+	}
+	return result
+}
+
+// QuarantineInfo returns the recorded quarantine diagnostic for a slot.
+func (p *Pool) QuarantineInfo(index int) (QuarantineRecord, bool) {
+	if p == nil {
+		return QuarantineRecord{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ensureStateLocked()
+	rec, ok := p.quarantine[index]
+	if !ok || rec == nil {
+		return QuarantineRecord{}, false
+	}
+	return *rec, true
 }
 
 // SeleniumInstance holds a Selenium service and its configuration
@@ -629,62 +1302,97 @@ func StopSelenium(sel *selenium.Service) error {
 	return err
 }
 
-// ResetVDI resets the Selenium WebDriver and reinitializes the session with a fresh instance
-// ResetVDI restarts the Selenium session for the current VDI instance only
+// replacementVDIConnector is an optional narrow test/embedding seam used by
+// ResetVDI after the old remote session has been proven terminated.
+type replacementVDIConnector interface {
+	ConnectReplacementVDI(SeleniumInstance, int) (WebDriver, error)
+}
+
+// ResetVDI resets the Selenium WebDriver and reinitializes the session with a
+// fresh instance. The old session must be proven terminated before a
+// replacement session is created; an uncertain termination returns
+// ErrVDITerminationUnverified and leaves the old session quarantined/unusable.
 func ResetVDI(ctx ProcessContextInterface, browserType int) error {
 	if ctx == nil {
 		return fmt.Errorf("ProcessContext is nil")
+	}
+	if quarantined, ok := ctx.(interface{ SessionQuarantined() bool }); ok && quarantined.SessionQuarantined() {
+		return fmt.Errorf("ResetVDI: %w: session is quarantined", ErrVDITerminationUnverified)
+	}
+	if unsettled, ok := ctx.(interface{ SessionHasUnsettledRemoteOperation() bool }); ok && unsettled.SessionHasUnsettledRemoteOperation() {
+		return fmt.Errorf("ResetVDI: %w: session has an unsettled remote operation", ErrVDITerminationUnverified)
+	}
+	if returned := ctx.GetVDIReturnedFlag(); returned != nil && *returned {
+		return fmt.Errorf("ResetVDI: session was already returned to the pool")
 	}
 
 	ctx.GetVDIOperationMutex().Lock()
 	defer ctx.GetVDIOperationMutex().Unlock()
 
-	// get current session
-	vdi := ctx.GetWebDriver()
+	if quarantined, ok := ctx.(interface{ SessionQuarantined() bool }); ok && quarantined.SessionQuarantined() {
+		return fmt.Errorf("ResetVDI: %w: session is quarantined", ErrVDITerminationUnverified)
+	}
+	if unsettled, ok := ctx.(interface{ SessionHasUnsettledRemoteOperation() bool }); ok && unsettled.SessionHasUnsettledRemoteOperation() {
+		return fmt.Errorf("ResetVDI: %w: session has an unsettled remote operation", ErrVDITerminationUnverified)
+	}
+	if returned := ctx.GetVDIReturnedFlag(); returned != nil && *returned {
+		return fmt.Errorf("ResetVDI: session was already returned to the pool")
+	}
 
-	if vdi != nil && *vdi != nil {
-		// Drop the tracked identity-script registration for the outgoing
-		// session (bookkeeping only; the session itself is ending).
-		forgetIdentityScript((*vdi).SessionID())
-		// Quit current session
-		_ = (*vdi).Close()
-		_ = (*vdi).Quit()
+	// Terminate the current session and require a verified outcome before any
+	// replacement connection is attempted on the same VDI slot.
+	wd := ctx.GetWebDriver()
+	if wd != nil && *wd != nil {
+		sessionID := (*wd).SessionID()
+		verified, termErr := terminateWebDriverSession(*wd, time.Sleep)
+		if !verified {
+			reason := "ResetVDI: old webdriver session termination could not be verified"
+			if quarantiner, ok := ctx.(interface{ QuarantineUnsettledSession(string) }); ok {
+				quarantiner.QuarantineUnsettledSession(reason)
+			} else if quarantiner, ok := ctx.(interface{ QuarantineSession(string) }); ok {
+				quarantiner.QuarantineSession(reason)
+			}
+			return fmt.Errorf("ResetVDI: %w: %v", ErrVDITerminationUnverified, termErr)
+		}
+		forgetIdentityScript(sessionID)
+		*wd = nil
+		ctx.SetVDIClosedFlag(false)
 	}
 
 	instance := ctx.GetVDIInstance()
-
 	if instance == nil {
 		return fmt.Errorf("ResetVDI: SeleniumInstance is nil")
 	}
 
-	// Stop the current service
-	/*
-		if instance.Service != nil {
-			err := instance.Service.Stop()
-			if err != nil {
-				cmn.DebugMsg(cmn.DbgLvlError, "ResetVDI: failed to stop Selenium service: %v", err)
-			}
-		}
-
-		// Start new Selenium service
-		service, err := NewVDIService(instance.Config)
-		if err != nil {
-			return fmt.Errorf("ResetVDI: failed to start Selenium service: %v", err)
-		}
-		instance.Service = service
-	*/
-
-	// Reconnect WebDriver
-	wd, err := ConnectVDI(ctx, *instance, browserType)
-	if err != nil {
-		return fmt.Errorf("ResetVDI: failed to reconnect to VDI: %v", err)
+	var newDriver WebDriver
+	var err error
+	if connector, ok := ctx.(replacementVDIConnector); ok {
+		newDriver, err = connector.ConnectReplacementVDI(*instance, browserType)
+	} else {
+		newDriver, err = ConnectVDI(ctx, *instance, browserType)
 	}
-
-	*ctx.GetWebDriver() = wd
+	if err != nil {
+		*wdPtr(ctx) = nil
+		ctx.SetVDIClosedFlag(false)
+		reason := "ResetVDI: replacement session connection failed after old session termination"
+		if quarantiner, ok := ctx.(interface{ QuarantineUnsettledSession(string) }); ok {
+			quarantiner.QuarantineUnsettledSession(reason)
+		} else if quarantiner, ok := ctx.(interface{ QuarantineSession(string) }); ok {
+			quarantiner.QuarantineSession(reason)
+		}
+		return fmt.Errorf("ResetVDI: failed to reconnect to VDI: %w", err)
+	}
+	*ctx.GetWebDriver() = newDriver
+	if resetter, ok := ctx.(interface{ ResetVDITerminationVerification() }); ok {
+		resetter.ResetVDITerminationVerification()
+	}
 	ctx.SetVDIClosedFlag(false)
 	ctx.SetVDIReturnedFlag(false)
-
 	return nil
+}
+
+func wdPtr(ctx ProcessContextInterface) *WebDriver {
+	return ctx.GetWebDriver()
 }
 
 type ProxySettings struct {
@@ -794,25 +1502,6 @@ func chromeBlinkSettingsValue(requestImages, requestCSS, requestScripts, request
 		requestImages, requestCSS, requestScripts, requestPlugins)
 }
 
-// resolveEffectiveProxyURL applies the existing source-vs-VDI proxy
-// precedence without changing its semantics: an absent source key (ok=false,
-// including source-JSON unmarshal failure at the caller) or an empty source
-// value inherits the VDI default; the exact sentinel "no_proxy" forces a
-// direct connection; otherwise the trimmed source value wins.
-func resolveEffectiveProxyURL(sourceProxy string, ok bool, vdiProxy string) string {
-	if !ok {
-		return vdiProxy
-	}
-	trimmed := strings.TrimSpace(sourceProxy)
-	if trimmed == "" {
-		return vdiProxy
-	}
-	if trimmed == "no_proxy" {
-		return ""
-	}
-	return trimmed
-}
-
 // proxyBypassList returns the hosts that bypass the proxy: always
 // localhost, plus the detected local network when available. Shared by the
 // Chromium CLI bypass flag and the Firefox proxy capability so both agree.
@@ -891,46 +1580,18 @@ func firefoxProxyCapability(effectiveProxy string) (*selenium.Proxy, error) {
 	return proxy, nil
 }
 
-// customSeleniumProxyURL returns the per-source proxy override merged from
-// custom.vdi for the VDI with the given name, or "" when absent.
-// The merge is positional, so the leased instance is matched by name against
-// the current process configuration; a missing name (or empty process list)
-// safely yields no override. Callers treat "" as "no override".
-func customSeleniumProxyURL(processCfg cfg.Config, vdiName string) string {
-	vdiName = strings.TrimSpace(vdiName)
-	if vdiName == "" {
-		return ""
-	}
-	for _, sel := range processCfg.Selenium {
-		if strings.TrimSpace(sel.Name) == vdiName {
-			return strings.TrimSpace(sel.ProxyURL)
+// firefoxProxyCapabilityForDecision extends firefoxProxyCapability with the
+// explicit direct decision. An unspecified empty proxy keeps the historical
+// nil capability; an explicit source no_proxy decision produces the W3C direct
+// proxy capability so the browser cannot inherit an ambient proxy.
+func firefoxProxyCapabilityForDecision(effectiveProxy string, explicitDirect bool) (*selenium.Proxy, error) {
+	if explicitDirect {
+		if strings.TrimSpace(effectiveProxy) != "" {
+			return nil, fmt.Errorf("explicit direct decision conflicts with a non-empty proxy URL")
 		}
+		return &selenium.Proxy{Type: selenium.Direct}, nil
 	}
-	return ""
-}
-
-// effectiveSessionProxy composes the three legacy proxy layers without
-// changing their individual semantics: the top-level source proxy_url wins
-// when present (value or no_proxy sentinel); otherwise the merged custom.vdi
-// override applies; otherwise the VDI default. An unparseable source document
-// behaves like an absent top-level key.
-//
-// It is a compatibility wrapper around the single shared resolver in
-// pkg/config; the source-start sticky hook and ConnectVDI use the same
-// precedence code.
-func effectiveSessionProxy(sourceProxy string, sourceOK bool, customProxy, vdiProxy string) string {
-	customProxy = strings.TrimSpace(customProxy)
-	resolution, err := cfg.ResolveEffectiveProxy(cfg.EffectiveProxyInput{
-		LegacyProxy:        sourceProxy,
-		LegacyProxyPresent: sourceOK,
-		CustomProxy:        customProxy,
-		CustomProxyPresent: customProxy != "",
-		VDIProxy:           vdiProxy,
-	})
-	if err != nil {
-		return ""
-	}
-	return resolution.URL
+	return firefoxProxyCapability(effectiveProxy)
 }
 
 // redactProxyURL removes authentication secrets from a proxy URL for
@@ -1038,7 +1699,8 @@ func buildChromeCapabilities(args []string, prefs map[string]interface{}) chrome
 //     every hostname to a fixed destination instead of selecting a resolver,
 //     and the second entry was malformed); --dns-prefetch-disable is retained
 //     and proxy egress still carries DNS when configured.
-func buildLaunchArgs(browser, selType, userAgent string, crawler cfg.Crawler, effectiveProxy string) []string {
+func buildLaunchArgs(browser, selType, userAgent string, crawler cfg.Crawler, effectiveProxy string, explicitDirect ...bool) []string {
+	directRequested := len(explicitDirect) > 0 && explicitDirect[0]
 	var args []string
 
 	// Base map entries (window size, maximized, gpu, headless, javascript,
@@ -1070,6 +1732,11 @@ func buildLaunchArgs(browser, selType, userAgent string, crawler cfg.Crawler, ef
 		args = append(args, "--proxy-server="+effectiveProxy)
 		args = append(args, "--force-proxy-for-all")
 		args = append(args, "--proxy-bypass-list="+strings.Join(proxyBypassList(), ","))
+	} else if directRequested && (browser == BrowserChrome || browser == BrowserChromium) {
+		// An explicit source-level no_proxy decision must disable proxying in
+		// the browser itself, not merely omit CROWler's proxy flag. Keep this
+		// Chromium-only; other browsers use their W3C direct capability.
+		args = append(args, "--no-proxy-server")
 	}
 
 	// General settings
@@ -1182,12 +1849,17 @@ func resolveSessionProxy(ctx ProcessContextInterface, pConfig *cfg.Config, sel S
 	}
 	effectiveProxy := ""
 	proxyProvenance := ""
+	storedDecision := false
 	if provider, ok := ctx.(EffectiveProxyProvider); ok {
 		if resolved, set := provider.GetEffectiveProxy(); set {
 			effectiveProxy, proxyProvenance = resolved, provider.GetEffectiveProxySource()
+			storedDecision = true
 		}
 	}
-	if proxyProvenance == "" {
+	if proxyProvenance == string(cfg.ProxySourceNoProxy) && strings.TrimSpace(effectiveProxy) != "" {
+		return "", "", fmt.Errorf("stored explicit direct proxy decision conflicts with a non-empty proxy URL")
+	}
+	if !storedDecision {
 		if ctx.GetSource() == nil {
 			// Application-owned browser sessions (for example Information Seed
 			// browser providers) are not Source crawls and have no source-start
@@ -1318,12 +1990,14 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 	if err != nil {
 		return nil, err
 	}
+	explicitDirect := strings.TrimSpace(effectiveProxy) == "" &&
+		proxyProvenance == string(cfg.ProxySourceNoProxy)
 
 	// Assemble the browser launch arguments with the shared builder so
 	// multi-value switches stay coherent (single --disable-features and
 	// --blink-settings values) and every fix is unit-testable without a live
 	// Selenium server. (before I used sel.Config.Type for the 2nd parameter here, but I think using browser is a better idea)
-	args := buildLaunchArgs(browser, browser, userAgent, pConfig.Crawler, effectiveProxy)
+	args := buildLaunchArgs(browser, browser, userAgent, pConfig.Crawler, effectiveProxy, explicitDirect)
 
 	// CDP Config for Chrome/Chromium
 	var cdpActive bool
@@ -1389,8 +2063,13 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 			caps.AddProxy(selProxy)
 			cmn.DebugMsg(cmn.DbgLvlDebug, "Proxy settings: %v\n", selProxy)
 		*/
+	} else if explicitDirect {
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-ConnectVDI] Proxy mode: direct for '%s' (reason: explicit source no_proxy override, source '%s')",
+			sel.Config.Name, proxyProvenance)
 	} else {
-		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-ConnectVDI] No proxy settings for '%s'", sel.Config.Name)
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-ConnectVDI] No proxy settings for '%s' (source '%s')", sel.Config.Name, proxyProvenance)
 	}
 
 	// Configure the download directory
@@ -1490,7 +2169,7 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		// (geckodriver translates it into network.proxy.* preferences); the
 		// binary has no --proxy-server switch. A nil capability preserves
 		// existing direct behavior.
-		proxyCaps, proxyErr := firefoxProxyCapability(effectiveProxy)
+		proxyCaps, proxyErr := firefoxProxyCapabilityForDecision(effectiveProxy, explicitDirect)
 		if proxyErr != nil {
 			return nil, fmt.Errorf(
 				"configuring Firefox proxy for VDI %q: %w",
@@ -1594,11 +2273,14 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		// a session without it would navigate with a partially configured
 		// identity, so establishment fails here and the caller retries via
 		// the existing session-recovery paths. Firefox has no CDP bridge,
-		// so injection stays best-effort there (unchanged behavior).
+		// so injection stays best-effort there (unchanged behavior). Clear
+		// the transient error so a successful best-effort connection is not
+		// returned as a failed one.
 		if browser == BrowserChrome || browser == BrowserChromium {
 			abortFailedSession(wd)
 			return nil, fmt.Errorf("injecting identity patches on '%s': %w", sel.Config.Name, err)
 		}
+		err = nil
 	}
 
 	// Apply the selected identity to the network layer before the first
@@ -1629,6 +2311,7 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		cmn.DebugMsg(cmn.DbgLvlError, "Error executing script: %v\n", err)
 		// Check if the error contains: "invalid session id"
 		if strings.Contains(err2.Error(), "invalid session id") {
+			abortFailedSession(wd)
 			return nil, fmt.Errorf("VDI session is invalid, something closed it, cannot continue")
 		}
 	} else {
@@ -1651,6 +2334,7 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		cmn.DebugMsg(cmn.DbgLvlError, "adding Load Listener to the VDI session: %v", err)
 		// Check if the error contains: "invalid session id"
 		if strings.Contains(err2.Error(), "invalid session id") {
+			abortFailedSession(wd)
 			return nil, fmt.Errorf("VDI session is invalid, something closed it, cannot continue")
 		}
 	}
@@ -1680,6 +2364,7 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 			cmn.DebugMsg(cmn.DbgLvlError, "failed to enable CDP Network domain: %v", err2)
 			// Check if the error contains: "invalid session id"
 			if strings.Contains(err2.Error(), "invalid session id") {
+				abortFailedSession(wd)
 				return nil, fmt.Errorf("VDI session is invalid, something closed it, cannot continue")
 			}
 		} else {
@@ -1944,6 +2629,15 @@ func Refresh(ctx ProcessContextInterface) error {
 	if ctx == nil || ctx.GetWebDriver() == nil {
 		return fmt.Errorf("invalid parameters: ProcessContext or SeleniumInstance is nil")
 	}
+	if quarantined, ok := ctx.(interface{ SessionQuarantined() bool }); ok && quarantined.SessionQuarantined() {
+		return fmt.Errorf("refresh refused: %w", ErrLeaseQuarantined)
+	}
+	if unsettled, ok := ctx.(interface{ SessionHasUnsettledRemoteOperation() bool }); ok && unsettled.SessionHasUnsettledRemoteOperation() {
+		return fmt.Errorf("refresh refused: %w: unsettled remote operation", ErrLeaseQuarantined)
+	}
+	if abortErr := ctx.GetVDIAbortError(); abortErr != nil {
+		return abortErr
+	}
 
 	wd := *ctx.GetWebDriver()
 	if wd == nil {
@@ -1968,81 +2662,278 @@ func Refresh(ctx ProcessContextInterface) error {
 	return nil
 }
 
-// ReturnVDIInstance is responsible for returning the Selenium server instance
-func ReturnVDIInstance(_ *sync.WaitGroup, pCtx ProcessContextInterface, sel *SeleniumInstance, releaseVDI chan<- SeleniumInstance) {
-	if pCtx == nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Invalid parameters: ProcessContext is nil")
-		return
-	}
-	// Get Process VDI Operation Mutex
-	pVDIMutex := pCtx.GetVDIOperationMutex()
-	pVDIMutex.Lock()
-	defer pVDIMutex.Unlock()
-
-	// Get process VDIReturned flag
-	pVDIReturned := pCtx.GetVDIReturnedFlag()
-
-	// Prevent multiple return attempts
-	if *pVDIReturned {
-		cmn.DebugMsg(cmn.DbgLvlDebug, "VDI session already returned, skipping duplicate return.")
-		return
-	}
-	*pVDIReturned = true
-
-	cmn.DebugMsg(cmn.DbgLvlDebug2, "Returning VDI object instance...")
-
-	if sel == nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Invalid parameters: VDIInstance is nil")
-		return
-	}
-
-	// Quit Selenium WebDriver session BEFORE returning it to the pool
-	cmn.DebugMsg(cmn.DbgLvlDebug, "Quitting VDI session before returning instance...")
-	QuitSelenium(pCtx)
-
-	// Get the process Selenium instance
-	pSel := pCtx.GetVDIInstance() // ctx.Sel
-
-	// Ensure it is returned to the correct queue
-	if pSel != nil {
-		releaseVDI <- (*sel) // no need to return sel, it's returned by the caller of CrawlWebsite
-		cmn.DebugMsg(cmn.DbgLvlDebug2, "VDI object instance successfully returned.")
-		time.Sleep(1 * time.Second)
-	} else {
-		cmn.DebugMsg(cmn.DbgLvlError, "Attempted to return a nil VDI instance!")
-	}
+// LeaseDisposition is the explicit terminal outcome of a VDI lease attempt.
+type LeaseDisposition struct {
+	SlotIndex           int
+	VDIName             string
+	LeaseID             string
+	Released            bool
+	Quarantined         bool
+	TerminationVerified bool
+	AlreadyDisposed     bool
+	Reason              string
+	Err                 error
 }
 
-// QuitSelenium is responsible for quitting the Selenium server instance
+// Reusable reports whether the slot was proven safe and released to available.
+func (d LeaseDisposition) Reusable() bool {
+	return d.Released && d.TerminationVerified
+}
+
+type quarantineAwareContext interface {
+	SessionQuarantined() bool
+	SessionHasUnsettledRemoteOperation() bool
+}
+
+// DisposeLease performs the single cleanup and lease disposition for one crawl.
+// A verified teardown releases the exact lease; unverified teardown quarantines
+// it and never returns the slot to service. It is idempotent for a context that
+// has already been marked returned.
+func DisposeLease(pCtx ProcessContextInterface, sel *SeleniumInstance, lease *Lease, releaseVDI chan<- SeleniumInstance) LeaseDisposition {
+	disp := LeaseDisposition{}
+	if lease != nil {
+		disp.SlotIndex = lease.Index
+		disp.VDIName = lease.VDIName
+		disp.LeaseID = lease.LeaseID()
+	}
+	if pCtx == nil {
+		disp.Err = errors.New("process context is nil")
+		if lease != nil {
+			if err := lease.Quarantine("cleanup called without a process context"); err == nil {
+				disp.Quarantined = true
+			}
+		}
+		return disp
+	}
+
+	// If the session is already quarantined or has an unsettled remote
+	// operation, there are no commands to issue. Return promptly without
+	// waiting on the VDI operation mutex: a worker may still be blocked inside
+	// a remote command (or ResetVDI) while the crawl timeout finalizer needs to
+	// deliver its terminal disposition.
+	if qa, ok := pCtx.(quarantineAwareContext); ok &&
+		(qa.SessionQuarantined() || qa.SessionHasUnsettledRemoteOperation()) {
+		unsettled := qa.SessionHasUnsettledRemoteOperation()
+		reason := "VDI session was already quarantined"
+		if unsettled {
+			reason = "VDI session has an unsettled remote browser operation"
+		}
+		disp.Quarantined = true
+		disp.Reason = reason
+		if lease != nil {
+			lease.SetContextMetadata("", safeSourceID(pCtx), safeAttemptID(pCtx))
+			if err := lease.Quarantine(reason); err != nil {
+				disp.Err = err
+			}
+		}
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-VDI] withholding slot=%d name=%q lease=%s from available pool: %s",
+			disp.SlotIndex, disp.VDIName, disp.LeaseID, reason)
+		return disp
+	}
+
+	pVDIMutex := pCtx.GetVDIOperationMutex()
+	if pVDIMutex != nil {
+		pVDIMutex.Lock()
+		defer pVDIMutex.Unlock()
+	}
+
+	pVDIReturned := pCtx.GetVDIReturnedFlag()
+	if pVDIReturned != nil && *pVDIReturned {
+		disp.AlreadyDisposed = true
+		disp.Released = true
+		disp.TerminationVerified = true
+		cmn.DebugMsg(cmn.DbgLvlDebug, "VDI session already returned, skipping duplicate return.")
+		return disp
+	}
+
+	sessionID := ""
+	if wd := pCtx.GetWebDriver(); wd != nil && *wd != nil {
+		sessionID = (*wd).SessionID()
+	}
+	if lease != nil {
+		lease.SetContextMetadata(sessionID, safeSourceID(pCtx), safeAttemptID(pCtx))
+	}
+
+	quarantined := false
+	unsettled := false
+	if qa, ok := pCtx.(quarantineAwareContext); ok {
+		quarantined = qa.SessionQuarantined()
+		unsettled = qa.SessionHasUnsettledRemoteOperation()
+	}
+	if quarantined || unsettled {
+		reason := "VDI session was already quarantined"
+		if unsettled {
+			reason = "VDI session has an unsettled remote browser operation"
+		}
+		disp.Quarantined = true
+		disp.Reason = reason
+		if lease != nil {
+			if err := lease.Quarantine(reason); err != nil {
+				disp.Err = err
+			}
+		}
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-VDI] withholding slot=%d name=%q lease=%s from available pool: %s",
+			disp.SlotIndex, disp.VDIName, disp.LeaseID, reason)
+		return disp
+	}
+
+	if sel == nil {
+		disp.Err = errors.New("VDI instance is nil")
+		disp.Quarantined = true
+		if lease != nil {
+			_ = lease.Quarantine("VDI instance is nil during cleanup")
+		}
+		return disp
+	}
+
+	cmn.DebugMsg(cmn.DbgLvlDebug, "Quitting VDI session before returning instance...")
+	if !QuitSeleniumVerified(pCtx) {
+		reason := "webdriver termination could not be verified"
+		disp.Quarantined = true
+		disp.Reason = reason
+		disp.Err = ErrVDITerminationUnverified
+		if quarantiner, ok := pCtx.(interface{ QuarantineUnsettledSession(string) }); ok {
+			quarantiner.QuarantineUnsettledSession(reason)
+		} else if quarantiner, ok := pCtx.(interface{ QuarantineSession(string) }); ok {
+			quarantiner.QuarantineSession(reason)
+		}
+		if lease != nil {
+			if err := lease.Quarantine(reason); err != nil {
+				cmn.DebugMsg(cmn.DbgLvlError,
+					"[DEBUG-VDI] quarantining slot=%d lease=%s failed: %v", disp.SlotIndex, disp.LeaseID, err)
+			}
+		}
+		cmn.DebugMsg(cmn.DbgLvlError,
+			"[DEBUG-VDI] withholding slot=%d name=%q lease=%s from available pool: %s",
+			disp.SlotIndex, disp.VDIName, disp.LeaseID, reason)
+		return disp
+	}
+
+	disp.TerminationVerified = true
+	if lease != nil {
+		if err := lease.Release(); err != nil {
+			disp.Err = err
+			disp.Quarantined = errors.Is(err, ErrLeaseQuarantined)
+			if disp.Quarantined {
+				disp.Reason = "lease remained quarantined"
+			}
+			cmn.DebugMsg(cmn.DbgLvlError,
+				"[DEBUG-VDI] verified termination but lease release failed for slot=%d lease=%s: %v",
+				disp.SlotIndex, disp.LeaseID, err)
+			return disp
+		}
+		disp.Released = true
+		if pVDIReturned != nil {
+			*pVDIReturned = true
+		} else if setter, ok := pCtx.(interface{ SetVDIReturnedFlag(bool) }); ok {
+			setter.SetVDIReturnedFlag(true)
+		}
+		cmn.DebugMsg(cmn.DbgLvlDebug2,
+			"[DEBUG-VDI] slot=%d name=%q lease=%s state=available action=released_for_reuse",
+			disp.SlotIndex, disp.VDIName, disp.LeaseID)
+		return disp
+	}
+
+	// Legacy path without an explicit lease: preserve the bounded channel
+	// protocol for existing direct callers/tests only.
+	pSel := pCtx.GetVDIInstance()
+	if pSel != nil && releaseVDI != nil {
+		releaseVDI <- *sel
+		cmn.DebugMsg(cmn.DbgLvlDebug2, "VDI object instance successfully returned.")
+		time.Sleep(1 * time.Second)
+	} else if pSel == nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "Attempted to return a nil VDI instance!")
+		disp.Err = errors.New("VDI instance is nil during legacy release")
+		disp.Quarantined = true
+		disp.TerminationVerified = false
+		return disp
+	}
+	if pVDIReturned != nil {
+		*pVDIReturned = true
+	} else if setter, ok := pCtx.(interface{ SetVDIReturnedFlag(bool) }); ok {
+		setter.SetVDIReturnedFlag(true)
+	}
+	disp.Released = true
+	disp.VDIName = sel.Config.Name
+	cmn.DebugMsg(cmn.DbgLvlDebug2,
+		"[DEBUG-VDI] name=%q state=available action=released_for_reuse", sel.Config.Name)
+	return disp
+}
+
+func safeSourceID(ctx ProcessContextInterface) uint64 {
+	if src := ctx.GetSource(); src != nil {
+		return src.ID
+	}
+	return 0
+}
+
+func safeAttemptID(ctx ProcessContextInterface) string {
+	if provider, ok := ctx.(interface{ SourceCrawlAttemptID() string }); ok {
+		return provider.SourceCrawlAttemptID()
+	}
+	return ""
+}
+
+// ReturnVDIInstance is retained for compatibility. It performs the same
+// verified termination and quarantine decision as DisposeLease and signals the
+// legacy release channel only after proven termination.
+func ReturnVDIInstance(_ *sync.WaitGroup, pCtx ProcessContextInterface, sel *SeleniumInstance, releaseVDI chan<- SeleniumInstance) {
+	_ = DisposeLease(pCtx, sel, nil, releaseVDI)
+}
+
+// QuitSelenium is responsible for quitting the Selenium server instance.
 func QuitSelenium(ctx ProcessContextInterface) {
+	_ = QuitSeleniumVerified(ctx)
+}
+
+// QuitSeleniumVerified attempts session termination and reports whether the
+// remote session is proven gone. A returned false means the VDI slot must not
+// be reused without operator/pool quarantine handling.
+func QuitSeleniumVerified(ctx ProcessContextInterface) bool {
 	if ctx == nil {
-		return
+		return false
 	}
-	// Get process VDI Close flag
-	pVDIClosed := ctx.GetVDIClosedFlag() // ctx.SelClosed
-
-	if *pVDIClosed {
-		return
+	if qa, ok := ctx.(quarantineAwareContext); ok {
+		if qa.SessionHasUnsettledRemoteOperation() || qa.SessionQuarantined() {
+			// Never issue Close/Quit/CurrentURL commands while an unsettled
+			// operation may still be running on this session.
+			return false
+		}
 	}
-	*pVDIClosed = true
+	tracker, _ := ctx.(interface {
+		VDITerminationVerified() bool
+		MarkVDITerminationVerified()
+	})
+	if tracker != nil && tracker.VDITerminationVerified() {
+		return true
+	}
+	pVDIClosed := ctx.GetVDIClosedFlag()
+	if pVDIClosed != nil && *pVDIClosed {
+		// A previous attempt is not proof of termination.
+		return false
+	}
+	if pVDIClosed != nil {
+		*pVDIClosed = true
+	}
 
-	// Get the process WebDriver instance
 	wd := ctx.GetWebDriver()
-
 	if wd == nil || *wd == nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Attempted to quit nil WebDriver session!")
-		return
+		if tracker != nil {
+			tracker.MarkVDITerminationVerified()
+		}
+		return true
 	}
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Checking WebDriver session before quitting...")
 
-	// A failed CurrentURL probe does not prove the browser process is gone.
-	// Always attempt Close and Quit so a surviving browser cannot keep a
-	// microproxy tunnel or profile alive after the VDI slot is released.
-	quitWebDriverSession(*wd, time.Sleep)
-
-	// Drop the tracked identity-script registration for the ended session.
-	// Best-effort bookkeeping; it changes nothing about the quit path.
+	verified, _ := terminateWebDriverSession(*wd, time.Sleep)
+	if verified && tracker != nil {
+		tracker.MarkVDITerminationVerified()
+	}
 	forgetIdentityScript((*wd).SessionID())
+	return verified
 }
 
 // webDriverQuitter is the narrow subset used by the shutdown path so cleanup
@@ -2053,29 +2944,107 @@ type webDriverQuitter interface {
 	Quit() error
 }
 
+// TerminateWebDriverSession attempts Close+Quit after an unsettled operation
+// has completed and reports whether termination is proven. Callers must ensure
+// no remote command is concurrently outstanding before invoking it.
+func TerminateWebDriverSession(wd WebDriver, settle func(time.Duration)) bool {
+	if wd == nil {
+		return true
+	}
+	verified, _ := terminateWebDriverSession(wd, settle)
+	if verified {
+		forgetIdentityScript(wd.SessionID())
+	}
+	return verified
+}
+
 // quitWebDriverSession closes and quits a browser session. Both operations are
 // attempted even when an earlier probe or Close reports an error: a browser
 // that survives VDI release can otherwise keep using the prior proxy session.
 func quitWebDriverSession(wd webDriverQuitter, settle func(time.Duration)) {
+	_, _ = terminateWebDriverSession(wd, settle)
+}
+
+// quitWebDriverSessionOutcome reports whether termination or an already-ended
+// session was proven. A Close failure is acceptable when Quit succeeds; an
+// ambiguous transport failure from both operations is not proof of termination.
+func quitWebDriverSessionOutcome(wd webDriverQuitter, settle func(time.Duration)) bool {
+	verified, _ := terminateWebDriverSession(wd, settle)
+	return verified
+}
+
+func safeDriverCurrentURL(wd webDriverQuitter) (url string, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("WebDriver CurrentURL panic: %v", recovered)
+		}
+	}()
+	return wd.CurrentURL()
+}
+
+func safeDriverClose(wd webDriverQuitter) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("WebDriver Close panic: %v", recovered)
+		}
+	}()
+	return wd.Close()
+}
+
+func safeDriverQuit(wd webDriverQuitter) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("WebDriver Quit panic: %v", recovered)
+		}
+	}()
+	return wd.Quit()
+}
+
+func terminateWebDriverSession(wd webDriverQuitter, settle func(time.Duration)) (bool, error) {
 	if wd == nil {
-		return
+		return true, nil
 	}
-	if _, err := wd.CurrentURL(); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlDebug1, "WebDriver session already invalid: %v", err)
+	if _, err := safeDriverCurrentURL(wd); err != nil {
+		// A failed probe is diagnostic only; it does not prove termination.
+		cmn.DebugMsg(cmn.DbgLvlDebug1, "WebDriver session probe failed: %v", err)
 	}
 
 	cmn.DebugMsg(cmn.DbgLvlDebug, "Quitting WebDriver session now...")
-	if err := wd.Close(); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "failed to close WebDriver: %v", err)
+	closeErr := safeDriverClose(wd)
+	if closeErr != nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "failed to close WebDriver: %v", closeErr)
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "WebDriver closed successfully.")
 		if settle != nil {
 			settle(1 * time.Second)
 		}
 	}
-	if err := wd.Quit(); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Failed to quit WebDriver: %v", err)
-	} else {
+	quitErr := safeDriverQuit(wd)
+	if quitErr == nil {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "WebDriver quitted successfully.")
+		return true, nil
 	}
+	cmn.DebugMsg(cmn.DbgLvlError, "Failed to quit WebDriver: %v", quitErr)
+	if sessionAlreadyEnded(quitErr) {
+		cmn.DebugMsg(cmn.DbgLvlDebug, "WebDriver session was already ended.")
+		return true, nil
+	}
+	return false, fmt.Errorf("close: %v; quit: %v", closeErr, quitErr)
+}
+
+func sessionAlreadyEnded(err error) bool {
+	if err == nil {
+		return true
+	}
+	var seleniumErr *selenium.Error
+	if errors.As(err, &seleniumErr) {
+		switch strings.ToLower(strings.TrimSpace(seleniumErr.Err)) {
+		case "invalid session id", "no such session", "session deleted", "session not created":
+			return true
+		}
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "invalid session id") ||
+		strings.Contains(message, "no such session") ||
+		strings.Contains(message, "session deleted")
 }

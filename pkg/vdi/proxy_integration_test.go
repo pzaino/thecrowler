@@ -5,7 +5,7 @@ package vdi
 // Controlled proxy isolation/integration test.
 //
 // It drives live Chromium sessions through the production proxy path
-// (resolveEffectiveProxyURL/effectiveSessionProxy + buildLaunchArgs) against
+// (cfg.ResolveEffectiveProxy + buildLaunchArgs) against
 // two local dummy forward proxies and one local target, proving per-source
 // proxy application and cross-source isolation end to end.
 //
@@ -134,9 +134,9 @@ func TestProxyIsolationIntegration(t *testing.T) {
 	const fixtureUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
 	crawlerCfg := cfg.Crawler{RequestImages: true, RequestCSS: true, RequestScripts: true, RequestPlugins: true}
 
-	newProxiedDriver := func(t *testing.T, proxyURL string) selenium.WebDriver {
+	newProxiedDriver := func(t *testing.T, proxyURL string, explicitDirect bool) selenium.WebDriver {
 		t.Helper()
-		args := buildLaunchArgs(BrowserChrome, BrowserChrome, fixtureUA, crawlerCfg, proxyURL)
+		args := buildLaunchArgs(BrowserChrome, BrowserChrome, fixtureUA, crawlerCfg, proxyURL, explicitDirect)
 		// Test-only loopback allowance (see header note); production bypass
 		// configuration is untouched.
 		filtered := args[:0:0]
@@ -174,15 +174,19 @@ func TestProxyIsolationIntegration(t *testing.T) {
 
 	// Source A via proxy A, source B via proxy B: effective values resolved
 	// through the production three-layer composition.
-	effectiveA := effectiveSessionProxy("http://"+proxyAAddr, true, "", "http://vdi-default:8080")
-	effectiveB := effectiveSessionProxy("", false, "http://"+proxyBAddr, "http://vdi-default:8080")
+	effectiveA := mustResolveProxy(t, cfg.EffectiveProxyInput{
+		LegacyProxy: "http://" + proxyAAddr, LegacyProxyPresent: true, VDIProxy: "http://vdi-default:8080",
+	}).URL
+	effectiveB := mustResolveProxy(t, cfg.EffectiveProxyInput{
+		CustomProxy: "http://" + proxyBAddr, CustomProxyPresent: true, VDIProxy: "http://vdi-default:8080",
+	}).URL
 	if !strings.Contains(effectiveA, proxyAAddr) || !strings.Contains(effectiveB, proxyBAddr) {
 		t.Fatalf("effective proxies = %q, %q", effectiveA, effectiveB)
 	}
 
-	wdA := newProxiedDriver(t, effectiveA)
+	wdA := newProxiedDriver(t, effectiveA, false)
 	defer func() { _ = wdA.Quit() }()
-	wdB := newProxiedDriver(t, effectiveB)
+	wdB := newProxiedDriver(t, effectiveB, false)
 	defer func() { _ = wdB.Quit() }()
 
 	navigate(t, wdA, targetURL)
@@ -208,12 +212,14 @@ func TestProxyIsolationIntegration(t *testing.T) {
 		t.Errorf("target saw fixture UA %d times, want 2", agents)
 	}
 
-	// no_proxy session goes direct: proxies see nothing new.
-	effectiveDirect := effectiveSessionProxy("no_proxy", true, "", "http://vdi-default:8080")
-	if effectiveDirect != "" {
-		t.Fatalf("no_proxy resolved to %q, want direct", effectiveDirect)
+	// Explicit canonical no_proxy session goes direct: proxies see nothing new.
+	directResolution := mustResolveProxy(t, cfg.EffectiveProxyInput{
+		SourceProxy: "no_proxy", VDIProxy: "http://vdi-default:8080",
+	})
+	if directResolution.URL != "" || directResolution.Source != cfg.ProxySourceNoProxy || !directResolution.ExplicitDirect {
+		t.Fatalf("canonical no_proxy resolved to %+v, want explicit direct", directResolution)
 	}
-	wdDirect := newProxiedDriver(t, effectiveDirect)
+	wdDirect := newProxiedDriver(t, directResolution.URL, directResolution.ExplicitDirect)
 	defer func() { _ = wdDirect.Quit() }()
 	navigate(t, wdDirect, targetURL)
 	if got := proxyA.count(); got != 1 {
@@ -227,5 +233,29 @@ func TestProxyIsolationIntegration(t *testing.T) {
 	target.mu.Unlock()
 	if direct != 1 {
 		t.Errorf("target saw %d direct hits, want 1", direct)
+	}
+
+	// A subsequent proxied session resolves the original configuration again,
+	// proving explicit direct mode did not mutate the VDI/source defaults.
+	restoredResolution := mustResolveProxy(t, cfg.EffectiveProxyInput{
+		LegacyProxy: "http://" + proxyAAddr, LegacyProxyPresent: true, VDIProxy: "http://vdi-default:8080",
+	})
+	if restoredResolution.URL != effectiveA || restoredResolution.Source != cfg.ProxySourceLegacy {
+		t.Fatalf("restored proxy resolution = %+v, want original %q", restoredResolution, effectiveA)
+	}
+	wdRestored := newProxiedDriver(t, restoredResolution.URL, false)
+	defer func() { _ = wdRestored.Quit() }()
+	navigate(t, wdRestored, targetURL)
+	if got := proxyA.count(); got != 2 {
+		t.Errorf("proxy A saw %d after restored proxied session, want 2", got)
+	}
+	if got := proxyB.count(); got != 1 {
+		t.Errorf("proxy B saw %d after restored proxied session, want 1", got)
+	}
+	target.mu.Lock()
+	direct = target.via[""]
+	target.mu.Unlock()
+	if direct != 1 {
+		t.Errorf("target saw %d direct hits after restored proxied session, want 1", direct)
 	}
 }

@@ -127,6 +127,35 @@ used for indexing. Redirect chains in the Go HTTP client are bounded and loops
 produce an error. MCP Streamable HTTP keeps its own stricter rule and never
 follows redirects; this source option does not affect it.
 
+### `retries_on_redirect`
+
+`crawling_config.retries_on_redirect` is a non-negative integer controlling how
+many times one page-load attempt may be restarted after it is refused or does
+not satisfy the configured acceptance checks. It is the retry budget of the
+browser page-load loop, not an HTTP client redirect limit.
+
+When the key is omitted, the engine keeps the historical retry budget of `5`
+for that loop. An explicit value of `0` performs a single navigation attempt
+with no retries. A positive value `N` allows at most `N` additional attempts.
+
+The budget is consumed by:
+
+- a refused browser-managed redirect when the effective `follow_redirects`
+  policy is `false`;
+- a landed URL matching `unwanted_urls`;
+- browser-setup retries, general `load_validation` retry requests and
+  validation failures that fall back to the general retry path.
+
+On redirect refusal or an `unwanted_urls` match, the crawler navigates to the
+originally requested URL again. Redirect refusal, unwanted-URL refusal and
+exhausted validation retries are reported as distinct typed page failures
+(`forbidden_redirect`, `unwanted_url_redirect`,
+`load_validation_retry_exhausted`, or the validation action's own kind) rather
+than as a WebDriver navigation failure. `enforce_final_url_scope`,
+`check_for_robots` and `follow_redirects` acceptance all still apply on every
+attempt. The HTTP metadata client and robots-policy retrieval do not use this
+browser-loop budget.
+
 ### `enforce_final_url_scope`
 
 `crawling_config.enforce_final_url_scope` is an opt-in, source-only strict
@@ -153,7 +182,113 @@ keep the historical behaviour. This option is only meaningful for
 browser-backed sources. It does not replace robots.txt policy, which is a
 separate final admission check.
 
-### Per-source browser setup and User-Agent policy
+### Load validation and document outcomes
+
+`crawling_config.load_validation` is source-scoped and is now preserved through
+API create/update, CLI ingestion, stored source documents and readback. It
+defines groups of DOM checks that decide whether a loaded document is the
+expected page:
+
+```yaml
+crawling_config:
+  site: "https://example.test/"
+  source_type: website
+  load_validation:
+    groups:
+      - url_pattern: ".*/account/.*"
+        scope: all_crawled
+        validations:
+          - dom_checks:
+              - selector: "#account"
+                conditions:
+                  - type: exists
+                    min_count: 1
+                  - type: text
+                    pattern: "Welcome|Sign in"
+            all_checks_must_pass: true
+        any_validation_satisfies: true
+        on_fail: skip
+        max_retries: 2
+```
+
+A DOM check is evaluated as `true, nil` when it executed and matched,
+`false, nil` when it executed and did not match, and `false, error` only when
+it could not be evaluated. A missing required element, a non-matching text or
+attribute expression, or a count outside its range is therefore an ordinary
+validation failure, not a “broken validation” pass. A lookup error may still
+use the historical fail-open policy, but the reason is recorded; a lost crawl
+fence or an unavailable WebDriver session is fatal to the affected page/crawl
+and is never treated as valid.
+
+`on_fail` supports `skip`, `mark_invalid`, `log_only` and `retry` with the
+existing retry budgets. Human and right-click modes apply the same validation
+to clicked documents. They do not replay a click to satisfy a validation retry:
+a retry request from a click path is reported as a page failure. A source that
+was created before this release may have had `load_validation` silently
+discarded by the API; the operator must restore the original definition from
+the source document that was intended to be deployed.
+
+For every navigation, CROWler records a bounded `document_outcome` next to the
+page's `WebObjects` details. It contains the requested and effective URLs, the
+observed main-document HTTP status when telemetry proves one, redirect count,
+safe status/content-type/server metadata, transport-failure category, evidence
+source and validation result. A missing status is represented as unknown, not
+as HTTP 200. An HTTP error document may still be collected when the source's
+existing policies permit it; it is explicitly marked as an error and is never
+described as a successful HTTP retrieval. A failed validation prevents the
+rejected document from being indexed as valid data, and does not delete or
+replace previously valid content merely because the validation failed.
+
+### Relative URLs, redirects and effective document identity
+
+`LinkItem.Link` remains the raw `href` extracted from the document, and the
+stored link list continues to contain that raw value. CROWler resolves each
+href against the document that actually contained it (including an HTML
+`<base href>`) and uses the resulting absolute destination for source-scope
+checks, `url_patterns`, `unwanted_urls`, robots decisions, visited/deduplication
+keys and navigation. Root-relative, document-relative, parent-relative,
+query-only and scheme-relative references are supported. Absolute hrefs are
+kept in their original spelling apart from surrounding whitespace.
+
+Human and right-click modes now use the same effective `follow_redirects`
+policy as recursive mode. When redirects are allowed, the effective landed URL
+is indexed; when they are disallowed, a non-equivalent landing is rejected.
+The requested/resolved URL and the effective document URL are distinct:
+provenance keeps the former, while search-page identity uses the latter.
+Right-click mode indexes the absolute document the browser actually reached,
+not the raw or pre-redirect anchor value.
+
+### Browsing-mode collection parity
+
+The three browser-backed modes use different navigation mechanisms but share
+the applicable collection contract. Clicked documents now receive load
+validation, DOM readiness checks, cookie reporting, keyword extraction,
+optional performance/page-event collection under the same flags, XHR hook
+installation after navigation, link extraction against the effective URL and
+indexing-error propagation. A history return is attempted only when the click
+actually changed the document, and it is verified against the parent URL. A
+click that does not produce a new document (no-op, intercepted click, download,
+new window or a same-document fragment transition) is reported as a skipped
+target and is not indexed as a successfully visited child.
+
+Optional page-event collection under `collect_events` uses the same
+`collectPageLogs()` ingestion for recursive crawling and click-driven
+navigation. Browser `Network.responseReceived` entries persist the native
+numeric `status` property (with a deprecated `statusCode` compatibility alias
+derived from the same value); missing or malformed statuses remain unknown and
+are never defaulted to HTTP 200. Previously stored records that recorded a zero
+status are not rewritten, but they receive correctly collected values when the
+source is refreshed through subsequent crawling.
+
+There are deliberate limitations. A click cannot be replayed automatically to
+satisfy a validation retry. The generic browser setup routine navigates to
+`about:blank`, so it is not rerun between a parent page and an anchor click;
+session-level setup and configured identity refresh keep their existing
+semantics. A hook installed after a click cannot capture requests issued before
+it was installed. These limitations are recorded rather than hidden by a second
+navigation or a synthetic click.
+
+
 
 Two existing crawler policies can be overridden for one source through
 `custom.crawler`:
@@ -197,13 +332,19 @@ defaults.
 
 ### `proxy`
 
-`crawling_config.proxy` is the canonical per-source downstream browser proxy
-listener. It must be an absolute `http`, `https` or `socks5` URL with a host and
-an explicit port. It must not contain credentials, a path, a query or a
-fragment. Authentication belongs to the proxy itself, not to the browser
-listener URL. Chromium/Chrome accept HTTP, HTTPS and SOCKS5; Firefox accepts
-HTTP and SOCKS5 only, so an HTTPS listener is rejected for a Firefox VDI before
-the browser starts.
+`crawling_config.proxy` is the canonical, source-wide downstream browser proxy
+configuration. It accepts either:
+
+- a valid proxy listener URL: an absolute `http`, `https` or `socks5` URL with a
+  host and an explicit port, without credentials, a path, a query or a fragment;
+  or
+- the exact lowercase sentinel `no_proxy` (surrounding whitespace is trimmed)
+  to request an explicit direct browser connection.
+
+Authentication belongs to the proxy itself, not to the browser listener URL.
+Chromium/Chrome accept HTTP, HTTPS and SOCKS5; Firefox accepts HTTP and SOCKS5
+only, so an HTTPS listener is rejected for a Firefox VDI before the browser
+starts.
 
 ```yaml
 crawling_config:
@@ -211,28 +352,62 @@ crawling_config:
   proxy: "http://regular-proxy:3128"
 ```
 
+To disable the configured proxy for one Source without knowing which VDI will
+process it:
+
+```yaml
+crawling_config:
+  site: "https://example.net/"
+  proxy: "no_proxy"
+```
+
+This decision applies to whichever VDI is assigned to the Source at runtime. It
+is scoped to that Source's browser session; it does not modify the global VDI
+configuration, and later Sources inherit the VDI default again.
+
 For a source that does not use sticky sessions, the documented precedence is:
 
 1. `crawling_config.proxy`, when non-empty;
-2. the historical top-level source `proxy_url` for already-stored documents;
-3. an explicit `custom.vdi[].proxy_url` for the leased VDI;
-4. the global `vdi[].proxy_url`;
-5. otherwise a direct connection.
+2. the deprecated nested compatibility alias `crawling_config.proxy_url`;
+3. the historical top-level source `proxy_url`;
+4. an explicit `custom.vdi[].proxy_url` for the leased VDI;
+5. the global `vdi[].proxy_url`;
+6. otherwise a direct connection.
 
-The top-level `proxy_url` is **not** a supported schema field. It is read only
-for backward compatibility with documents created before
-`crawling_config.proxy` was completed at runtime. New source documents must use
-`crawling_config.proxy`.
+The first applicable non-empty value wins. When that value is `no_proxy`,
+resolution terminates with an explicit direct decision and does not continue to
+lower-priority layers. Blank or whitespace-only values inherit the next layer.
+A malformed value, an unsupported URL scheme, credentials/path/query/fragment
+in a listener URL, or the uppercase spelling `NO_PROXY` is rejected rather than
+silently treated as direct.
 
-The exact lowercase sentinel `no_proxy` still disables proxying at the legacy
-top-level and `custom.vdi` layers. It is not a valid value for
-`crawling_config.proxy`; omit the canonical field to inherit the next layer.
-A non-empty malformed `crawling_config.proxy` fails the crawl instead of
-silently falling back to direct egress. Blank values inherit.
+`crawling_config.proxy_url` is accepted as a deprecated compatibility alias for
+`crawling_config.proxy` and is normalized to the canonical field when newly
+created or updated Sources are serialized. Equivalent canonical and alias
+values are accepted; contradictory non-empty values are rejected. The
+historical root-level `proxy_url` property remains supported for already
+stored and plugin-generated documents and keeps its lower precedence. New
+configurations should use `crawling_config.proxy`.
 
 The value is resolved once at the source-crawl boundary and the same value is
-used to configure Chromium or Firefox. Two sources using different proxies on
-the same VDI pool slot do not share a proxy decision.
+used to configure Chromium or Firefox. An explicit `no_proxy` decision launches
+Chromium/Chrome with browser proxy disabling (`--no-proxy-server`) and gives
+Firefox the W3C `direct` proxy capability, rather than merely omitting CROWler's
+proxy flag. Direct mode controls the downstream browser proxy configured by
+CROWler; it does not bypass operating-system routing, transparent infrastructure
+proxies, administrative browser policies or other external network controls.
+Two sources using different proxies on the same VDI pool slot do not share a
+proxy decision.
+
+An engine plugin can persist the canonical decision as follows:
+
+```javascript
+if (noProxy) {
+    config.crawling_config.proxy = "no_proxy";
+}
+
+var sourceID = createSource(source, config);
+```
 
 ### `sticky_session`
 
@@ -242,12 +417,19 @@ overrides the effective VDI decision for this source:
 - omitted: inherit the effective decision. A VDI whose ordinary `proxy_url`
   selects its sticky listener rotates automatically; a standby profile requires
   an explicit opt-in or an approved source profile. A source selecting a known
-  sticky listener through an ordinary proxy override also rotates.
+  sticky listener through an ordinary proxy override also rotates. An explicit
+  `crawling_config.proxy: no_proxy` selects direct browsing and suppresses
+  inherited sticky mode without contacting the sticky management API.
 - `true`: require one rotation using the effective complete profile. A missing
   profile or a conflicting explicit source proxy fails closed.
-- `false`: disable inherited sticky mode. If the effective proxy is still a
-  known sticky listener, validation fails; choose a conventional or direct
-  proxy for this source.
+- `false`: disable inherited sticky mode. This is valid with
+  `crawling_config.proxy: no_proxy` and results in direct browsing without
+  rotation. If the effective proxy is still a known sticky listener, validation
+  fails; choose a conventional or direct proxy for this source.
+- `no_proxy` cannot be combined with an explicitly requested sticky session
+  (`sticky_session: true`, `custom.vdi[].sticky_session`, or an explicit sticky
+  proxy listener); that contradiction is rejected before rotation or browser
+  creation.
 - an explicit `null`, string, number, array or object is rejected.
 
 ```yaml
@@ -350,11 +532,14 @@ topology, troubleshooting and limitations.
 ### Robots Exclusion Protocol opt-in
 
 The CROWler supports opt-in Robots Exclusion Protocol (REP) handling for
-browser-backed HTTP(S) sources. It is **disabled by default**. Enabling it does
-not replace the existing restrictions, `unwanted_urls`, execution-plan URL
-patterns or ownership checks: those exclusions are evaluated first, and a REP
-`Allow` rule can never override them. Disallowed links remain discoverable as
-links; they are not navigated to, and they are not indexed as loaded pages.
+browser-backed HTTP(S) sources. It is **disabled by default**. Policy handling
+is best-effort: valid and usable acquired rules are enforced, while policy
+documents that cannot be obtained or interpreted are ignored so normal source
+collection continues. Enabling it does not replace the existing restrictions,
+`unwanted_urls`, execution-plan URL patterns or ownership checks: those
+exclusions are evaluated first, and a REP `Allow` rule can never override them.
+Disallowed links remain discoverable as links; they are not navigated to, and
+they are not indexed as loaded pages.
 
 Enable it globally:
 
@@ -422,8 +607,9 @@ top-level frame and current document loader, so a subframe document, XHR, stale
 attempt or later script/meta navigation cannot replace the policy response.
 Chrome/Chromium is the verified path. On a browser or session that does not
 expose those events, or when the main-document response is ambiguous, the
-policy is treated as unreachable and the origin is denied for that crawl
-(fail-safe) rather than falling back to a separate Engine-side request.
+policy is recorded as unavailable in the diagnostic `unreachable` state and
+ignored for crawl-target admission; collection continues under the existing
+crawl restrictions rather than falling back to a separate Engine-side request.
 
 #### Result semantics
 
@@ -431,31 +617,48 @@ policy is treated as unreachable and the origin is denied for that crawl
 | --- | --- |
 | Checking disabled | No request, no policy evaluation, existing behaviour |
 | 2xx with parseable rules | Apply the parsed rules |
-| 2xx with no applicable or valid rules | Known origin, allow by default |
-| 404, 410 or another confirmed 4xx except 429 | Known origin, allow by default |
-| 429 | Deny the origin for this crawl (the existing timing/retry limits still apply) |
-| 5xx, DNS/network failure, timeout, missing response metadata | Unreachable; deny the origin for this crawl |
+| Empty document, 2xx with no applicable or valid rules | Known empty policy; continue collection normally |
+| `204` or `205` | Known empty policy; continue collection normally |
+| `401`, `403`, `404`, `410` or another confirmed 4xx except `429` | Known empty policy; continue collection normally |
+| `429` | Ignore the unavailable policy and continue collection; the existing target rate-limit/retry/backoff behaviour still applies |
+| `5xx`, DNS/network/connection failure, policy-specific timeout | Ignore the unavailable policy and continue collection |
+| Missing browser response metadata or failed response capture | Ignore the unavailable policy and continue collection |
+| Unusable redirect chain or more than five observed redirects | Ignore the unavailable policy and continue collection |
+| Corrupted, unusable, oversized or unparseable document | Ignore the document and continue collection |
 | Partially malformed document | Apply the valid rules; malformed lines do not discard the file |
-| Cancellation, lost claim, returned VDI | Stop through the existing lifecycle; never treated as allow-all |
+| Valid applicable `Disallow` rule | Skip the prohibited target |
+| Cancellation, lost claim, overall processing deadline, returned/quarantined VDI, or uncertain navigation | Stop through the existing lifecycle; never treated as allow-all or as an ignored policy |
 
-A missing file is therefore different from a transient failure. The policy file
-may redirect; browser-managed redirects are followed and the resulting rules
-are bound to the **original** origin. Each observed redirect event in the
-selected loader chain is counted, including a redirect back to the original
-URL. A chain longer than five observed redirects is treated as unavailable.
-The browser has already followed the request by the time CROWler can inspect
-it, so the limit is a conservative validation of observed redirects, not a
-pre-request cap.
+A confirmed missing/empty file is represented as a known empty policy, while a
+transient or unusable policy cannot be interpreted reliably and is ignored for
+the crawl rather than becoming a source collection failure. In particular,
+RFC 9309 section 2.3.1.4 specifies conservative denial when `robots.txt` is
+unreachable because of server or network errors. The CROWler deliberately
+differs from that requirement by using best-effort handling for unavailable or
+unusable policy documents, and does not claim full RFC 9309 compliance for
+unreachable-policy handling.
+
+The policy file may redirect; browser-managed redirects are followed and the
+resulting rules are bound to the **original** origin. Each observed redirect
+event in the selected loader chain is counted, including a redirect back to
+the original URL. A chain longer than five observed redirects is treated as
+unavailable and ignored. The browser has already followed the request by the
+time CROWler can inspect it, so the limit is a conservative validation of
+observed redirects, not a pre-request cap.
 
 A confirmed `204` or `205` response is treated as a known empty policy even
 though the browser does not commit a new document. That narrow fallback accepts
 only an empty successful main-frame response; a response that could carry rules
 must still match the selected frame and loader.
 
-Policy outcomes are cached for the crawl, including empty and unreachable
-outcomes. A policy older than 24 hours stops admitting targets for that origin
-until a new crawl acquires a fresh policy. There is no shared or persistent
-cache.
+Policy outcomes are cached for the crawl, including known empty and
+unavailable/ignored outcomes, so a failed policy retrieval is not repeated for
+every target page in the same collection. Each source collection has its own
+source-local policy table and a subsequent collection can acquire a fresh
+policy. A successfully acquired policy older than 24 hours stops admitting
+targets for that origin until a new crawl acquires a fresh policy; ignored
+outcomes remain non-blocking for the current crawl. There is no shared or
+persistent cache.
 
 #### Admission and origin scope
 
@@ -465,8 +668,10 @@ normalized). HTTP and HTTPS, different ports and different subdomains are
 distinct origins. In v2.3.2 only the seed origin is populated. If the configured
 `restricted` scope admits a link to another origin, that link is skipped and
 logged as an unknown-origin policy decision even though its URL remains in the
-collected link data. This is a deliberate conservative release limitation, not
-a change to the meaning of restriction levels.
+collected link data; an origin that has never had a policy acquisition attempted
+is not made permissive. This is a deliberate conservative release limitation,
+not a change to the meaning of restriction levels. An ignored policy for one
+origin does not overwrite another origin's valid policy.
 
 The policy is checked as the final local admission step in the existing worker
 path, on the actual queued URL (path case, trailing slash, percent-encoding and
@@ -542,8 +747,9 @@ redirects; it is an acceptance check, not pre-request interception. Use
 enable `sticky_session` only on a deployment that runs one microproxy data plane
 per VDI and has configured the matching trusted profile. Enable
 `check_for_robots` only after reviewing the target's REP policy, the
-conservative unreachable-origin behaviour and the documented browser-managed
-request limitations; it adds one policy navigation per HTTP(S) source origin.
+best-effort handling of unavailable or unusable policy documents, and the
+documented browser-managed request limitations; it adds one policy navigation
+per HTTP(S) source origin per collection.
 
 ## Using addSource and removeSource commands
 

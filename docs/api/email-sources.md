@@ -7,6 +7,7 @@ Email sources use the same privileged console routes as other sources:
 | Create | `POST /v1/source/add` | `addSourceRequest` |
 | Update | `POST /v1/source/update` | `updateSourceRequest` |
 | Read one status | `GET /v1/source/status?q=<source-url>` | — |
+| Read filtered statuses | `GET /v1/source/statuses/filter?q=<url-fragment>` | — |
 | Read all statuses | `GET /v1/source/statuses` | — |
 
 Console routes are available only when `api.enable_console` is enabled. Protect
@@ -324,7 +325,12 @@ are unsupported and validation rejects attempts to enable them.
 
 ## Status fields
 
-`GET /v1/source/status?q=<source-url>` and `GET /v1/source/statuses` return the
+`GET /v1/source/status?q=<source-url>`,
+`GET /v1/source/statuses/filter?q=<url-fragment>` and
+`GET /v1/source/statuses` return bounded, paginated status collections
+(`limit` defaults to 10, `offset` defaults to 0; see the [API pagination
+contract](README.md#search-pagination-contract) and [console status
+collections](README.md#source-status-collections)). Each item contains the
 usual source row plus `email_status` when durable email state exists:
 
 ```json

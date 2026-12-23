@@ -17,7 +17,10 @@
 package crawler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,7 +36,7 @@ import (
 	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
-// Pars type to pass parameters to the goroutine
+// Pars type to pass parameters to the goroutine.
 type Pars struct {
 	WG                 *sync.WaitGroup
 	Context            context.Context
@@ -52,6 +55,54 @@ type Pars struct {
 	EmailDependencies  *mail.PipelineDependencies
 	EmailResultHandler EmailResultHandler
 	WebCrawlQueue      WebCrawlQueue
+	// VDILease is the exact pool lease owned by this crawl invocation.
+	VDILease *vdi.Lease
+	// Completion receives exactly one terminal result/disposition. Production
+	// callers use a buffered channel so early returns and panic recovery cannot
+	// lose the signal.
+	Completion chan<- CrawlCompletion
+}
+
+// CrawlCompletion is the one-shot terminal result of one crawl invocation. It
+// is delivered even when the VDI lease remains quarantined.
+type CrawlCompletion struct {
+	Err  error
+	VDI  vdi.LeaseDisposition
+	Time time.Time
+}
+
+// Pipeline execution stages reported separately from flow-control flags.
+const (
+	PipelineStageIdle int32 = iota
+	PipelineStageWaitingForVDI
+	PipelineStageBrowserStarting
+	PipelineStageRunning
+	PipelineStageFinalizing
+	PipelineStageQuarantined
+	PipelineStageCompleted
+	PipelineStageFailed
+)
+
+// PipelineStageStr returns a stable display label for a pipeline stage.
+func PipelineStageStr(stage int32) string {
+	switch stage {
+	case PipelineStageWaitingForVDI:
+		return "Waiting for VDI"
+	case PipelineStageBrowserStarting:
+		return "Browser starting"
+	case PipelineStageRunning:
+		return "Running"
+	case PipelineStageFinalizing:
+		return "Finalizing"
+	case PipelineStageQuarantined:
+		return "Quarantined (VDI offline)"
+	case PipelineStageCompleted:
+		return "Completed"
+	case PipelineStageFailed:
+		return "Failed"
+	default:
+		return "Idle"
+	}
 }
 
 // Status holds the status of the crawler
@@ -84,6 +135,9 @@ type Status struct {
 	PipelineRunning atomic.Int32 // Flag to check if site info is already gathered
 	CrawlingRunning atomic.Int32 // Flag to check if crawling is still running
 	DetectedState   atomic.Int32 // field containing information about the detected state of the pipeline
+	PipelineStage   atomic.Int32 // Stage-aware lifecycle state for reporting only
+	Finalized       atomic.Bool  // Attempt reached a terminal state and status slot may be reused
+	Quarantined     atomic.Bool  // Old worker may still own references to this status slot
 }
 
 // NonAtomicStatus holds the status of the crawler
@@ -138,6 +192,7 @@ type PageInfo struct {
 	ScrapedData             []ScrapedItem                    `json:"scraped_data"`               // The scraped data from the web page.
 	Links                   []LinkItem                       `json:"links"`                      // The links found in the web page.
 	PerfInfo                PerformanceLog                   `json:"performance"`                // The performance information of the web page.
+	DocumentOutcome         *DocumentOutcome                 `json:"document_outcome,omitempty"` // The bounded main-document outcome for this navigation.
 	DetectedTech            map[string]detect.DetectedEntity `json:"detected_tech"`              // The detected technologies of the web page.
 	ExtDetectionResults     []map[string]interface{}         `json:"external_detection_results"` // The results of the external detection tools.
 	CollectedSessionCookies map[string]interface{}           `json:"collected_session_cookies"`  // The session cookies collected from the web page.
@@ -147,14 +202,34 @@ type PageInfo struct {
 
 // WebObjectDetails represents the details of a web object.
 type WebObjectDetails struct {
-	ScrapedData  ScrapedItem                      `json:"scraped_data"`  // The scraped data from the web page.
-	Links        []string                         `json:"links"`         // The links found in the web page.
-	PerfInfo     PerformanceLog                   `json:"performance"`   // The performance information of the web page.
-	DetectedTech map[string]detect.DetectedEntity `json:"detected_tech"` // The detected technologies of the web page.
+	ScrapedData     ScrapedItem                      `json:"scraped_data"`               // The scraped data from the web page.
+	Links           []string                         `json:"links"`                      // The links found in the web page.
+	PerfInfo        PerformanceLog                   `json:"performance"`                // The performance information of the web page.
+	DocumentOutcome *DocumentOutcome                 `json:"document_outcome,omitempty"` // Main-document outcome, when known.
+	DetectedTech    map[string]detect.DetectedEntity `json:"detected_tech"`              // The detected technologies of the web page.
 }
 
 // ScrapedItem represents a single scraped item.
 type ScrapedItem map[string]interface{}
+
+// DocumentOutcome is the bounded main-document outcome observed for one
+// navigation. HTTPStatus is zero and HTTPStatusKnown false when telemetry did
+// not prove a response status; unknown is never treated as HTTP 200.
+type DocumentOutcome struct {
+	RequestedURL     string `json:"requested_url"`
+	EffectiveURL     string `json:"effective_url"`
+	ObservedURL      string `json:"observed_url,omitempty"`
+	HTTPStatus       int    `json:"http_status,omitempty"`
+	HTTPStatusKnown  bool   `json:"http_status_known"`
+	StatusText       string `json:"status_text,omitempty"`
+	ContentType      string `json:"content_type,omitempty"`
+	ServerHeader     string `json:"server_header,omitempty"`
+	Redirects        int    `json:"redirects,omitempty"`
+	TransportFailure string `json:"transport_failure,omitempty"`
+	Evidence         string `json:"evidence,omitempty"`
+	Validation       string `json:"validation,omitempty"`
+	ValidationReason string `json:"validation_reason,omitempty"`
+}
 
 // PerformanceLog represents the performance log of a web page.
 type PerformanceLog struct {
@@ -180,19 +255,32 @@ type LogMessage struct {
 
 // LogParams represents the parameters of a log message
 type LogParams struct {
-	RequestInfo  LogRequestInfo  `json:"request"`        // The extra information of the request.
-	ResponseInfo LogResponseInfo `json:"response"`       // The extra information of the response.
-	TimeStamp    float64         `json:"timestamp"`      // The timestamp of the log message.
-	Type         string          `json:"type,omitempty"` // The type of the log message.
+	RequestInfo   LogRequestInfo  `json:"request"`                 // The extra information of the request.
+	ResponseInfo  LogResponseInfo `json:"response"`                // The extra information of the response.
+	TimeStamp     float64         `json:"timestamp"`               // The timestamp of the log message.
+	Type          string          `json:"type,omitempty"`          // The type of the log message.
+	FrameID       string          `json:"frameId,omitempty"`       // The top-level/iframe frame identity.
+	LoaderID      string          `json:"loaderId,omitempty"`      // The document loader identity.
+	RequestID     string          `json:"requestId,omitempty"`     // The network request identity.
+	ErrorText     string          `json:"errorText,omitempty"`     // Network.loadingFailed error category.
+	BlockedReason string          `json:"blockedReason,omitempty"` // Network.loadingFailed block reason.
+	Canceled      bool            `json:"canceled,omitempty"`      // Network.loadingFailed cancellation flag.
 }
 
 // LogResponseInfo represents additional information about a response in network logs.
+//
+// CDP Network.responseReceived events supply the numeric HTTP status in the
+// browser-native `status` property. StatusCode keeps its historical Go name,
+// while the custom JSON codec writes the canonical `status` property and the
+// deprecated `statusCode` compatibility alias from the same field. Decoding
+// accepts either spelling, with canonical `status` taking precedence when both
+// are present.
 type LogResponseInfo struct {
 	BlockedCookies         []BlockedCookie    `json:"blockedCookies,omitempty"`         // The blocked cookies.
 	Headers                map[string]string  `json:"headers,omitempty"`                // The headers of the response.
 	RequestID              string             `json:"requestId"`                        // The ID of the request.
 	ResourceIPAddressSpace string             `json:"resourceIPAddressSpace,omitempty"` // The IP address space of the resource.
-	StatusCode             int                `json:"statusCode"`                       // The status code of the response.
+	StatusCode             int                `json:"status"`                           // The HTTP status reported by the browser.
 	StatusText             string             `json:"statusText"`                       // The status text of the response.
 	MimeType               string             `json:"mimeType,omitempty"`               // The MIME type of the response.
 	Protocol               string             `json:"protocol,omitempty"`               // The protocol of the response.
@@ -204,6 +292,73 @@ type LogResponseInfo struct {
 	Timing                 LogResponseTiming  `json:"timing,omitempty"`                 // Timing information.
 	URL                    string             `json:"url"`                              // The URL of the response.
 	Body                   string             `json:"body,omitempty"`                   // The body of the request.
+}
+
+// logResponseInfoAlias strips the custom codec methods while preserving the
+// struct fields and tags for JSON encoding and decoding.
+type logResponseInfoAlias LogResponseInfo
+
+// UnmarshalJSON decodes a browser response record. Canonical `status` is used
+// when present; historical `statusCode` input is accepted when it is absent.
+// A missing, null or malformed status remains unknown (0) rather than
+// defaulting to a fabricated status or discarding the rest of the response
+// metadata.
+func (r *LogResponseInfo) UnmarshalJSON(data []byte) error {
+	if r == nil {
+		return errors.New("crawler.LogResponseInfo: UnmarshalJSON on nil receiver")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+
+	var decoded logResponseInfoAlias
+	aux := struct {
+		*logResponseInfoAlias
+		CanonicalStatus json.RawMessage `json:"status"`
+		LegacyStatus    json.RawMessage `json:"statusCode"`
+	}{logResponseInfoAlias: &decoded}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	*r = LogResponseInfo(decoded)
+	r.StatusCode = decodeLogResponseStatus(aux.CanonicalStatus, aux.LegacyStatus)
+	return nil
+}
+
+// MarshalJSON writes the canonical browser-native `status` property and the
+// deprecated `statusCode` compatibility alias. Both values are derived from
+// the single StatusCode field so they cannot diverge.
+func (r LogResponseInfo) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		logResponseInfoAlias
+		LegacyStatusCode int `json:"statusCode"`
+	}{
+		logResponseInfoAlias: logResponseInfoAlias(r),
+		LegacyStatusCode:     r.StatusCode,
+	})
+}
+
+func decodeLogResponseStatus(canonical, legacy json.RawMessage) int {
+	if status, present := parseLogResponseStatus(canonical); present {
+		return status
+	}
+	if status, present := parseLogResponseStatus(legacy); present {
+		return status
+	}
+	return 0
+}
+
+func parseLogResponseStatus(raw json.RawMessage) (int, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var status int
+	if err := json.Unmarshal(trimmed, &status); err != nil {
+		return 0, true
+	}
+	return status, true
 }
 
 // LogRequestInfo represents additional information about a request in network logs.
@@ -320,6 +475,10 @@ type LinkItem struct {
 	PageLevel int    `json:"level"`
 	Link      string `json:"link"`
 	ElementID string `json:"element_id"`
+	// ResolvedLink is the standards-resolved absolute destination used for
+	// admission, navigation and duplicate checks. Link remains the raw href for
+	// element lookup and discovery provenance.
+	ResolvedLink string `json:"-"`
 }
 
 var (

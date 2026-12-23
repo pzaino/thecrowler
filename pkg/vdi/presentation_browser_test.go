@@ -469,12 +469,9 @@ func TestPresentationDiagnosticsRealBrowser(t *testing.T) {
 
 		targetURL := "http://" + targetAddr + "/page"
 
-		effective := effectiveSessionProxy(
-			proxyURL,
-			true,
-			"",
-			"http://vdi-default:8080",
-		)
+		effective := mustResolveProxy(t, cfg.EffectiveProxyInput{
+			LegacyProxy: proxyURL, LegacyProxyPresent: true, VDIProxy: "http://vdi-default:8080",
+		}).URL
 
 		t.Logf("creating proxied browser using %s", redactProxyURL(effective))
 

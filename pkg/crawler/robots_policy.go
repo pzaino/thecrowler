@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-auxiliaries/selenium/log"
 
+	"github.com/pzaino/thecrowler/v2/pkg/browser"
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	"github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
@@ -60,8 +61,9 @@ const (
 	// the resulting rule set is empty.
 	robotsPolicyKnown robotsPolicyState = iota
 	// robotsPolicyUnreachable means the origin's policy could not be
-	// retrieved or interpreted. RFC 9309 treats an undefined policy as a
-	// complete disallow.
+	// retrieved or interpreted. It is retained as a diagnostic state rather
+	// than pretending the document was known; admission ignores the
+	// unavailable policy (best-effort) instead of denying the crawl target.
 	robotsPolicyUnreachable
 )
 
@@ -84,15 +86,16 @@ type robotsFetchOutcome struct {
 
 // robotsDecision reasons are stable machine-readable labels used in logs.
 const (
-	robotsReasonAllowed         = "robots_allowed"
-	robotsReasonDisallowed      = "robots_disallowed"
-	robotsReasonUnknownOrigin   = "robots_policy_unknown_origin"
-	robotsReasonUnreachable     = "robots_policy_unreachable"
-	robotsReasonExpired         = "robots_policy_expired"
-	robotsReasonNotApplicable   = "robots_not_applicable"
-	robotsReasonInvalidTarget   = "robots_invalid_target"
-	robotsReasonCheckingOff     = "robots_checking_disabled"
-	robotsReasonOriginNotParsed = "robots_origin_unparseable"
+	robotsReasonAllowed            = "robots_allowed"
+	robotsReasonDisallowed         = "robots_disallowed"
+	robotsReasonUnknownOrigin      = "robots_policy_unknown_origin"
+	robotsReasonUnreachable        = "robots_policy_unreachable"
+	robotsReasonExpired            = "robots_policy_expired"
+	robotsReasonNotApplicable      = "robots_not_applicable"
+	robotsReasonInvalidTarget      = "robots_invalid_target"
+	robotsReasonCheckingOff        = "robots_checking_disabled"
+	robotsReasonOriginNotParsed    = "robots_origin_unparseable"
+	robotsReasonInvalidPolicyState = "robots_policy_invalid_state"
 )
 
 // urlLoadPurpose tells the shared navigation path whether it is loading a
@@ -188,8 +191,22 @@ func (ctx *ProcessContext) robotsDecisionFor(rawURL string, representation robot
 	if !found {
 		return false, robotsReasonUnknownOrigin
 	}
-	if policy.state != robotsPolicyKnown {
-		return false, robotsReasonUnreachable
+	if policy == nil {
+		return false, robotsReasonInvalidPolicyState
+	}
+	switch policy.state {
+	case robotsPolicyKnown:
+		// A successfully acquired policy remains authoritative, including
+		// its existing expiration and rule precedence behaviour.
+	case robotsPolicyUnreachable:
+		// Acquisition or parsing failed. The cached unavailable policy is
+		// deliberately ignored; collection continues under normal crawl
+		// restrictions. The reason stays diagnostic rather than claiming a
+		// known allow-all document.
+		return true, robotsReasonUnreachable
+	default:
+		// Never make an unknown internal state permissive.
+		return false, robotsReasonInvalidPolicyState
 	}
 	if time.Since(policy.fetchedAt) > robotsMaxPolicyAge {
 		return false, robotsReasonExpired
@@ -214,9 +231,20 @@ func hasRobotsControlByte(value string) bool {
 // allowsRequestTarget applies the compiled rules with RFC 9309 precedence: the
 // most specific matching rule wins and an Allow rule wins an equivalent tie.
 // No match means allowed. /robots.txt is implicitly allowed by REP; that does
-// not bypass the operator's independent network controls.
+// not bypass the operator's independent network controls. An unavailable
+// policy is ignored and applies no restrictions; an invalid state refuses.
 func (policy *robotsPolicy) allowsRequestTarget(requestTarget string) bool {
-	if policy == nil || policy.state != robotsPolicyKnown {
+	if policy == nil {
+		return false
+	}
+	switch policy.state {
+	case robotsPolicyKnown:
+		// Evaluate the compiled rule set below.
+	case robotsPolicyUnreachable:
+		// The unavailable policy is deliberately ignored; no robots.txt
+		// restrictions are applied for this origin.
+		return true
+	default:
 		return false
 	}
 
@@ -269,8 +297,10 @@ func (ctx *ProcessContext) setRobotsPolicy(policy *robotsPolicy) {
 
 // ensureRobotsPolicy acquires and installs the seed origin's policy before the
 // first target navigation. It reuses the already leased VDI and the shared
-// navigation path, and it is idempotent for the crawl (including empty and
-// unreachable outcomes).
+// navigation path. It is idempotent for the crawl, including empty and ignored
+// outcomes, so a failed acquisition is not retried for every target page.
+// Ordinary acquisition and parsing failures are cached as an ignored policy;
+// only genuine crawl lifecycle failures are returned.
 func (ctx *ProcessContext) ensureRobotsPolicy(wid string) error {
 	if !ctx.robotsCheckingEnabled() || ctx.source == nil {
 		return nil
@@ -292,13 +322,11 @@ func (ctx *ProcessContext) ensureRobotsPolicy(wid string) error {
 
 	outcome, fetchErr := ctx.fetchRobotsOutcome(wid, robotsURL)
 	if fetchErr != nil {
-		if ctx.crawlAborted() || errors.Is(fetchErr, errCrawlFenced) ||
-			errors.Is(fetchErr, context.Canceled) || errors.Is(fetchErr, context.DeadlineExceeded) ||
-			errors.Is(fetchErr, errRobotsAcquisitionAborted) {
+		if ctx.robotsAcquisitionMustAbort(fetchErr) {
 			return fetchErr
 		}
 		cmn.DebugMsg(cmn.DbgLvlWarn,
-			"[DEBUG-Robots] %s: robots.txt acquisition failed for %s: %v; denying this origin for the crawl",
+			"[DEBUG-Robots] %s: robots.txt unavailable for %s: %v; ignoring policy and continuing collection",
 			wid, origin, fetchErr)
 		ctx.setRobotsPolicy(&robotsPolicy{
 			origin:    origin,
@@ -308,12 +336,50 @@ func (ctx *ProcessContext) ensureRobotsPolicy(wid string) error {
 		return nil
 	}
 
+	// A completed navigation can still coincide with crawl cancellation,
+	// quarantine or a returned VDI. Those lifecycle signals must not be
+	// cached as an ordinary ignored policy.
+	if err := ctx.checkCrawlFence(); err != nil {
+		return err
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		return err
+	}
+	if ctx.VDIReturned {
+		return errRobotsAcquisitionAborted
+	}
+
 	policy := buildRobotsPolicy(origin, outcome)
 	ctx.setRobotsPolicy(policy)
 	cmn.DebugMsg(cmn.DbgLvlDebug2,
 		"[DEBUG-Robots] %s: installed robots policy for %s (state=%d rules=%d)",
 		wid, origin, policy.state, len(policy.rules))
 	return nil
+}
+
+// robotsAcquisitionMustAbort distinguishes actual crawl lifecycle failures
+// from an ordinary optional robots.txt acquisition failure. A policy-local
+// timeout (including context.DeadlineExceeded from the request itself) is
+// ignored while the crawl context is still active; the overall crawl context
+// cancellation or deadline is a lifecycle failure. Session quarantine and
+// uncertain navigation preserve the existing termination/recovery path.
+func (ctx *ProcessContext) robotsAcquisitionMustAbort(fetchErr error) bool {
+	if fetchErr == nil {
+		return false
+	}
+	if errors.Is(fetchErr, errCrawlFenced) ||
+		errors.Is(fetchErr, errCrawlTimeout) ||
+		errors.Is(fetchErr, errSessionQuarantined) ||
+		errors.Is(fetchErr, browser.ErrNavigationUncertain) ||
+		errors.Is(fetchErr, context.Canceled) ||
+		errors.Is(fetchErr, errRobotsAcquisitionAborted) {
+		return true
+	}
+	if ctx == nil {
+		return false
+	}
+	return ctx.crawlAborted() || ctx.VDIReturned ||
+		ctx.sessionIsQuarantined() || ctx.sessionHasUnsettledRemoteOperation()
 }
 
 // fetchRobotsOutcome performs exactly one logical policy navigation through
@@ -330,11 +396,12 @@ func (ctx *ProcessContext) fetchRobotsOutcome(wid, robotsURL string) (robotsFetc
 	defer func() {
 		ctx.robotsFetched = robotsFetchOutcome{}
 		// Policy-navigation events must not leak into the first target page's
-		// XHR, cookie or performance collection. Clear the local buffer and
-		// drain any pending WebDriver entries as well: clearPerformanceLogs
-		// only drops the local copy.
+		// XHR, cookie or performance collection. Clear local state first; only
+		// drain WebDriver logs while the session is still safe to command.
 		ctx.clearPerformanceLogs()
-		if ctx.wd != nil {
+		if ctx.wd != nil && !ctx.sessionIsQuarantined() &&
+			!ctx.sessionHasUnsettledRemoteOperation() && !ctx.crawlAborted() &&
+			ctx.requireSessionCommand() == nil {
 			_, _ = ctx.wd.Log(log.Performance)
 		}
 	}()
@@ -349,11 +416,25 @@ func (ctx *ProcessContext) fetchRobotsOutcome(wid, robotsURL string) (robotsFetc
 }
 
 // buildRobotsPolicy maps one acquisition outcome to the documented result
-// semantics. Only an evaluated origin can allow by default.
+// semantics. Valid 2xx documents produce known rules; confirmed 4xx
+// unavailable responses produce a known empty policy. Missing metadata,
+// redirect-limit failures, 429, 5xx, other unusable responses and fatal parse
+// errors remain diagnostic unreachable outcomes whose policy is ignored at
+// admission so collection continues.
 func buildRobotsPolicy(origin string, outcome robotsFetchOutcome) *robotsPolicy {
 	policy := &robotsPolicy{origin: origin, fetchedAt: time.Now()}
 
-	if !outcome.captured || outcome.redirects > robotsMaxRedirects {
+	if !outcome.captured {
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-Robots] robots.txt for %s could not be captured; ignoring policy and continuing collection",
+			origin)
+		policy.state = robotsPolicyUnreachable
+		return policy
+	}
+	if outcome.redirects > robotsMaxRedirects {
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-Robots] robots.txt for %s exceeded the redirect limit (%d); ignoring policy and continuing collection",
+			origin, outcome.redirects)
 		policy.state = robotsPolicyUnreachable
 		return policy
 	}
@@ -363,7 +444,7 @@ func buildRobotsPolicy(origin string, outcome robotsFetchOutcome) *robotsPolicy 
 		rules, err := parseRobotsDocument(outcome.body, robotsProductToken)
 		if err != nil {
 			cmn.DebugMsg(cmn.DbgLvlWarn,
-				"[DEBUG-Robots] robots.txt for %s could not be applied: %v; denying this origin for the crawl",
+				"[DEBUG-Robots] robots.txt could not be parsed for %s: %v; ignoring policy and continuing collection",
 				origin, err)
 			policy.state = robotsPolicyUnreachable
 			return policy
@@ -372,9 +453,12 @@ func buildRobotsPolicy(origin string, outcome robotsFetchOutcome) *robotsPolicy 
 		policy.rules = rules
 		return policy
 	case outcome.status == 429:
-		// Conservative product choice: a rate-limited policy is not evidence
-		// that the origin permits traversal. The normal crawl retry/timing
-		// policy applies; no separate retry scheduler is introduced.
+		// This is only a policy-acquisition outcome. Ignoring the policy does
+		// not disable the normal target request rate-limit, retry or backoff
+		// behaviour, and no separate retry scheduler is introduced.
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-Robots] robots.txt for %s returned HTTP 429; ignoring policy and continuing collection",
+			origin)
 		policy.state = robotsPolicyUnreachable
 		return policy
 	case outcome.status >= 400 && outcome.status <= 499:
@@ -382,8 +466,12 @@ func buildRobotsPolicy(origin string, outcome robotsFetchOutcome) *robotsPolicy 
 		policy.state = robotsPolicyKnown
 		return policy
 	default:
-		// 5xx, unexpected 3xx, 1xx and any other status are undefined and
-		// therefore deny for this crawl.
+		// 5xx, unexpected 3xx, 1xx and any other status are unavailable
+		// policy documents. The diagnostic state records the failure; target
+		// admission ignores it and collection continues.
+		cmn.DebugMsg(cmn.DbgLvlWarn,
+			"[DEBUG-Robots] robots.txt for %s returned unusable HTTP status %d; ignoring policy and continuing collection",
+			origin, outcome.status)
 		policy.state = robotsPolicyUnreachable
 		return policy
 	}
@@ -459,7 +547,8 @@ func (ctx *ProcessContext) captureRobotsPolicyDocument(requestedURL string) {
 			decoded = truncateRobotsDocument(decoded, robotsMaxDocumentBytes)
 			if len(decoded) == 0 {
 				// An oversized single line cannot be interpreted as a
-				// complete directive; do not turn it into allow-all.
+				// complete directive; record unavailable rather than a
+				// successfully parsed known empty policy.
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"[DEBUG-Robots] robots.txt for %s has no complete line within the parse limit", requestedURL)
 				outcome.captured = false
@@ -1002,12 +1091,12 @@ func resolveRightClickDestination(wd vdi.WebDriver, rawHref string) (string, err
 		return "", errors.New("WebDriver is nil")
 	}
 	script := `
-		(function(href) {
-			var link = document.querySelector('a[href="' + href + '"]');
+		(function(selector) {
+			var link = document.querySelector(selector);
 			return link ? link.href : null;
 		})(arguments[0]);
 	`
-	value, err := wd.ExecuteScript(script, []interface{}{rawHref})
+	value, err := wd.ExecuteScript(script, []interface{}{linkHrefCSSSelector(rawHref)})
 	if err != nil {
 		return "", err
 	}

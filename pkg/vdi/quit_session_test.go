@@ -63,3 +63,24 @@ func TestQuitWebDriverSessionNormalPath(t *testing.T) {
 func TestQuitWebDriverSessionNilIsSafe(t *testing.T) {
 	quitWebDriverSession(nil, func(time.Duration) {})
 }
+
+func TestQuitWebDriverSessionOutcomeVerifiesTermination(t *testing.T) {
+	tests := []struct {
+		name    string
+		fake    *fakeQuitter
+		settled bool
+	}{
+		{name: "normal", fake: &fakeQuitter{}, settled: true},
+		{name: "close failure quit success", fake: &fakeQuitter{closeErr: errors.New("close failed")}, settled: true},
+		{name: "quit already ended", fake: &fakeQuitter{quitErr: errors.New("invalid session id")}, settled: true},
+		{name: "ambiguous quit failure", fake: &fakeQuitter{quitErr: errors.New("transport reset")}, settled: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			verified := quitWebDriverSessionOutcome(tt.fake, func(time.Duration) {})
+			if verified != tt.settled {
+				t.Fatalf("verified = %v, want %v", verified, tt.settled)
+			}
+		})
+	}
+}

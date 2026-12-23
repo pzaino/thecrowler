@@ -63,23 +63,47 @@ func GetSourceStatusByUID(ctx context.Context, db *cdb.Handler, sourceUID string
 	return cdb.GetSourceStatusByUIDContext(ctx, db, sourceUID)
 }
 
-// FindSourceUIDsByName returns sources whose names exactly match name,
-// case-insensitively.
-func FindSourceUIDsByName(ctx context.Context, db *cdb.Handler, name string) ([]SourceUIDResult, error) {
-	return findSourceUIDs(ctx, db, sqlSourceUIDByName, name)
+// FindSourceUIDsByName returns one bounded page of sources whose names
+// exactly match name, case-insensitively. Omitted options use the ordinary
+// collection default page size.
+func FindSourceUIDsByName(ctx context.Context, db *cdb.Handler, name string, requested ...FunctionOptions) ([]SourceUIDResult, error) {
+	opts, err := sourceUIDLookupOptions(requested)
+	if err != nil {
+		return nil, err
+	}
+	return findSourceUIDs(ctx, db, sqlSourceUIDByName, name, opts)
 }
 
-// FindSourceUIDsByURL returns sources whose URLs exactly match sourceURL,
-// case-insensitively.
-func FindSourceUIDsByURL(ctx context.Context, db *cdb.Handler, sourceURL string) ([]SourceUIDResult, error) {
-	return findSourceUIDs(ctx, db, sqlSourceUIDByURL, sourceURL)
+// FindSourceUIDsByURL returns one bounded page of sources whose URLs exactly
+// match sourceURL, case-insensitively. Omitted options use the ordinary
+// collection default page size.
+func FindSourceUIDsByURL(ctx context.Context, db *cdb.Handler, sourceURL string, requested ...FunctionOptions) ([]SourceUIDResult, error) {
+	opts, err := sourceUIDLookupOptions(requested)
+	if err != nil {
+		return nil, err
+	}
+	return findSourceUIDs(ctx, db, sqlSourceUIDByURL, sourceURL, opts)
 }
 
-func findSourceUIDs(ctx context.Context, db *cdb.Handler, query, value string) ([]SourceUIDResult, error) {
+func sourceUIDLookupOptions(requested []FunctionOptions) (FunctionOptions, error) {
+	var opts FunctionOptions
+	if len(requested) > 0 {
+		opts = requested[0]
+	}
+	if opts.Limit < 0 || opts.Offset < 0 {
+		return FunctionOptions{}, invalidPagination("limit and offset must be non-negative")
+	}
+	if opts.Limit == 0 {
+		opts.Limit = DefaultObjectPageLimit
+	}
+	return opts, nil
+}
+
+func findSourceUIDs(ctx context.Context, db *cdb.Handler, query, value string, opts FunctionOptions) ([]SourceUIDResult, error) {
 	if db == nil || *db == nil {
 		return nil, fmt.Errorf("database handler is nil")
 	}
-	rows, err := (*db).QueryContext(ctx, query, value)
+	rows, err := (*db).QueryContext(ctx, query, value, opts.Limit, opts.Offset)
 	if err != nil {
 		return nil, err
 	}

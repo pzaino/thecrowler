@@ -158,7 +158,7 @@ func TestFindScrapedFieldMetadataAdapter(t *testing.T) {
 	ctx := toolTestContext(handler, auth)
 
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WithArgs("price", "42", "uid-7", 5).WillReturnRows(metadataScrapedRows())
 	result, err := tool.Execute(ctx, map[string]any{
 		"source_id": float64(7), "field": "price", "value": "42",
@@ -195,7 +195,7 @@ func TestFindArtifactMetadataAdapter(t *testing.T) {
 	ctx := toolTestContext(handler, auth)
 
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_artifacts_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_artifacts_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WithArgs("kind", "report", "uid-7", 5).WillReturnRows(metadataArtifactRows())
 	result, err := tool.Execute(ctx, map[string]any{
 		"source_id": float64(7), "field": "kind", "value": "report",
@@ -236,7 +236,7 @@ func TestMetadataToolsEmptyBoundsAndFailures(t *testing.T) {
 	ctx := toolTestContext(handler, auth)
 
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"index_id", "source_uid", "page_url", "json_field", "json_val",
 			"created_at", "last_updated_at", "rank",
@@ -249,7 +249,7 @@ func TestMetadataToolsEmptyBoundsAndFailures(t *testing.T) {
 	}
 
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_artifacts_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_artifacts_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, source_type ASC, artifact_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WillReturnError(errors.New("db down"))
 	if _, err := artifact.Execute(ctx, map[string]any{
 		"source_id": float64(7), "field": "kind", "value": "report",
@@ -303,7 +303,7 @@ func TestMetadataSourceFilterAndLimitAreBounded(t *testing.T) {
 		AddRow(uint64(2), "uid-7", "https://example/2", "price", "SECRET", nil, nil, 0.8).
 		AddRow(uint64(3), "uid-7", "https://example/3", "price", "SECRET", nil, nil, 0.7)
 	metadataSourceExpectation(mock)
-	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+	mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 		WithArgs("price", "42", "uid-7", 2).WillReturnRows(rows)
 	result, err := tool.Execute(ctx, map[string]any{
 		"source_id": float64(7), "field": "price", "value": "42", "limit": float64(2),
@@ -397,7 +397,7 @@ func TestMetadataToolsConcurrentScopes(t *testing.T) {
 		auth.AllowedSources = map[uint64]bool{sourceID: true}
 		uid := fmt.Sprintf("uid-%d", sourceID)
 		metadataSourceExpectationFor(mock, int64(sourceID), uid)
-		mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 LIMIT \$4$`).
+		mock.ExpectQuery(`^SELECT \* FROM search_scraped_data_field\(\$1, \$2\) WHERE source_uid = \$3 ORDER BY rank DESC, index_id DESC, source_uid ASC, page_url ASC, json_field ASC, json_val ASC, created_at DESC, last_updated_at DESC LIMIT \$4$`).
 			WithArgs("price", "42", uid, 5).WillReturnRows(sqlmock.NewRows([]string{
 			"index_id", "source_uid", "page_url", "json_field", "json_val",
 			"created_at", "last_updated_at", "rank",

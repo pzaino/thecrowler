@@ -147,3 +147,85 @@ func TestResolveSessionProxyRejectsSourceVDIIdentityOverride(t *testing.T) {
 		t.Fatalf("error = %v, want the conflicting identity field", err)
 	}
 }
+
+func TestResolveSessionProxyStoredExplicitDirectSurvivesReconnect(t *testing.T) {
+	sel := SeleniumInstance{Config: cfg.Selenium{Name: "vdi-1", Type: "chrome", ProxyURL: "http://vdi:8080"}}
+	ctx := newFakeProxyContext(`{"crawling_config":{"proxy":"http://canonical:9999"}}`, sel)
+	ctx.effective = ""
+	ctx.effectiveSet = true
+	ctx.effectiveSrc = string(cfg.ProxySourceNoProxy)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		got, provenance, err := resolveSessionProxy(ctx, ctx.config, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "" || provenance != string(cfg.ProxySourceNoProxy) {
+			t.Fatalf("attempt %d resolved (%q,%q), want explicit direct", attempt, got, provenance)
+		}
+	}
+}
+
+func TestResolveSessionProxyStoredEmptyDecisionDoesNotFallback(t *testing.T) {
+	sel := SeleniumInstance{Config: cfg.Selenium{Name: "vdi-1", Type: "chrome", ProxyURL: "http://vdi:8080"}}
+	ctx := newFakeProxyContext(`{"crawling_config":{"proxy":"http://canonical:9999"}}`, sel)
+	ctx.effective = ""
+	ctx.effectiveSet = true
+	ctx.effectiveSrc = ""
+
+	got, provenance, err := resolveSessionProxy(ctx, ctx.config, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" || provenance != "" {
+		t.Fatalf("stored empty decision fell back to (%q,%q)", got, provenance)
+	}
+}
+
+func TestResolveSessionProxyCanonicalNoProxyFallbackPath(t *testing.T) {
+	sel := SeleniumInstance{Config: cfg.Selenium{Name: "vdi-1", Type: "chrome", ProxyURL: "http://vdi:8080"}}
+	ctx := newFakeProxyContext(`{"crawling_config":{"proxy":"no_proxy"}}`, sel)
+	got, provenance, err := resolveSessionProxy(ctx, ctx.config, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" || provenance != string(cfg.ProxySourceNoProxy) {
+		t.Fatalf("resolved (%q,%q), want explicit direct", got, provenance)
+	}
+}
+
+func TestResolveSessionProxyAliasNoProxyFallbackPath(t *testing.T) {
+	sel := SeleniumInstance{Config: cfg.Selenium{Name: "vdi-1", Type: "chrome", ProxyURL: "http://vdi:8080"}}
+	ctx := newFakeProxyContext(`{"crawling_config":{"proxy_url":"no_proxy"}}`, sel)
+	got, provenance, err := resolveSessionProxy(ctx, ctx.config, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" || provenance != string(cfg.ProxySourceNoProxy) {
+		t.Fatalf("resolved (%q,%q), want explicit direct", got, provenance)
+	}
+}
+
+func TestResolveSessionProxyApplicationOwnedSessionUnchanged(t *testing.T) {
+	sel := SeleniumInstance{Config: cfg.Selenium{Name: "vdi-1", Type: "chrome", ProxyURL: "http://vdi:8080"}}
+	ctx := newFakeProxyContext("", sel)
+
+	got, provenance, err := resolveSessionProxy(ctx, ctx.config, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "http://vdi:8080" || provenance != string(cfg.ProxySourceVDI) {
+		t.Fatalf("application-owned session resolved (%q,%q), want VDI default", got, provenance)
+	}
+}
+
+func TestResolveSessionProxyStoredExplicitDirectWithURLConsistencyError(t *testing.T) {
+	sel := SeleniumInstance{Config: cfg.Selenium{Name: "vdi-1", Type: "chrome"}}
+	ctx := newFakeProxyContext("", sel)
+	ctx.effective = "http://unexpected:8080"
+	ctx.effectiveSet = true
+	ctx.effectiveSrc = string(cfg.ProxySourceNoProxy)
+	if _, _, err := resolveSessionProxy(ctx, ctx.config, sel); err == nil {
+		t.Fatal("inconsistent explicit direct decision was accepted")
+	}
+}

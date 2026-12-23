@@ -40,6 +40,10 @@ func processActionRules(wd *vdi.WebDriver, ctx *ProcessContext, url string) {
 		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping action rules after crawl fence loss: %v", err)
 		return
 	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping action rules after session quarantine: %v", err)
+		return
+	}
 	cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-ProcActionRules] Starting to search and process CROWler Action rules...")
 	// Run Action Rules if any
 	if ctx.source.Config != nil {
@@ -96,6 +100,10 @@ func executeActionRules(ctx *ProcessContext, actionRules []rules.ActionRule, wd 
 			cmn.DebugMsg(cmn.DbgLvlWarn, "stopping action rules after crawl fence loss: %v", err)
 			return
 		}
+		if err := ctx.requireSessionCommand(); err != nil {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "stopping action rules after session quarantine: %v", err)
+			return
+		}
 		currentCrowlerMeta(ctx).AddObjectType(actionRules[i].ObjectType...)
 		if err := browseractions.ExecuteRule(context.Background(), runtime, &actionRules[i]); err != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "executing action rule: %v", err)
@@ -125,8 +133,16 @@ func newActionRuntime(ctx *ProcessContext, wd *vdi.WebDriver) *browseractions.Ru
 			if err := actionCtx.Err(); err != nil {
 				return err
 			}
-			if ctx != nil && ctx.Status != nil && ctx.Status.PipelineRunning.Load() > 1 {
-				return browseractions.ErrRuntimeStopped
+			if ctx != nil {
+				if err := ctx.checkCrawlFence(); err != nil {
+					return err
+				}
+				if err := ctx.requireSessionCommand(); err != nil {
+					return err
+				}
+				if ctx.Status != nil && ctx.Status.PipelineRunning.Load() > 1 {
+					return browseractions.ErrRuntimeStopped
+				}
 			}
 			return nil
 		},
@@ -263,6 +279,10 @@ func DefaultActionConfig(url string) cfg.SourceConfig {
 func runDefaultActionRules(wd *vdi.WebDriver, ctx *ProcessContext) {
 	if err := ctx.checkCrawlFence(); err != nil {
 		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping default action rules after crawl fence loss: %v", err)
+		return
+	}
+	if err := ctx.requireSessionCommand(); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "skipping default action rules after session quarantine: %v", err)
 		return
 	}
 	// Execute the default scraping rules
