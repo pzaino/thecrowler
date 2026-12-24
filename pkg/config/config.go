@@ -2465,6 +2465,8 @@ func CombineConfigs(dstConfig Config, srcConfig SourceConfig) Config {
 //   - CheckForRobots: nil inherits crawler.check_for_robots. When set it
 //     becomes the effective opt-in for this source's robots policy and is
 //     intentionally copied by value.
+//   - AcceptInsecureCerts: resolved separately into ProcessContext because it
+//     is a browser-session capability, not a merged global Config field.
 //
 // dstConfig is the per-source merged copy, never the process-global
 // configuration, so this cannot leak between sources.
@@ -2482,6 +2484,13 @@ func applySourceCrawlingOverrides(dstConfig *Config, crawling CrawlingConfig) {
 	if crawling.CheckForRobots != nil {
 		dstConfig.Crawler.CheckForRobots = *crawling.CheckForRobots
 	}
+}
+
+// EffectiveAcceptInsecureCerts reports whether this source explicitly opted
+// into the browser's acceptInsecureCerts capability. An omitted value and an
+// explicit false both return false.
+func (c CrawlingConfig) EffectiveAcceptInsecureCerts() bool {
+	return c.AcceptInsecureCerts != nil && *c.AcceptInsecureCerts
 }
 
 // EffectiveFollowRedirects reports the redirect policy that applies to this

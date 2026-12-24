@@ -237,6 +237,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			sourceCfg.Custom = sessionCfg.Custom
 			processCtx.enforceFinalURLScope = sourceCfg.CrawlingConfig.EnforceFinalURLScope != nil &&
 				*sourceCfg.CrawlingConfig.EnforceFinalURLScope
+			processCtx.acceptInsecureCerts = sourceCfg.CrawlingConfig.EffectiveAcceptInsecureCerts()
 		}
 
 		customSticky, customStickyErr := cfg.SourceCustomVDIHasSticky(sourceCfg.Custom)
@@ -247,17 +248,18 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		explicitSticky := sourceCfg.CrawlingConfig.StickySession != nil && *sourceCfg.CrawlingConfig.StickySession
 		robotsRequested := sourceCfg.CrawlingConfig.CheckForRobots != nil
 		finalURLScopeRequested := sourceCfg.CrawlingConfig.EnforceFinalURLScope != nil && *sourceCfg.CrawlingConfig.EnforceFinalURLScope
+		acceptInsecureRequested := sourceCfg.CrawlingConfig.AcceptInsecureCerts != nil && *sourceCfg.CrawlingConfig.AcceptInsecureCerts
 		_, hasVDIOverride := sourceCfg.Custom["vdi"]
 
 		if sourceCfgErr == nil {
 			combined, cfgErr := cfg.CombineConfig(processCtx.config, sourceRaw)
 			if cfgErr != nil {
-				if explicitSticky || customSticky || hasVDIOverride || robotsRequested || finalURLScopeRequested {
+				if explicitSticky || customSticky || hasVDIOverride || robotsRequested || finalURLScopeRequested || acceptInsecureRequested {
 					// A sticky request, an explicit robots opt-in, a final-URL
-					// scope opt-in or a VDI override is privileged. An
-					// unrelated malformed field must not silently drop the
-					// selected profile/proxy, change the effective VDI or
-					// discard the requested policy.
+					// scope opt-in, a certificate acceptance opt-in or a VDI
+					// override is privileged. An unrelated malformed field must
+					// not silently drop the selected profile/proxy, change the
+					// effective VDI or discard the requested policy.
 					sourceCfgErr = fmt.Errorf("decoding source configuration: %w", cfgErr)
 					cmn.DebugMsg(cmn.DbgLvlError, "%v", sourceCfgErr)
 				} else {

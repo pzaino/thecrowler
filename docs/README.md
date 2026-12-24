@@ -30,7 +30,7 @@ deployed in a containerized environment.
 - [Traditional and modern Agents in the CROWler](./crowler-agents/crowler_agents_reference.md)
 - [Contributing](../CONTRIBUTING.md)
 - [Test Policy](./test_policy.md)
-- [Release notes: 2.3.3](./release_notes/2.3.3.md)
+- [Release notes: 2.3.4](./release_notes/2.3.4.md)
 - [License](../LICENSE.md)
 
 ## Feature guides

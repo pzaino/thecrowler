@@ -55,6 +55,7 @@ crawling_config:
   incognito: false        # optional; overrides private browsing for this source
   follow_redirects: true  # optional; overrides http_headers.follow_redirects
   enforce_final_url_scope: false  # optional opt-in; re-check the final URL against source scope
+  accept_insecure_certs: false    # optional; accept untrusted TLS certs in this source's browser session only
 ```
 
 ### `incognito`
@@ -182,6 +183,143 @@ keep the historical behaviour. This option is only meaningful for
 browser-backed sources. It does not replace robots.txt policy, which is a
 separate final admission check.
 
+### `accept_insecure_certs`
+
+`crawling_config.accept_insecure_certs` is an optional, source-specific strict
+boolean that controls whether the browser session for this source may accept
+untrusted TLS certificates. It is **disabled by default**; omitting the key and
+setting it to `false` both preserve normal browser certificate enforcement.
+
+```yaml
+crawling_config:
+  site: "https://self-signed.example.test/"
+  source_type: website
+  accept_insecure_certs: true
+```
+
+| Source value | Behaviour |
+| --- | --- |
+| omitted | Secure default: browser certificate validation is enforced |
+| `false` | Explicitly enforce browser certificate validation |
+| `true` | Request the standard W3C WebDriver `acceptInsecureCerts` capability for this source's browser session |
+
+The value is a strict JSON boolean: `"true"` (a string), `1`, `{}`, `[]` and an
+explicit JSON `null` are rejected on source creation, update, CLI ingestion and
+stored-document decoding. Only an actual boolean is accepted. There is no global
+`crawler.accept_insecure_certs` option, so one source cannot change the process
+default for another source.
+
+Supported browser families are Chrome, Chromium and Firefox through the
+standard WebDriver capability. If a source requests `accept_insecure_certs: true`
+for an unsupported browser family, or the browser/driver rejects the capability,
+CROWler reports a clear configuration/session diagnostic instead of pretending
+the policy was applied. CROWler does not simulate certificate-warning clicks,
+does not rely on browser-specific secret keyboard sequences, does not modify
+system-wide trust stores, does not disable TLS verification globally and does
+not add unconditional certificate-ignore command-line options.
+
+#### Browser-session scope and isolation
+
+`acceptInsecureCerts` is a browser-session capability, not a per-hostname
+exception. When enabled for a source, it can apply to **any destination visited
+within that source's browser session**, including destinations reached through
+redirects, discovered links, Action Rules or plugins. Use it only for a source
+where accepting untrusted certificates is an intentional trust decision.
+
+The policy is resolved before the source's WebDriver session is created. A
+browser session created for a permissive source is never silently reused for a
+source requiring certificate enforcement: reconnects and resets recreate the
+session with the source's resolved policy, and a tracked session with a
+conflicting policy is terminated before replacement. Consecutive and concurrent
+sources on the same VDI remain isolated. Browser sessions are still terminated
+through the existing verified VDI lease lifecycle.
+
+#### Expected behaviour
+
+| Situation | Omitted or explicit `false` | Explicit `true` |
+| --- | --- | --- |
+| Valid trusted certificate | Normal collection | Normal collection |
+| Self-signed untrusted certificate | Browser error document rejected; navigation failure recorded | Collect the target document if the browser retrieves it |
+| Expired certificate | Reject navigation if the browser blocks it | Collect if the browser permits the exception |
+| Certificate hostname mismatch | Reject navigation if the browser blocks it | Collect if the browser permits the exception |
+| DNS failure | Record navigation failure | Record navigation failure |
+| Connection refused | Record navigation failure | Record navigation failure |
+| Unrecoverable TLS protocol failure | Record navigation failure | Record navigation failure |
+| Browser-generated error document | Never indexed | Never indexed |
+| Genuine HTTP 404 or 503 | Existing collection policy | Existing collection policy |
+
+Accepting an untrusted certificate does not erase certificate evidence. When a
+document is successfully retrieved under this policy, `document_outcome`
+remains a successful outcome (`transport_failure` stays empty), while observed
+browser evidence such as `security_state: "insecure"` is preserved. Existing
+HTTP metadata TLS discovery and certificate validation remain enabled and record
+their findings separately. `transport_failure: "tls"` is reported only when the
+navigation actually failed with a TLS error, and `transport_error` distinguishes
+a certificate trust failure (for example `net::ERR_CERT_AUTHORITY_INVALID`) from
+an unrecoverable TLS protocol failure. No extra network probes are performed to
+manufacture certificate evidence.
+
+The `acceptUntrustedCertificate.js` and `rejectUntrustedCertificate.js` plugin
+behaviours proposed in the original report are represented by this core
+source-specific policy; neither plugin is required. Existing plugin hooks remain
+compatible and are not replaced by a second JavaScript navigation-validation
+system.
+
+Complete schema-valid source configuration examples are provided in
+[`examples/source-accept-insecure-certs.json`](../examples/source-accept-insecure-certs.json)
+and
+[`examples/source-reject-insecure-certs.json`](../examples/source-reject-insecure-certs.json):
+
+```json
+{
+  "version": "1.0.0",
+  "format_version": "1.0.0",
+  "author": "TheCROWler",
+  "description": "Complete example source configuration that explicitly opts into the browser session acceptInsecureCerts capability. The exception is session-wide for this source only and never changes certificate enforcement for other sources.",
+  "source_name": "Example source accepting untrusted TLS certificates",
+  "crawling_config": {
+    "site": "https://self-signed.example.test/",
+    "source_type": "website",
+    "accept_insecure_certs": true
+  },
+  "rule_parameters": {
+    "crawling": {
+      "browsing_mode": "recursive",
+      "max_depth": 1,
+      "max_links": 10
+    }
+  },
+  "custom": {
+    "created_by": "operator-example"
+  }
+}
+```
+
+```json
+{
+  "version": "1.0.0",
+  "format_version": "1.0.0",
+  "author": "TheCROWler",
+  "description": "Complete example source configuration that explicitly enforces TLS certificate validation. Omitting accept_insecure_certs has the same secure effect; the explicit false documents the intent.",
+  "source_name": "Example source enforcing TLS certificate validation",
+  "crawling_config": {
+    "site": "https://www.example.test/",
+    "source_type": "website",
+    "accept_insecure_certs": false
+  },
+  "rule_parameters": {
+    "crawling": {
+      "browsing_mode": "recursive",
+      "max_depth": 1,
+      "max_links": 10
+    }
+  },
+  "custom": {
+    "created_by": "operator-example"
+  }
+}
+```
+
 ### Load validation and document outcomes
 
 `crawling_config.load_validation` is source-scoped and is now preserved through
@@ -230,14 +368,170 @@ the source document that was intended to be deployed.
 
 For every navigation, CROWler records a bounded `document_outcome` next to the
 page's `WebObjects` details. It contains the requested and effective URLs, the
-observed main-document HTTP status when telemetry proves one, redirect count,
-safe status/content-type/server metadata, transport-failure category, evidence
-source and validation result. A missing status is represented as unknown, not
-as HTTP 200. An HTTP error document may still be collected when the source's
-existing policies permit it; it is explicitly marked as an error and is never
-described as a successful HTTP retrieval. A failed validation prevents the
-rejected document from being indexed as valid data, and does not delete or
-replace previously valid content merely because the validation failed.
+actual document URL when it can be inspected, the observed main-document HTTP
+status when telemetry proves one, redirect count, safe status/content-type/server
+metadata, transport-failure category and bounded browser error text, observed
+browser security state, error-document flag, evidence source and validation
+result. A missing status is represented as unknown, not as HTTP 200. An HTTP
+error document may still be collected when the source's existing policies permit
+it; it is explicitly marked as an error and is never described as a successful
+HTTP retrieval. A failed validation prevents the rejected document from being
+indexed as valid data, and does not delete or replace previously valid content
+merely because the validation failed.
+
+### Browser-generated error documents, transport failures and diagnostics
+
+A successful WebDriver `Get()` is not proof that the requested target document
+was retrieved. CROWler executes a short script reading `document.URL` and
+compares it with the WebDriver-reported URL and network telemetry. Browser
+internal error documents are recognised by their document URL:
+`chrome-error://...` for Chromium/Chrome, `edge-error://...` for Edge, and
+`about:neterror` / `about:certerror` for Firefox. Detection does not depend on
+page titles, English error messages, HTML size, CSS selectors, missing HTTP
+responses or the words "Privacy error"; a legitimate website with those
+characteristics remains collectable.
+
+The same core acceptance check is applied to initial source navigation,
+recursive and fuzzing navigation, alternative links, browser-managed redirects,
+human click and right-click navigation, Action Rules and browser-executed plugin
+navigation. The effective document is revalidated after Action Rules. A
+browser-generated error document is never indexed as target website content: no
+browser HTML, title, description, text, screenshot, links, scraped data,
+detected technologies, content fingerprints, keywords or other derived web
+object data is attributed to the target. A failed initial source document
+reports a navigation failure; a failed child page is recorded and does not stop
+unrelated eligible pages. Previously indexed valid content is preserved.
+
+These checks are part of the core crawler and do not depend on optional
+JavaScript plugins or user-defined rulesets. They remain active even when
+`collect_html`, `collect_events`, screenshots, XHR collection, scraping or
+technology detection are disabled. Missing, unreachable, unreadable or malformed
+`robots.txt` policies remain best-effort and fail-open: an unsuccessful policy
+navigation is not treated as a successful robots document and does not become a
+fatal source navigation error.
+
+#### Transport failure classification and missing telemetry
+
+Main-document `Network.loadingFailed` events are correlated through their CDP
+`requestId` to the preceding `Network.requestWillBeSent` event, which supplies
+the frame ID, loader ID, resource type, requested URLs and redirect
+information. `loadingFailed` is not assumed to carry frame or loader IDs, and
+`requestId` is not assumed to equal `loaderId`. Subresource and iframe failures
+are ignored for main-document classification. A failed navigation that commits
+an error document with a new loader ID is correlated only when the live
+document URL confirms a browser error document or when a committed
+browser-error frame navigation proves the request belongs to the same target
+navigation; stale events from previous pages, warm-up navigation or other
+attempts are not attributed to the current document. The CDP Page domain is
+enabled for CDP-capable browsers during VDI connection, independently of
+optional XHR or page-event collection flags, so committed error-document
+evidence is available under the default configuration.
+
+| Browser/network evidence | `transport_failure` |
+| --- | --- |
+| `net::ERR_CERT_AUTHORITY_INVALID`, `net::ERR_CERT_DATE_INVALID`, `net::ERR_CERT_COMMON_NAME_INVALID`, `net::ERR_TLS_CERT_ALTNAME_INVALID` and other certificate trust failures | `tls` |
+| Relevant SSL/TLS protocol failures | `tls` |
+| `net::ERR_NAME_NOT_RESOLVED` | `dns` |
+| `net::ERR_CONNECTION_REFUSED`, `net::ERR_CONNECTION_RESET`, `net::ERR_CONNECTION_FAILED`, `net::ERR_PROXY_CONNECTION_FAILED`, `net::ERR_TUNNEL_CONNECTION_FAILED`, connection timeouts | `connection` |
+| Client-blocked requests | `blocked` |
+| Aborted or cancelled requests | `canceled` |
+| Other confirmed network failures | `network` |
+
+Genuine HTTP responses remain actual responses: 401, 403, 404, 429, 500 and 503
+are preserved with their known HTTP status and remain subject to existing
+collection and load-validation policies. They are not confused with browser
+error documents or transport failures.
+
+Missing performance logs or missing document response events are represented as
+unknown (`http_status_known: false`, `evidence: "none"` or
+`"performance_log_no_document_response"`); they are never assumed to be HTTP 200,
+a successful navigation, a TLS failure or another specific transport failure. A
+confirmed browser error document whose underlying cause is unknown is rejected
+without inventing a transport category.
+
+Navigation acceptance is fail-closed when document identity is unavailable. If
+the `document.URL` probe fails or returns no usable URL and no main-document
+HTTP response is confirmed by telemetry, the navigation is rejected with a
+`document_identity` failure instead of being accepted as successful. This
+ensures that a refused or timed-out probe cannot bypass browser error-document
+detection. The same validation applies to the browser navigation performed to
+retrieve non-HTML web objects, so a failed download navigation cannot leave an
+error document indexed as a successful object. Best-effort `robots.txt`
+retrieval failures remain non-fatal and do not emit page `navigation_failed`
+events.
+
+#### Inspecting failed navigations
+
+`DocumentOutcome` is preserved on successfully collected web objects and is
+also carried by `PageFailureError` for failed navigations. A failed navigation
+does not require a web object to exist: CROWler emits a source-associated event
+of type `navigation_failed` with bounded failure details and the bounded
+`document_outcome`. Event details contain no page HTML, page text, credentials,
+cookies or raw headers. Initial source failures also continue to populate the
+source status `last_error`.
+
+Consumers such as OWASP Amass can query the Events API (`/v1/event/list` or
+`/v1/event/status` with the returned event ID) or the `Events` table filtered by
+`source_id` and `event_type = 'navigation_failed'`. Failed-navigation events are
+retained for 24 hours; source status `last_error` remains available through the
+source-status API for an initial source navigation failure.
+
+Actual `document_outcome` example for a successful document retrieved with
+`accept_insecure_certs: true`:
+
+```json
+{
+  "requested_url": "https://self-signed.example.test/",
+  "effective_url": "https://self-signed.example.test/",
+  "observed_url": "https://self-signed.example.test/",
+  "document_url": "https://self-signed.example.test/",
+  "http_status": 200,
+  "http_status_known": true,
+  "status_text": "OK",
+  "content_type": "text/html",
+  "server_header": "fixture-edge",
+  "security_state": "insecure",
+  "evidence": "performance_log"
+}
+```
+
+Actual certificate-related navigation failure `document_outcome`:
+
+```json
+{
+  "requested_url": "https://self-signed.example.test/",
+  "effective_url": "https://self-signed.example.test/",
+  "document_url": "chrome-error://chromewebdata/",
+  "http_status_known": false,
+  "transport_failure": "tls",
+  "transport_error": "net::ERR_CERT_AUTHORITY_INVALID",
+  "error_document": true,
+  "evidence": "performance_log"
+}
+```
+
+Actual `navigation_failed` event details for that failure:
+
+```json
+{
+  "document_outcome": {
+    "document_url": "chrome-error://chromewebdata/",
+    "effective_url": "https://self-signed.example.test/",
+    "error_document": true,
+    "evidence": "performance_log",
+    "http_status_known": false,
+    "requested_url": "https://self-signed.example.test/",
+    "transport_error": "net::ERR_CERT_AUTHORITY_INVALID",
+    "transport_failure": "tls"
+  },
+  "error_document": true,
+  "final_url": "https://self-signed.example.test/",
+  "kind": "navigation_failure",
+  "phase": "transport_failure",
+  "requested_url": "https://self-signed.example.test/",
+  "transport_failure": "tls"
+}
+```
 
 ### Relative URLs, redirects and effective document identity
 
@@ -749,7 +1043,11 @@ per VDI and has configured the matching trusted profile. Enable
 `check_for_robots` only after reviewing the target's REP policy, the
 best-effort handling of unavailable or unusable policy documents, and the
 documented browser-managed request limitations; it adds one policy navigation
-per HTTP(S) source origin per collection.
+per HTTP(S) source origin per collection. Enable
+`crawling_config.accept_insecure_certs` only when a source intentionally
+requires accepting untrusted TLS certificates and you accept that the exception
+applies to every destination reached in that source's browser session; leave it
+omitted or `false` for normal certificate enforcement.
 
 ## Using addSource and removeSource commands
 

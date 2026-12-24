@@ -15,7 +15,8 @@
     ],
     "incognito": false,
     "follow_redirects": true,
-    "check_for_robots": true
+    "check_for_robots": true,
+    "accept_insecure_certs": false
   },
   "rule_parameters": {
     "crawling": {

@@ -924,3 +924,15 @@ requires a restart. Disabled, removed or malformed policy grants no new
 admission authority. Historical durable proposals retain their stored snapshot.
 Approval-time current-policy revalidation and production proposal registration
 remain separate future decisions.
+
+## Per-source certificate acceptance
+
+`crawling_config.accept_insecure_certs` is configured in the source document,
+not in this global YAML. It is a strict boolean defaulting to `false`; omitted
+and explicit `false` both keep certificate enforcement enabled. Setting it to
+`true` requests the W3C WebDriver `acceptInsecureCerts` capability for that
+source's browser session only. The exception is session-wide for that source and
+can apply to any destination reached within its browser session. Supported
+browser families are Chrome, Chromium and Firefox. See
+[Sources](../sources.md#accept_insecure_certs) for the complete behaviour matrix,
+examples, certificate evidence and navigation diagnostics.

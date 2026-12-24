@@ -604,3 +604,18 @@ aggregates from being recomputed from incomplete data. The default
 configured metrics, not as unlimited.
 
 The aggregation `overlap` duration controls how far an incremental run rewinds its durable checkpoint to include late observations. The events scheduler runs only when both top-level time-series and aggregation switches are enabled. Configuration metrics are declarative runtime input; registration uses `database.UpsertTimeSeriesMetric`, and the crawler startup/reload path calls `database.SyncConfiguredTimeSeriesMetrics` to synchronize YAML metrics into `TimeSeriesMetrics`, including the effective retention and cardinality policy. See [Time-series observations and aggregates](timeseries.md) for the complete delivered workflow and schema-valid examples.
+
+## Per-source certificate acceptance
+
+`crawling_config.accept_insecure_certs` is a source-document option, not a global
+`crawler` setting. It is a strict boolean that defaults to `false`: omitting it
+or setting it explicitly to `false` keeps browser TLS certificate enforcement
+enabled. Setting it to `true` requests the standard W3C WebDriver
+`acceptInsecureCerts` capability for that source's browser session only.
+Malformed values such as `null`, strings, numbers, arrays or objects are
+rejected. The exception is session-wide for that source and can apply to any
+destination visited in its browser session, including redirects and discovered
+links. Supported browser families are Chrome, Chromium and Firefox. See
+[Sources](../sources.md#accept_insecure_certs) for the full behaviour matrix,
+browser-session isolation guarantees, certificate evidence and failed-navigation
+diagnostics.

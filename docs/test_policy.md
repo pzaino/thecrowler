@@ -682,3 +682,70 @@ The 2.3.3 browser-correctness work requires deterministic local coverage for:
 These tests must use controlled local fixtures and existing test doubles. A
 skipped Selenium integration test is not evidence that the corresponding
 browser path passed.
+
+## Browser navigation validation and certificate policy tests (2.3.4)
+
+The 2.3.4 navigation-safety and transport-classification work requires
+deterministic local coverage for:
+
+- **Realistic CDP fixtures.** Main-document `Network.requestWillBeSent` events
+  carry frame and loader identifiers; `Network.loadingFailed` carries
+  `requestId` and no frame/loader fields. Cover request IDs differing from loader
+  IDs, TLS certificate failures, DNS and connection failures, failed
+  subresources, failed iframe documents, stale/unrelated events, redirect
+  followed by certificate failure, genuine HTTP response followed by an
+  unrelated subresource failure, missing performance logs and incomplete event
+  correlation. At least one regression test must fail against the original
+  classifier.
+- **Navigation error documents.** Cover `Get()` returning no error and
+  `CurrentURL()` returning the requested URL while `document.URL` is
+  `chrome-error://chromewebdata/`; a legitimate page titled `Privacy error`;
+  Firefox `about:neterror`/`about:certerror`; direct navigation, click
+  navigation, right-click navigation and Action Rule navigation reaching an
+  error document; a redirect leading to a certificate error; a failed child page
+  not terminating unrelated eligible pages; error documents never reaching
+  indexing; failed navigation preserving previously indexed content; disabled
+  event/HTML/XHR collection still rejecting error documents; a failed or empty
+  `document.URL` probe without confirmed HTTP telemetry rejecting the
+  navigation fail-closed as `document_identity`; non-HTML download navigation
+  rejecting a browser error document; robots.txt retrieval failures remaining
+  non-fatal and not emitting page `navigation_failed` events; and
+  quarantined/uncertain sessions receiving no additional WebDriver or CDP
+  commands.
+- **Document outcome and diagnostics.** Confirmed certificate failures report
+  `transport_failure: tls`, `http_status_known: false` and bounded
+  `transport_error`; genuine HTTP 401/403/404/429/500/503 remain known HTTP
+  responses; missing telemetry is never inferred as HTTP 200, success or a
+  specific transport failure; confirmed error documents with unknown cause are
+  rejected without inventing a cause. Failed navigations without web objects
+  retain `PageFailureError` diagnostics and emit bounded source-associated
+  `navigation_failed` events containing `document_outcome`.
+- **Certificate policy configuration.** `crawling_config.accept_insecure_certs`
+  omitted, explicit `false` and explicit `true` must round-trip through
+  `SourceConfig`, `CrawlingConfig`, database source structures, API source
+  create/update/readback and CLI ingestion. Invalid values (`null`, strings,
+  numbers, arrays, objects) must be rejected. A certificate-only crawling
+  configuration is not empty.
+- **Certificate browser capability and isolation.** Assert the standard
+  `acceptInsecureCerts` session capability is constructed for Chrome, Chromium
+  and Firefox, unsupported browsers produce a clear diagnostic, driver
+  rejection is reported immediately, reset/reconnection preserves the policy,
+  conflicting policies terminate/recreate the session, consecutive and
+  concurrent sources on the same VDI do not leak acceptance, and a successful
+  trusted-certificate collection works in both policy modes.
+- **Real browser integration.** Use controlled local HTTPS/HTTP fixtures and an
+  explicitly enabled CROWler-compatible VDI/Selenium endpoint for a locally
+  trusted certificate, an untrusted self-signed certificate, an expired
+  certificate, a redirect to a certificate error, genuine HTTP errors, an
+  unreachable destination and a legitimate page with a failed subresource.
+  With enforcement enabled, verify the error document is not indexed, the
+  navigation fails with `transport_failure: tls`, and diagnostics identify the
+  failure without browser-generated HTML/screenshot attribution. With
+  acceptance enabled, verify the real target title/HTML is collected, HTTP
+  status comes from actual response evidence, and a subsequent strict source on
+  the same VDI still rejects the untrusted certificate. Test an officially
+  matched browser/driver combination and record the browser, driver, VDI and
+  Selenium versions. A skipped integration run is not a release pass.
+
+Unit and regression tests must remain hermetic: no external network access and
+no dependency on optional JavaScript plugins or user-defined rulesets.

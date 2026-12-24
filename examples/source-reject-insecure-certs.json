@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "format_version": "1.0.0",
+  "author": "TheCROWler",
+  "description": "Complete example source configuration that explicitly enforces TLS certificate validation. Omitting accept_insecure_certs has the same secure effect; the explicit false documents the intent.",
+  "source_name": "Example source enforcing TLS certificate validation",
+  "crawling_config": {
+    "site": "https://www.example.test/",
+    "source_type": "website",
+    "accept_insecure_certs": false
+  },
+  "rule_parameters": {
+    "crawling": {
+      "browsing_mode": "recursive",
+      "max_depth": 1,
+      "max_links": 10
+    }
+  },
+  "custom": {
+    "created_by": "operator-example"
+  }
+}

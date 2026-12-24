@@ -57,6 +57,7 @@ type ProcessContext struct {
 	source                 *cdb.Source               // The source to crawl
 	srcCfg                 map[string]interface{}    // Will store the source Config in an Unmarshaled format
 	enforceFinalURLScope   bool                      // Source opted into final-document scope acceptance
+	acceptInsecureCerts    bool                      // Source opted into the browser acceptInsecureCerts capability
 	compiledUURLs          map[string]*regexp.Regexp // Compiled regex patterns for unwanted URLs
 	wg                     sync.WaitGroup            // WaitGroup to wait for all page workers to finish
 	wgNetInfo              sync.WaitGroup            // WaitGroup to wait for network info to finish
@@ -97,6 +98,14 @@ type ProcessContext struct {
 	performanceLogs        performanceLogStore       // Temporary Perf Log storage per page
 	currentDocument        *DocumentOutcome          // Main-document outcome for the current navigation
 	currentDocumentMu      sync.Mutex                // Guards currentDocument
+
+	sessionCertificateMu             sync.Mutex // Guards the tracked session certificate policy
+	sessionCertificateID             string     // WebDriver session ID for the tracked policy
+	sessionCertificateAcceptInsecure bool       // Effective acceptInsecureCerts policy for that session
+
+	// suppressNavigationFailureEvents prevents best-effort robots.txt policy
+	// navigations from emitting page-navigation failure events.
+	suppressNavigationFailureEvents atomic.Int32
 
 	// browserSetupSessionID records the WebDriver session whose generic
 	// browser setup completed successfully. It is only used when the effective
@@ -405,6 +414,14 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 
 	// Extract crawling_config section if present
 	crawlingConfig, _ := ctx.srcCfg["crawling_config"].(map[string]interface{})
+
+	// Source-scoped certificate acceptance is decoded strictly at ingestion;
+	// a non-boolean value here leaves the secure default rather than enabling
+	// the capability by accident.
+	ctx.acceptInsecureCerts = false
+	if value, ok := crawlingConfig["accept_insecure_certs"].(bool); ok {
+		ctx.acceptInsecureCerts = value
+	}
 
 	// The final-URL scope opt-in is source-only. The typed decoder enforces
 	// the strict boolean contract before this loader runs; a non-boolean value

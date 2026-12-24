@@ -219,6 +219,20 @@ func (ctx *ProcessContext) TakeScreenshot(wd vdi.WebDriver, url string, indexID 
 	}
 
 	if takeScreenshot {
+		if docURL, probeErr := ctx.probeCurrentDocumentURL(); probeErr == nil {
+			if isBrowserNavigationErrorDocumentURL(docURL) {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"refusing screenshot of browser-generated error document: %s", boundedOutcomeURL(docURL))
+				return
+			}
+		} else if navigationProbeIsFatal(probeErr) {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "refusing screenshot after document inspection error: %v", probeErr)
+			return
+		}
+		if outcome := ctx.currentDocumentOutcomeSnapshot(); outcome != nil && outcome.ErrorDocument {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "refusing screenshot of browser-generated error document")
+			return
+		}
 		// Create imageName using the hash. Adding a suffix like '.png' is optional depending on your use case.
 		sid := strconv.FormatUint(ctx.source.ID, 10)
 		imageName := "s" + sid + "-" + generateUniqueName(url, "-desktop")
@@ -1176,7 +1190,8 @@ func collectLoadedWebPage(ctx *ProcessContext, wd vdi.WebDriver, pageURL string,
 
 	// Collect page information such as title, meta tags, and other relevant data
 	if err := extractPageInfo(&wd, ctx, docType, pageInfo); err != nil {
-		if strings.Contains(err.Error(), errCriticalError) {
+		var pageErr *PageFailureError
+		if strings.Contains(err.Error(), errCriticalError) || errors.As(err, &pageErr) {
 			return pageInfo, currentURL, "", err
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, ctx.GetContextID(), err)
@@ -1281,6 +1296,10 @@ func logNavigationFailures(ctx *ProcessContext) {
 func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext, id string, purpose urlLoadPurpose) (vdi.WebDriver, string, error) {
 	if ctx == nil {
 		return nil, "", errors.New("ProcessContext is nil")
+	}
+	if purpose == urlPurposeRobotsPolicy {
+		ctx.suppressNavigationFailureEvents.Add(1)
+		defer ctx.suppressNavigationFailureEvents.Add(-1)
 	}
 	if err := ctx.checkCrawlFence(); err != nil {
 		return wd, "", err
@@ -1471,7 +1490,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		// optional warm-up work, so the outcome belongs to the target document.
 		ctx.beginPageNavigationEvidence()
 		if navErr := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout); navErr != nil {
-			ctx.captureNavigationFailureOutcome(url, "navigation_error")
+			ctx.captureFailedNavigationOutcome(url, navErr, purpose)
 			if errors.Is(navErr, browser.ErrNavigationUncertain) {
 				// The outstanding Get cannot be cancelled or proven complete.
 				// Do not issue another browser command (including log
@@ -1503,7 +1522,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 						ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 						Details:   details,
 					}
-					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+					if ctx.db != nil {
+						_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+					}
 					return nil, "", ctx.pageFailure(FailureBrowserSetup, "session_recovery", url, "", retries, "", fmt.Errorf("[critical] failed to create a new WebDriver session: %w", reconnectErr))
 				}
 				// Setup the Browser before requesting a page. A setup failure
@@ -1523,9 +1544,11 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				// Retry navigating to the page
 				retryNavErr := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout)
 				if retryNavErr != nil {
+					ctx.captureFailedNavigationOutcome(url, retryNavErr, purpose)
 					if errors.Is(retryNavErr, browser.ErrNavigationUncertain) {
 						ctx.quarantineUncertainNavigation("navigation outcome uncertain", retryNavErr)
-						return nil, "", ctx.pageFailure(FailureNavigationUncertain, "navigation_retry", url, "", retries, "", retryNavErr)
+						wrapped := fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, retryNavErr)
+						return nil, "", ctx.pageFailure(FailureNavigationUncertain, "navigation_retry", url, "", retries, "", wrapped)
 					}
 					details := map[string]any{
 						"source":  "crawler",
@@ -1540,8 +1563,10 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 						ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 						Details:   details,
 					}
-					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
-					return nil, "", ctx.pageFailure(FailureNavigation, "navigation_retry", url, "", retries, "", fmt.Errorf("[critical] failed to navigate: %w", retryNavErr))
+					if ctx.db != nil {
+						_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+					}
+					return nil, "", ctx.pageFailure(FailureNavigation, "navigation_retry", url, "", retries, "", fmt.Errorf("failed to navigate after session recovery: %w", retryNavErr))
 				}
 			} else {
 				details := map[string]any{
@@ -1557,7 +1582,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 					ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 					Details:   details,
 				}
-				_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+				if ctx.db != nil {
+					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+				}
 				return nil, "", ctx.pageFailure(FailureNavigation, "navigation", url, "", retries, "", navErr)
 			}
 		}
@@ -1608,8 +1635,12 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 
 		// Establish the bounded navigation outcome before any policy refusal
 		// so a refused or error document remains distinguishable from a
-		// successful collection.
-		ctx.captureCurrentDocumentOutcome(url, currentURL, purpose)
+		// successful collection. Inspect the live document URL too: Chrome
+		// can report the requested URL from CurrentURL() while the committed
+		// document is a browser-generated error page.
+		if navErr := ctx.validateNavigatedDocument(url, currentURL, purpose, retries); navErr != nil {
+			return nil, "", navErr
+		}
 
 		// Source-scoped redirect acceptance. The browser always follows the
 		// HTTP redirect itself, so a forbidden redirect is detected here and
@@ -1733,12 +1764,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		return nil, "", ctx.pageFailure(FailureValidationFail, "load_validation", url, "", maxRetries, "", fmt.Errorf("%w: navigation ended without an accepted document", ErrValidationNotSatisfied))
 	}
 
-	// Action Rules may have changed the effective document. Refresh the
-	// outcome against the final URL; validation is marked not applicable if
-	// the document changed rather than being attributed to the new one.
-	if finalURL, finalErr := wd.CurrentURL(); finalErr == nil {
-		ctx.refreshDocumentOutcomeAfterActions(url, finalURL)
-	}
+	// Action Rules may have changed the effective document. The outcome is
+	// refreshed again after Action Rules below; validation state is carried
+	// only while the document identity is unchanged.
 
 	// Get Session Cookies
 	err = getCookies(ctx, &wd)
@@ -1770,14 +1798,18 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		// Run Action Rules if any
 		processActionRules(&wd, ctx, url)
 
-		// Action Rules can navigate. Re-check the final document before it is
-		// reported as the loaded page; a denied destination must not be
-		// collected or indexed.
+		// Action Rules can navigate (including browser-executed plugins).
+		// Revalidate the effective document before it is reported as the
+		// loaded page: a browser error document or confirmed transport
+		// failure must never reach collection or indexing.
+		finalURL, finalErr := wd.CurrentURL()
+		if finalErr != nil {
+			return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
+		}
+		if navErr := ctx.revalidateDocumentAfterActions(url, finalURL, maxRetries); navErr != nil {
+			return wd, docType, navErr
+		}
 		if ctx.robotsCheckingEnabled() {
-			finalURL, finalErr := wd.CurrentURL()
-			if finalErr != nil {
-				return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
-			}
 			if allowed, reason := ctx.robotsDecision(finalURL); !allowed {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"[DEBUG-Worker] %s: refusing document %s after action rules: %s", id, finalURL, reason)
@@ -1785,10 +1817,6 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			}
 		}
 		if purpose == urlPurposePage && ctx.finalURLScopeEnforced() {
-			finalURL, finalErr := wd.CurrentURL()
-			if finalErr != nil {
-				return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
-			}
 			if !ctx.finalURLAllowed(url, finalURL) {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"[DEBUG-Worker] %s: refusing document %s after action rules: outside source scope", id, finalURL)
@@ -1984,7 +2012,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if currentErr != nil {
 		return fmt.Errorf("failed to get right-click landing URL after document readiness: %v", currentErr)
 	}
-	processCtx.captureCurrentDocumentOutcome(destination, currentURL, urlPurposePage)
+	if navErr := processCtx.validateNavigatedDocument(destination, currentURL, urlPurposePage, 0); navErr != nil {
+		return navErr
+	}
 	if err := processCtx.validateClickedDocument(); err != nil {
 		return err
 	}
@@ -2032,6 +2062,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if err := processCtx.requireSessionCommand(); err != nil {
 		return err
 	}
+	if navErr := processCtx.revalidateDocumentAfterActions(destination, currentURL, 0); navErr != nil {
+		return navErr
+	}
 	windowAfter = safeWindowHandle(processCtx.wd)
 	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
 		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
@@ -2043,7 +2076,6 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		}
 		return landingErr
 	}
-	processCtx.refreshDocumentOutcomeAfterActions(destination, currentURL)
 
 	// Allocate pageCache object
 	pageCache := PageInfo{}
@@ -2078,7 +2110,8 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	docType := inferDocumentType(currentURL, &processCtx.wd)
 	err = extractPageInfo(&processCtx.wd, processCtx, docType, &pageCache)
 	if err != nil {
-		if strings.Contains(err.Error(), errCriticalError) {
+		var pageErr *PageFailureError
+		if strings.Contains(err.Error(), errCriticalError) || errors.As(err, &pageErr) {
 			return err
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, id, err)
@@ -2416,7 +2449,7 @@ func classifyClickLanding(pageURL, currentURL string, windowBefore, windowAfter 
 	if currentURL == pageURL {
 		return errClickNoNavigation
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(currentURL)), "chrome-error://") {
+	if isBrowserNavigationErrorDocumentURL(currentURL) {
 		return fmt.Errorf("click navigation reached a browser error page: %s", boundedOutcomeURL(currentURL))
 	}
 	if _, err := parseNavigationResource(currentURL); err != nil {
@@ -2581,7 +2614,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if currentErr != nil {
 		return fmt.Errorf("failed to get clicked URL after document readiness: %v", currentErr)
 	}
-	processCtx.captureCurrentDocumentOutcome(destination, currentURL, urlPurposePage)
+	if navErr := processCtx.validateNavigatedDocument(destination, currentURL, urlPurposePage, 0); navErr != nil {
+		return navErr
+	}
 	if err := processCtx.validateClickedDocument(); err != nil {
 		return err
 	}
@@ -2624,6 +2659,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if err := processCtx.requireSessionCommand(); err != nil {
 		return err
 	}
+	if navErr := processCtx.revalidateDocumentAfterActions(destination, currentURL, 0); navErr != nil {
+		return navErr
+	}
 	windowAfter = safeWindowHandle(processCtx.wd)
 	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
 		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
@@ -2635,7 +2673,6 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		}
 		return landingErr
 	}
-	processCtx.refreshDocumentOutcomeAfterActions(destination, currentURL)
 
 	// Get docType (because some Action Rules may change the URL)
 	docType := inferDocumentType(currentURL, &processCtx.wd)
@@ -2669,7 +2706,8 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	// Extract page information
 	err = extractPageInfo(&processCtx.wd, processCtx, docType, &pageCache)
 	if err != nil {
-		if strings.Contains(err.Error(), errCriticalError) {
+		var pageErr *PageFailureError
+		if strings.Contains(err.Error(), errCriticalError) || errors.As(err, &pageErr) {
 			return err
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, id, err)
@@ -4257,8 +4295,25 @@ func extractPageInfo(webPage *vdi.WebDriver, ctx *ProcessContext, docType string
 			metaTags = extractMetaTags(doc)
 		}
 	} else {
-		// Download the non-HTML web object and store it in the database
-		if err := (*webPage).Get(currentURL); err != nil {
+		if ctx != nil {
+			// Download the non-HTML web object and store it in the database.
+			// This is a real browser navigation and must pass the same core
+			// document validation and failure diagnostics as any other page.
+			ctx.beginPageNavigationEvidence()
+			if err := getWithTimeout(ctx.crawlContext(), webPage, currentURL, 45*time.Second); err != nil {
+				if errors.Is(err, browser.ErrNavigationUncertain) {
+					ctx.quarantineUncertainNavigation("non-HTML download outcome uncertain", err)
+					wrapped := fmt.Errorf("%s non-HTML web object download outcome uncertain for %s: %w", errCriticalError, currentURL, err)
+					return ctx.pageFailure(FailureNavigationUncertain, "non_html_download", currentURL, currentURL, 0, "", wrapped)
+				}
+				ctx.captureFailedNavigationOutcome(currentURL, err, urlPurposePage)
+				return ctx.pageFailure(FailureNavigation, "non_html_download", currentURL, currentURL, 0, "", err)
+			}
+			if navErr := ctx.validateNavigatedDocument(currentURL, currentURL, urlPurposePage, 0); navErr != nil {
+				return navErr
+			}
+			(*PageCache).DocumentOutcome = ctx.currentDocumentOutcomeSnapshot()
+		} else if err := (*webPage).Get(currentURL); err != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "Failed to download web object: %v", err)
 		}
 	}

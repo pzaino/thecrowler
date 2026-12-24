@@ -27,6 +27,7 @@ type NavigationFailureKind string
 const (
 	FailureNavigation               NavigationFailureKind = "navigation_failure"
 	FailureNavigationUncertain      NavigationFailureKind = "navigation_uncertain_timeout"
+	FailureBrowserErrorDocument     NavigationFailureKind = "browser_error_document"
 	FailureBrowserSetup             NavigationFailureKind = "browser_setup_failure"
 	FailureUnwantedURL              NavigationFailureKind = "unwanted_url_redirect"
 	FailureForbiddenRedirect        NavigationFailureKind = "forbidden_redirect"
@@ -39,19 +40,25 @@ const (
 	FailureCrawlFenceOrLeaseLoss    NavigationFailureKind = "crawl_fence_or_lease_loss"
 )
 
+// EventTypeNavigationFailed is the source-associated diagnostic event emitted
+// for failed page navigations, including transport failures and browser error
+// documents that never produce a web object.
+const EventTypeNavigationFailed = "navigation_failed"
+
 // PageFailureError is a typed, bounded diagnostic for one page-load failure.
 // It intentionally excludes browser session secrets and page payloads.
 type PageFailureError struct {
-	Kind         NavigationFailureKind
-	Phase        string
-	SourceID     uint64
-	VDIName      string
-	AttemptID    string
-	RequestedURL string
-	FinalURL     string
-	Retries      int
-	RuleID       string
-	Original     error
+	Kind            NavigationFailureKind
+	Phase           string
+	SourceID        uint64
+	VDIName         string
+	AttemptID       string
+	RequestedURL    string
+	FinalURL        string
+	Retries         int
+	RuleID          string
+	DocumentOutcome *DocumentOutcome
+	Original        error
 }
 
 func (e *PageFailureError) Error() string {
@@ -83,6 +90,17 @@ func (e *PageFailureError) Error() string {
 	}
 	if e.RuleID != "" {
 		parts = append(parts, fmt.Sprintf("rule=%q", e.RuleID))
+	}
+	if e.DocumentOutcome != nil {
+		if e.DocumentOutcome.TransportFailure != "" {
+			parts = append(parts, "transport_failure="+e.DocumentOutcome.TransportFailure)
+		}
+		if e.DocumentOutcome.ErrorDocument {
+			parts = append(parts, "error_document=true")
+		}
+		if e.DocumentOutcome.DocumentURL != "" && e.DocumentOutcome.ErrorDocument {
+			parts = append(parts, fmt.Sprintf("document_url=%q", e.DocumentOutcome.DocumentURL))
+		}
 	}
 	if e.Original != nil {
 		parts = append(parts, "cause="+strings.TrimSpace(e.Original.Error()))
@@ -134,6 +152,10 @@ func (ctx *ProcessContext) pageFailure(
 		}
 		if ctx.sourceCrawl != nil {
 			diag.AttemptID = ctx.sourceCrawl.AttemptID()
+		}
+		diag.DocumentOutcome = ctx.currentDocumentOutcomeSnapshot()
+		if navigationFailureKindReportsEvent(kind) {
+			ctx.emitNavigationFailureEvent(diag)
 		}
 	}
 	return diag

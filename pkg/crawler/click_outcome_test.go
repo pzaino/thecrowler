@@ -60,6 +60,16 @@ func (d *noNavigationClickDriver) CurrentURL() (string, error) {
 	}
 	return d.current, nil
 }
+func (d *noNavigationClickDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
+	switch {
+	case strings.Contains(script, "document.URL"):
+		return d.current, nil
+	case strings.Contains(script, "document.readyState"):
+		return "complete", nil
+	default:
+		return nil, nil
+	}
+}
 func (d *noNavigationClickDriver) FindElement(string, string) (vdi.WebElement, error) {
 	return &clickableLinkElement{driver: &clickLinkDriver{}}, nil
 }

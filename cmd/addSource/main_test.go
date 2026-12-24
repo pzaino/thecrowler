@@ -405,6 +405,62 @@ func TestInsertSourceQueryPatternIsValid(t *testing.T) {
 	}
 }
 
+func TestGetSourceConfigPreservesAcceptInsecureCerts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"explicit true", `true`, true},
+		{"explicit false", `false`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "source.json")
+			content := []byte(`{
+				"version":"1.0",
+				"format_version":"1.0.0",
+				"source_name":"cli-cert-policy",
+				"crawling_config":{
+					"site":"https://example.test/",
+					"source_type":"website",
+					"accept_insecure_certs":` + tc.raw + `
+				}
+			}`)
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := getSourceConfig(path)
+			if err != nil {
+				t.Fatalf("getSourceConfig: %v", err)
+			}
+			var decoded cfg.SourceConfig
+			if err := json.Unmarshal(*raw, &decoded); err != nil {
+				t.Fatalf("decode raw config: %v", err)
+			}
+			if decoded.CrawlingConfig.AcceptInsecureCerts == nil ||
+				*decoded.CrawlingConfig.AcceptInsecureCerts != tc.want {
+				t.Fatalf("accept_insecure_certs=%v lost: %v", tc.want, decoded.CrawlingConfig.AcceptInsecureCerts)
+			}
+		})
+	}
+
+	t.Run("malformed value rejected", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "source.json")
+		content := []byte(`{
+			"version":"1.0",
+			"format_version":"1.0.0",
+			"source_name":"cli-cert-policy-invalid",
+			"crawling_config":{"site":"https://example.test/","accept_insecure_certs":"true"}
+		}`)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := getSourceConfig(path); err == nil {
+			t.Fatal("getSourceConfig accepted malformed accept_insecure_certs")
+		}
+	})
+}
+
 func TestGetSourceConfigPreservesLoadValidation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "source.json")
 	content := []byte(`{

@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "format_version": "1.0.0",
+  "author": "TheCROWler",
+  "description": "Complete example source configuration that explicitly opts into the browser session acceptInsecureCerts capability. The exception is session-wide for this source only and never changes certificate enforcement for other sources.",
+  "source_name": "Example source accepting untrusted TLS certificates",
+  "crawling_config": {
+    "site": "https://self-signed.example.test/",
+    "source_type": "website",
+    "accept_insecure_certs": true
+  },
+  "rule_parameters": {
+    "crawling": {
+      "browsing_mode": "recursive",
+      "max_depth": 1,
+      "max_links": 10
+    }
+  },
+  "custom": {
+    "created_by": "operator-example"
+  }
+}

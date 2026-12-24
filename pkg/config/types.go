@@ -1131,6 +1131,14 @@ type CrawlingConfig struct {
 	// keep their existing behaviour. A JSON null is rejected: only an omitted
 	// key means "inherit".
 	CheckForRobots *bool `json:"check_for_robots,omitempty" yaml:"check_for_robots,omitempty"`
+	// AcceptInsecureCerts opts this source into the standard WebDriver
+	// acceptInsecureCerts capability for its browser session. It defaults to
+	// false; omitted and explicit false both keep certificate enforcement on.
+	// The capability is session-wide, so enabling it accepts untrusted TLS
+	// certificates for every destination visited by that source's browser
+	// session, not only for one hostname. A JSON null or any non-boolean value
+	// is rejected.
+	AcceptInsecureCerts *bool `json:"accept_insecure_certs,omitempty" yaml:"accept_insecure_certs,omitempty"`
 	// Proxy selects the downstream browser proxy for this source. Non-empty
 	// values are validated before browser launch and must be an absolute
 	// http, https or socks5 listener URL with a host and port and no
@@ -1220,6 +1228,7 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 		FollowRedirects      json.RawMessage `json:"follow_redirects"`
 		EnforceFinalURLScope json.RawMessage `json:"enforce_final_url_scope"`
 		CheckForRobots       json.RawMessage `json:"check_for_robots"`
+		AcceptInsecureCerts  json.RawMessage `json:"accept_insecure_certs"`
 		StickySession        json.RawMessage `json:"sticky_session"`
 		LoadValidation       json.RawMessage `json:"load_validation"`
 		Proxy                json.RawMessage `json:"proxy"`
@@ -1243,6 +1252,10 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	checkForRobots, err := parseOptionalStrictBool(aux.CheckForRobots, "crawling_config.check_for_robots")
+	if err != nil {
+		return err
+	}
+	acceptInsecureCerts, err := parseOptionalStrictBool(aux.AcceptInsecureCerts, "crawling_config.accept_insecure_certs")
 	if err != nil {
 		return err
 	}
@@ -1282,6 +1295,7 @@ func (c *CrawlingConfig) UnmarshalJSON(data []byte) error {
 	c.FollowRedirects = followRedirects
 	c.EnforceFinalURLScope = enforceFinalURLScope
 	c.CheckForRobots = checkForRobots
+	c.AcceptInsecureCerts = acceptInsecureCerts
 	c.StickySession = stickySession
 	c.LoadValidation = loadValidation
 	return nil
@@ -1332,6 +1346,13 @@ func (c *CrawlingConfig) UnmarshalYAML(unmarshal func(interface{}) error) error 
 			if _, ok := rawValue.(string); !ok {
 				return fmt.Errorf("crawling_config.%s must be a string", field.key)
 			}
+		}
+		if rawValue, present := raw["accept_insecure_certs"]; present {
+			value, ok := rawValue.(bool)
+			if !ok {
+				return fmt.Errorf("crawling_config.accept_insecure_certs must be a boolean; null and non-boolean values are not accepted")
+			}
+			decoded.AcceptInsecureCerts = &value
 		}
 	}
 	proxy, err := canonicalSourceProxyAlias(decoded.Proxy, decoded.ProxyURL)
@@ -1400,7 +1421,8 @@ func parseOptionalStrictBool(raw json.RawMessage, field string) (*bool, error) {
 func (c CrawlingConfig) IsEmpty() bool {
 	return c.Site == "" && c.URLReferrer == "" && len(c.AlternativeLinks) == 0 &&
 		c.RetriesOnRedirect == 0 && len(c.UnwantedURLs) == 0 && c.SourceType == "" &&
-		c.Proxy == "" && c.ProxyURL == "" && c.EnforceFinalURLScope == nil && c.CheckForRobots == nil && c.StickySession == nil &&
+		c.Proxy == "" && c.ProxyURL == "" && c.EnforceFinalURLScope == nil && c.CheckForRobots == nil &&
+		c.AcceptInsecureCerts == nil && c.StickySession == nil &&
 		c.LoadValidation == nil
 }
 

@@ -128,7 +128,7 @@ func newActionRuntime(ctx *ProcessContext, wd *vdi.WebDriver) *browseractions.Ru
 		Rules:      &crawlerActionLookup{ctx: ctx, wd: wd},
 		Cookies:    &crawlerCookieSink{ctx: ctx},
 		Results:    &crawlerActionResultSink{ctx: ctx},
-		Screenshot: crawlerScreenshotHook(wd),
+		Screenshot: crawlerScreenshotHook(ctx, wd),
 		CheckStatus: func(actionCtx context.Context) error {
 			if err := actionCtx.Err(); err != nil {
 				return err
@@ -248,8 +248,26 @@ func (s *crawlerCookieSink) CollectCookies(_ context.Context, cookies map[string
 	return nil
 }
 
-func crawlerScreenshotHook(wd *vdi.WebDriver) browseractions.ScreenshotHook {
+func crawlerScreenshotHook(ctx *ProcessContext, wd *vdi.WebDriver) browseractions.ScreenshotHook {
 	return func(_ context.Context, filename string, maxHeight int) error {
+		if ctx != nil {
+			if err := ctx.checkCrawlFence(); err != nil {
+				return err
+			}
+			if err := ctx.requireSessionCommand(); err != nil {
+				return err
+			}
+			if docURL, probeErr := ctx.probeCurrentDocumentURL(); probeErr == nil {
+				if isBrowserNavigationErrorDocumentURL(docURL) {
+					return fmt.Errorf("refusing screenshot of browser-generated error document: %s", boundedOutcomeURL(docURL))
+				}
+			} else if navigationProbeIsFatal(probeErr) {
+				return probeErr
+			}
+			if outcome := ctx.currentDocumentOutcomeSnapshot(); outcome != nil && outcome.ErrorDocument {
+				return fmt.Errorf("refusing screenshot of browser-generated error document")
+			}
+		}
 		_, err := TakeScreenshot(wd, filename, maxHeight)
 		return err
 	}
