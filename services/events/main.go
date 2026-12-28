@@ -39,6 +39,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/push"
+	"github.com/qri-io/jsonschema"
 )
 
 const (
@@ -75,12 +76,13 @@ var (
 	// PluginRegister is the plugin register
 	PluginRegister *plg.JSPluginRegister
 
-	clientLimiters = make(map[string]*rate.Limiter)
-	limitersMutex  sync.Mutex
-	jobQueue       = make(chan cdb.Event, 160_000) // buffered notification queue
-	apiEventQ      = make(chan cdb.Event, 160_000) // API create requests; DB-only work
-	internalQ      = make(chan cdb.Event, 160_000) // other internal DB-only work
-	externalQ      = make(chan cdb.Event, 160_000) // buffered larger; JS+DB work
+	clientLimiters    = make(map[string]*rate.Limiter)
+	clientLimiterSeen = make(map[string]time.Time)
+	limitersMutex     sync.Mutex
+	jobQueue          = make(chan cdb.Event, 160_000) // buffered notification queue
+	apiEventQ         = make(chan cdb.Event, 160_000) // API create requests; DB-only work
+	internalQ         = make(chan cdb.Event, 160_000) // other internal DB-only work
+	externalQ         = make(chan cdb.Event, 160_000) // buffered larger; JS+DB work
 
 	mainInstance = []string{"crowler-events", "crowler-events-0"}
 	eventsWSHub  *ws.Hub
@@ -245,7 +247,8 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr: addr,
+		Addr:    addr,
+		Handler: cmn.SensitivePathMiddleware(http.DefaultServeMux),
 
 		// ReadHeaderTimeout is the amount of time allowed to read
 		// request headers. The connection's read deadline is reset
@@ -568,8 +571,12 @@ func initAll(configFile *string, config *cfg.Config, lmt **rate.Limiter) error {
 	if err != nil {
 		bl = 10
 	}
+	limitersMutex.Lock()
 	lmtRL = rl
 	lmtBL = bl
+	clientLimiters = make(map[string]*rate.Limiter)
+	clientLimiterSeen = make(map[string]time.Time)
+	limitersMutex.Unlock()
 	*lmt = rate.NewLimiter(rate.Limit(rl), bl)
 
 	// Reload Plugins
@@ -637,8 +644,8 @@ func initAPIv1() {
 	tagsDocs := []string{"Documentation"}
 
 	// Health check
-	healthCheckWithMiddlewares := withAll(http.HandlerFunc(healthCheckHandler))
-	readyCheckWithMiddlewares := withAll(http.HandlerFunc(readyCheckHandler))
+	healthCheckWithMiddlewares := withRoute(http.HandlerFunc(healthCheckHandler), []string{http.MethodGet})
+	readyCheckWithMiddlewares := withRoute(http.HandlerFunc(readyCheckHandler), []string{http.MethodGet})
 
 	http.Handle("/v1/health", healthCheckWithMiddlewares)
 	http.Handle("/v1/health/", healthCheckWithMiddlewares)
@@ -649,16 +656,16 @@ func initAPIv1() {
 	cmn.RegisterAPIRoute("/v1/ready", []string{"GET"}, "Readiness check endpoint", tagsHealth, false, false, 200, nil, nil, nil)
 
 	// Events API endpoints
-	createEventWithMiddlewares := withAll(http.HandlerFunc(createEventHandler))
-	scheduleEventWithMiddlewares := withAll(http.HandlerFunc(scheduleEventHandler))
-	checkEventWithMiddlewares := withAll(http.HandlerFunc(checkEventHandler))
-	updateEventWithMiddlewares := withAll(http.HandlerFunc(updateEventHandler))
-	removeEventWithMiddlewares := withAll(http.HandlerFunc(removeEventHandler))
-	removeEventsBeforeWithMiddlewares := withAll(http.HandlerFunc(removeEventsBeforeHandler))
-	listEventsWithMiddlewares := withAll(http.HandlerFunc(listEventsHandler))
+	createEventWithMiddlewares := withRoute(http.HandlerFunc(createEventHandler), []string{http.MethodPost}, "events:*")
+	scheduleEventWithMiddlewares := withRoute(http.HandlerFunc(scheduleEventHandler), []string{http.MethodPost}, "events:*")
+	checkEventWithMiddlewares := withRoute(http.HandlerFunc(checkEventHandler), []string{http.MethodGet}, "events:*")
+	updateEventWithMiddlewares := withRoute(http.HandlerFunc(updateEventHandler), []string{http.MethodPost}, "events:*")
+	removeEventWithMiddlewares := withRoute(http.HandlerFunc(removeEventHandler), []string{http.MethodGet, http.MethodPost}, "events:*")
+	removeEventsBeforeWithMiddlewares := withRoute(http.HandlerFunc(removeEventsBeforeHandler), []string{http.MethodGet, http.MethodPost}, "events:*")
+	listEventsWithMiddlewares := withRoute(http.HandlerFunc(listEventsHandler), []string{http.MethodGet}, "events:*")
 
 	eventsWSHub = ws.NewHub("events", ws.Config(config.Events.WebSocket))
-	http.Handle("/v1/event/ws", withAll(http.HandlerFunc(eventsWSHub.Handler)))
+	http.Handle("/v1/event/ws", withRoute(http.HandlerFunc(eventsWSHub.Handler), []string{http.MethodGet}, "events:*"))
 	cmn.RegisterAPIRoute("/v1/event/ws", []string{"GET"}, "WebSocket live event updates endpoint", tagsNone, false, false, 101, nil, nil, nil)
 
 	baseAPI := "/v1/event/"
@@ -676,24 +683,24 @@ func initAPIv1() {
 	cmn.RegisterAPIRoute(baseAPI+"update", []string{"POST"}, "Update an existing event by its ID", tagsNone, false, false, 204, cdb.Event{}, nil, EventUpdateResponse{})
 
 	http.Handle(baseAPI+"remove", removeEventWithMiddlewares)
-	cmn.RegisterAPIRoute(baseAPI+"remove", []string{"GET"}, "Remove an event by its ID", tagsNone, false, false, 204, nil, APIEventREquest{}, EventUpdateResponse{})
+	cmn.RegisterAPIRoute(baseAPI+"remove", []string{"GET", "POST"}, "Remove an event by its ID (POST preferred; GET deprecated)", tagsNone, false, false, 204, nil, APIEventREquest{}, EventUpdateResponse{})
 
 	http.Handle(baseAPI+"remove_before", removeEventsBeforeWithMiddlewares)
-	cmn.RegisterAPIRoute(baseAPI+"remove_before", []string{"GET"}, "Remove events before a certain timestamp", tagsNone, false, false, 204, nil, APIRemoveBeforeRequest{}, EventResponse{})
+	cmn.RegisterAPIRoute(baseAPI+"remove_before", []string{"GET", "POST"}, "Remove events before a certain timestamp (POST preferred; GET deprecated)", tagsNone, false, false, 204, nil, APIRemoveBeforeRequest{}, EventResponse{})
 
 	http.Handle(baseAPI+"list", listEventsWithMiddlewares)
-	cmn.RegisterAPIRoute(baseAPI+"list", []string{"GET"}, "List all events", tagsNone, false, false, 200, nil, nil, []cdb.Event{})
+	cmn.RegisterAPIRoute(baseAPI+"list", []string{"GET"}, "List events with bounded pagination", tagsNone, false, false, 200, nil, eventListQuery{}, []cdb.Event{})
 
 	// Authenticated user-triggered manual agent execution. Only agents with a
 	// manual trigger and the events operator scope are eligible.
-	http.Handle("/v1/agent/run", withAll(http.HandlerFunc(agentRunHandler)))
+	http.Handle("/v1/agent/run", withRoute(http.HandlerFunc(agentRunHandler), []string{http.MethodPost}, "events:*", "events:agent:run"))
 	cmn.RegisterAPIRoute("/v1/agent/run", []string{"POST"}, "Run a registered manual agent as the authenticated operator", tagsNone, true, false, 200, agentRunRequest{}, nil, agentRunResponse{})
 
 	// Handle uploads
 
-	uploadRulesetHandlerWithMiddlewares := withAll(http.HandlerFunc(uploadRulesetHandler))
-	uploadPluginHandlerWithMiddlewares := withAll(http.HandlerFunc(uploadPluginHandler))
-	uploadAgentHandlerWithMiddlewares := withAll(http.HandlerFunc(uploadAgentHandler))
+	uploadRulesetHandlerWithMiddlewares := withRoute(http.HandlerFunc(uploadRulesetHandler), []string{http.MethodPost}, "events:*")
+	uploadPluginHandlerWithMiddlewares := withRoute(http.HandlerFunc(uploadPluginHandler), []string{http.MethodPost}, "events:*")
+	uploadAgentHandlerWithMiddlewares := withRoute(http.HandlerFunc(uploadAgentHandler), []string{http.MethodPost}, "events:*")
 
 	baseAPI = "/v1/upload/"
 
@@ -708,16 +715,21 @@ func initAPIv1() {
 
 	if config.Events.EnableAPIDocs {
 		// OpenAPI spec endpoint
-		http.Handle("/v1/openapi.json", withAll(http.HandlerFunc(openapiHandler)))
+		http.Handle("/v1/openapi.json", withRoute(http.HandlerFunc(openapiHandler), []string{http.MethodGet}))
 		cmn.RegisterAPIRoute("/v1/openapi.json", []string{"GET"}, "OpenAPI 3.0.3 specification (generated at runtime)", tagsDocs, false, false, 200, nil, nil, nil)
 
 		// Finally the docs endpoint
-		http.Handle("/v1/docs", withAll(http.HandlerFunc(openapiHandler)))
+		http.Handle("/v1/docs", withRoute(http.HandlerFunc(openapiHandler), []string{http.MethodGet}))
 		cmn.RegisterAPIRoute("/v1/docs", []string{"GET"}, "API documentation and available endpoints", tagsDocs, false, false, 200, nil, nil, nil)
 	}
 }
 
-func docsHandler(w http.ResponseWriter, _ *http.Request) {
+func docsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	handleErrorAndRespond(
 		w,
 		nil,
@@ -732,7 +744,12 @@ func docsHandler(w http.ResponseWriter, _ *http.Request) {
 	)
 }
 
-func openapiHandler(w http.ResponseWriter, _ *http.Request) {
+func openapiHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	routes := cmn.GetAPIRoutes()
 
 	serverURL := ""
@@ -796,28 +813,156 @@ func openapiHandler(w http.ResponseWriter, _ *http.Request) {
 	handleErrorAndRespond(w, nil, spec, "", http.StatusInternalServerError, http.StatusOK)
 }
 
+const (
+	maxTrackedClientLimiters = 4096
+	clientLimiterIdleTTL     = 15 * time.Minute
+)
+
 // RateLimitMiddleware is a middleware for rate limiting
 func getLimiter(ip string) *rate.Limiter {
 	limitersMutex.Lock()
 	defer limitersMutex.Unlock()
-	limiter, exists := clientLimiters[ip]
-	if !exists {
-		limiter = rate.NewLimiter(rate.Limit(lmtRL), lmtBL)
-		clientLimiters[ip] = limiter
+	now := time.Now()
+	if lmtBL <= 0 {
+		lmtBL = 10
 	}
+	if lmtRL <= 0 {
+		lmtRL = 10
+	}
+	if clientLimiters == nil {
+		clientLimiters = make(map[string]*rate.Limiter)
+	}
+	if clientLimiterSeen == nil {
+		clientLimiterSeen = make(map[string]time.Time)
+	}
+	if limiter, exists := clientLimiters[ip]; exists {
+		clientLimiterSeen[ip] = now
+		return limiter
+	}
+	if len(clientLimiters) >= maxTrackedClientLimiters {
+		pruneClientLimitersLocked(now)
+	}
+	if len(clientLimiters) >= maxTrackedClientLimiters {
+		var oldestIP string
+		var oldest time.Time
+		for candidate, seen := range clientLimiterSeen {
+			if oldestIP == "" || seen.Before(oldest) {
+				oldestIP = candidate
+				oldest = seen
+			}
+		}
+		if oldestIP == "" {
+			for candidate := range clientLimiters {
+				oldestIP = candidate
+				break
+			}
+		}
+		if oldestIP != "" {
+			delete(clientLimiters, oldestIP)
+			delete(clientLimiterSeen, oldestIP)
+		}
+	}
+	limiter := rate.NewLimiter(rate.Limit(lmtRL), lmtBL)
+	clientLimiters[ip] = limiter
+	clientLimiterSeen[ip] = now
 	return limiter
 }
 
+func pruneClientLimitersLocked(now time.Time) {
+	for ip := range clientLimiters {
+		seen, ok := clientLimiterSeen[ip]
+		if !ok || now.Sub(seen) > clientLimiterIdleTTL {
+			delete(clientLimiters, ip)
+			delete(clientLimiterSeen, ip)
+		}
+	}
+	for ip := range clientLimiterSeen {
+		if _, ok := clientLimiters[ip]; !ok {
+			delete(clientLimiterSeen, ip)
+		}
+	}
+}
+
 func withAll(m http.Handler) http.Handler {
-	return RecoverMiddleware(
-		SecurityHeadersMiddleware(
-			KeepAliveHeadersMiddleware(
-				RateLimitMiddleware(
-					auth.Middleware(config.Events.Auth, dbHandler)(CORSHeadersMiddleware(m)),
-				),
-			),
-		),
-	)
+	return withRoute(m, nil)
+}
+
+func methodAllowedMiddleware(next http.Handler, methods ...string) http.Handler {
+	if len(methods) == 0 {
+		return next
+	}
+	allowed := make(map[string]bool, len(methods))
+	for _, method := range methods {
+		allowed[strings.ToUpper(strings.TrimSpace(method))] = true
+	}
+	allowHeader := strings.Join(methods, ", ")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowed[strings.ToUpper(r.Method)] {
+			w.Header().Set("Allow", allowHeader)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func eventScopeMatches(got, need string) bool {
+	if got == need || got == "*" {
+		return true
+	}
+	if strings.HasSuffix(got, "*") {
+		return strings.HasPrefix(need, strings.TrimSuffix(got, "*"))
+	}
+	return false
+}
+
+func requireEventScopes(next http.Handler, scopes ...string) http.Handler {
+	if len(scopes) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !auth.Enabled(config.Events.Auth) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		id, ok := auth.FromContext(r.Context())
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		allowed := false
+		for _, got := range id.Scopes {
+			for _, need := range scopes {
+				if eventScopeMatches(strings.TrimSpace(got), need) {
+					allowed = true
+					break
+				}
+			}
+			if allowed {
+				break
+			}
+		}
+		if !allowed {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func withRoute(m http.Handler, methods []string, scopes ...string) http.Handler {
+	h := m
+	if len(scopes) > 0 {
+		h = requireEventScopes(h, scopes...)
+	}
+	h = auth.Middleware(config.Events.Auth, dbHandler)(h)
+	h = RateLimitMiddleware(h)
+	h = methodAllowedMiddleware(h, methods...)
+	h = CORSHeadersMiddleware(h)
+	h = KeepAliveHeadersMiddleware(h)
+	h = SecurityHeadersMiddleware(h)
+	h = RecoverMiddleware(h)
+	return cmn.SensitivePathMiddleware(h)
 }
 
 // RecoverMiddleware captures panics from handlers and returns 500 instead of crashing the process.
@@ -837,7 +982,10 @@ func RecoverMiddleware(next http.Handler) http.Handler {
 // RateLimitMiddleware is a middleware for rate limiting
 func RateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+		ip := r.RemoteAddr
+		if host, _, err := net.SplitHostPort(ip); err == nil {
+			ip = host
+		}
 		if !getLimiter(ip).Allow() {
 			http.Error(w, errTooManyRequests, http.StatusTooManyRequests)
 			return
@@ -872,15 +1020,23 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 }
 
 // CORSHeadersMiddleware applies the Events service CORS policy from configuration.
+// The policy is read per request so configuration reloads take effect.
 func CORSHeadersMiddleware(next http.Handler) http.Handler {
-	cors := config.Events.CORS
-	return cmn.CORSHeadersMiddleware(cmn.CORSOptions{
-		Enabled:        cors.Enabled,
-		AllowedOrigins: cors.AllowedOrigins,
-	})(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cors := config.Events.CORS
+		cmn.CORSHeadersMiddleware(cmn.CORSOptions{
+			Enabled:        cors.Enabled,
+			AllowedOrigins: cors.AllowedOrigins,
+		})(next).ServeHTTP(w, r)
+	})
 }
 
-func healthCheckHandler(w http.ResponseWriter, _ *http.Request) {
+func healthCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	// Create a JSON document with the health status
 	healthStatus := HealthCheck{
 		Status: "OK",
@@ -890,7 +1046,12 @@ func healthCheckHandler(w http.ResponseWriter, _ *http.Request) {
 	handleErrorAndRespond(w, nil, healthStatus, "Error in health Check: ", http.StatusInternalServerError, http.StatusOK)
 }
 
-func readyCheckHandler(w http.ResponseWriter, _ *http.Request) {
+func readyCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	sysReadyMtx.RLock()
 	defer sysReadyMtx.RUnlock()
 
@@ -945,18 +1106,31 @@ func createEventHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
 		return
 	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
 
 	var event cdb.Event
-	if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
-		http.Error(w, "Invalid body", http.StatusBadRequest)
+	if err := decodeEventJSONBody(w, r, &event); err != nil {
+		status := eventBodyErrorStatus(err)
+		if status == http.StatusRequestEntityTooLarge {
+			http.Error(w, "Request body too large", status)
+		} else {
+			http.Error(w, "Invalid body", status)
+		}
+		return
+	}
+	event.Type = strings.TrimSpace(event.Type)
+	if strings.TrimSpace(event.Type) == "" || len(event.Type) > 128 {
+		http.Error(w, "Missing event_type", http.StatusBadRequest)
+		return
+	}
+	if !authorizeEventControlWrite(r, event.Type, event.Action) {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	if err := validateEmailLifecycleEvent(event); err != nil {
 		http.Error(w, "Invalid event payload", http.StatusBadRequest)
-		return
-	}
-	if strings.TrimSpace(event.Type) == "" {
-		http.Error(w, "Missing event_type", http.StatusBadRequest)
 		return
 	}
 	if !apiEventsAccepting.Load() {
@@ -1002,20 +1176,38 @@ type EventScheduleResponse struct {
 
 func scheduleEventHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireEventScopeRequest(w, r, "events:*") {
 		return
 	}
 
 	var req ScheduleEventRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if err := decodeEventJSONBody(w, r, &req); err != nil {
+		http.Error(w, "Invalid request body", eventBodyErrorStatus(err))
 		return
 	}
-
 	if strings.TrimSpace(req.ScheduleAt) == "" {
 		http.Error(w, "Missing schedule_at", http.StatusBadRequest)
 		return
 	}
+	req.Event.Type = strings.TrimSpace(req.Event.Type)
+	if req.Event.Type == "" || len(req.Event.Type) > 128 {
+		http.Error(w, "Missing event_type", http.StatusBadRequest)
+		return
+	}
+	if !authorizeEventControlWrite(r, req.Event.Type, req.Event.Action) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := validateEmailLifecycleEvent(req.Event); err != nil {
+		http.Error(w, "Invalid event payload", http.StatusBadRequest)
+		return
+	}
+	// Scheduled API events never carry internal control actions.
+	req.Event.Action = ""
 
 	// Generate deterministic ID now
 	req.Event.ID = cdb.GenerateEventUID(req.Event)
@@ -1065,19 +1257,34 @@ type eventStatusQuery struct {
 }
 
 func removeEventHandler(w http.ResponseWriter, r *http.Request) {
-	eventID := r.URL.Query().Get("event_id")
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Deprecation", "true")
+		w.Header().Set("Warning", `299 - "GET mutation is deprecated; use POST"`)
+	}
+	eventID := eventRequestParameter(r, "event_id")
 	if eventID == "" {
 		handleErrorAndRespond(w, errors.New("No event ID"), nil, "Missing event_id parameter: ", http.StatusBadRequest, http.StatusOK)
 		return
 	}
 
-	_, err := dbHandler.Exec(`DELETE FROM Events WHERE event_sha256 = $1`, eventID)
+	result, err := dbHandler.Exec(`DELETE FROM Events WHERE event_sha256 = $1`, eventID)
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Failed to remove event: ", http.StatusInternalServerError, http.StatusOK)
 		return
 	}
+	if affected, affErr := result.RowsAffected(); affErr == nil && affected == 0 {
+		handleErrorAndRespond(w, errors.New("event not found"), nil, "Event not found", http.StatusNotFound, http.StatusOK)
+		return
+	}
 
-	//response := map[string]string{"message": "Event removed successfully"}
 	response := EventResponse{
 		ID:  eventID,
 		Msg: "Event removed successfully",
@@ -1090,7 +1297,19 @@ type APIRemoveBeforeRequest struct {
 }
 
 func removeEventsBeforeHandler(w http.ResponseWriter, r *http.Request) {
-	before := r.URL.Query().Get("timestamp")
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Deprecation", "true")
+		w.Header().Set("Warning", `299 - "GET mutation is deprecated; use POST"`)
+	}
+	before := eventRequestParameter(r, "timestamp")
 	if before == "" {
 		handleErrorAndRespond(w, errors.New("No 'timestamp' parameter"), nil, "Missing 'timestamp' parameter: ", http.StatusBadRequest, http.StatusOK)
 		return
@@ -1130,15 +1349,28 @@ func removeEventsBeforeHandler(w http.ResponseWriter, r *http.Request) {
 	handleErrorAndRespond(w, nil, response, "Error removing events: ", http.StatusInternalServerError, http.StatusOK)
 }
 
-func listEventsHandler(w http.ResponseWriter, _ *http.Request) {
-	rows, err := dbHandler.ExecuteQuery(`SELECT event_sha256, created_at, last_updated_at, source_id, event_type, event_severity, event_timestamp, details FROM Events`)
+func listEventsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
+	limit, offset, err := parseEventListPagination(r)
+	if err != nil {
+		handleErrorAndRespond(w, err, nil, "Invalid pagination", http.StatusBadRequest, http.StatusOK)
+		return
+	}
+	rows, err := dbHandler.ExecuteQuery(`SELECT event_sha256, created_at, last_updated_at, source_id, event_type, event_severity, event_timestamp, details FROM Events ORDER BY event_timestamp DESC, event_sha256 ASC LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Failed to retrieve events: ", http.StatusInternalServerError, http.StatusOK)
 		return
 	}
 	defer rows.Close() //nolint:errcheck // We can't check returned error when using defer
 
-	var events []cdb.Event
+	events := make([]cdb.Event, 0, limit)
 	for rows.Next() {
 		var event cdb.Event
 		var details string
@@ -1149,7 +1381,6 @@ func listEventsHandler(w http.ResponseWriter, _ *http.Request) {
 			return
 		}
 
-		// Convert JSON details string back to map
 		event.Details = cmn.ConvertStringToMap(details)
 		events = append(events, event)
 	}
@@ -1163,6 +1394,14 @@ func listEventsHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 func checkEventHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
 	eventID := r.URL.Query().Get("event_id")
 	if eventID == "" {
 		handleErrorAndRespond(w, errors.New("No event ID"), nil, "Missing event_id parameter: ", http.StatusBadRequest, http.StatusOK)
@@ -1207,28 +1446,53 @@ type EventUpdateResponse struct {
 }
 
 func updateEventHandler(w http.ResponseWriter, r *http.Request) {
-	eventID := r.URL.Query().Get("event_id")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
+	eventID := eventRequestParameter(r, "event_id")
 	if eventID == "" {
 		handleErrorAndRespond(w, errors.New("Missing event_id parameter"), nil, "Invalid request: ", http.StatusBadRequest, http.StatusOK)
 		return
 	}
 
-	// Update the event details
 	var event cdb.Event
-	err := json.NewDecoder(r.Body).Decode(&event)
-	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Invalid request body: ", http.StatusBadRequest, http.StatusOK)
+	if err := decodeEventJSONBody(w, r, &event); err != nil {
+		handleErrorAndRespond(w, err, nil, "Invalid request body", eventBodyErrorStatus(err), http.StatusOK)
+		return
+	}
+	event.Type = strings.TrimSpace(event.Type)
+	if event.Type == "" || len(event.Type) > 128 {
+		handleErrorAndRespond(w, errors.New("event_type is required"), nil, "Invalid request body", http.StatusBadRequest, http.StatusOK)
+		return
+	}
+	if !authorizeEventControlWrite(r, event.Type, event.Action) {
+		handleErrorAndRespond(w, errors.New("forbidden"), nil, "Forbidden", http.StatusForbidden, http.StatusOK)
+		return
+	}
+	if err := validateEmailLifecycleEvent(event); err != nil {
+		handleErrorAndRespond(w, err, nil, "Invalid event payload", http.StatusBadRequest, http.StatusOK)
 		return
 	}
 
-	_, err = dbHandler.Exec(`UPDATE Events SET event_type = $1, event_severity = $2, event_timestamp = $3, details = $4 WHERE event_sha256 = $5`, event.Type, event.Severity, event.Timestamp, cmn.ConvertMapToString(event.Details), eventID)
+	result, err := dbHandler.Exec(`UPDATE Events SET event_type = $1, event_severity = $2, event_timestamp = $3, details = $4 WHERE event_sha256 = $5`, event.Type, event.Severity, event.Timestamp, cmn.ConvertMapToString(event.Details), eventID)
+	if err == nil {
+		if affected, affErr := result.RowsAffected(); affErr == nil && affected == 0 {
+			handleErrorAndRespond(w, errors.New("event not found"), nil, "Event not found", http.StatusNotFound, http.StatusOK)
+			return
+		}
+	}
 
 	response := EventUpdateResponse{
 		ID:      eventID,
 		Message: "Event updated successfully",
 	}
 
-	handleErrorAndRespond(w, err, response, "Error listing events: ", http.StatusInternalServerError, http.StatusOK)
+	handleErrorAndRespond(w, err, response, "Error updating event: ", http.StatusInternalServerError, http.StatusOK)
 }
 
 // Handle the notification received
@@ -1969,56 +2233,140 @@ func escapeJSON(input string) string {
 }
 
 // Handler to upload a ruleset
+var announceRulesetUpload = func(event cdb.Event) error {
+	if dbHandler == nil {
+		return fmt.Errorf("database handler unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := cdb.CreateEvent(ctx, &dbHandler, event)
+	return err
+}
+
+var announcePluginUpload = func(event cdb.Event) error {
+	if dbHandler == nil {
+		return fmt.Errorf("database handler unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := cdb.CreateEvent(ctx, &dbHandler, event)
+	return err
+}
+
+func resolveRulesetSchemaPath() string {
+	candidates := []string{}
+	if config.RulesetsSchemaPath != "" {
+		candidates = append(candidates, config.RulesetsSchemaPath)
+	}
+	candidates = append(candidates, "./schemas/crowler-ruleset-schema.json", "../schemas/crowler-ruleset-schema.json",
+		"../../schemas/crowler-ruleset-schema.json", "../../../schemas/crowler-ruleset-schema.json")
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return "./schemas/crowler-ruleset-schema.json"
+}
+
+var (
+	rulesetValidationMu             sync.Mutex
+	rulesetSchemaCache              *jsonschema.Schema
+	rulesetSchemaCacheKey           string
+	errRulesetValidationUnavailable = errors.New("ruleset validation unavailable")
+)
+
+func validateRuleset(data []byte, fileType string) error {
+	// qri/jsonschema uses shared schema-registry state during loading and
+	// validation. Serialize both operations and cache the immutable schema so
+	// concurrent uploads cannot race or repeatedly parse the schema document.
+	rulesetValidationMu.Lock()
+	defer rulesetValidationMu.Unlock()
+	schemaPath := resolveRulesetSchemaPath()
+	if rulesetSchemaCache == nil || rulesetSchemaCacheKey != schemaPath {
+		schema, err := rset.LoadSchema(schemaPath)
+		if err != nil {
+			return errRulesetValidationUnavailable
+		}
+		rulesetSchemaCache = schema
+		rulesetSchemaCacheKey = schemaPath
+	}
+	return rset.ValidateRulesetConfig(rulesetSchemaCache, data, fileType, rset.RulesetValidationStrict)
+}
+
+func uploadErrorMessage(w http.ResponseWriter, status int, message string) {
+	handleErrorAndRespond(w, errors.New(message), nil, message, status, http.StatusOK)
+}
+
 func uploadRulesetHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		w.Header().Set("Allow", http.MethodPost)
+		uploadErrorMessage(w, http.StatusMethodNotAllowed, "Invalid request method")
 		return
 	}
-
-	file, header, err := r.FormFile("ruleset")
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
+	filename, data, err := readMultipartUpload(w, r, "ruleset", maxRulesetUploadBytes)
 	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to read file", http.StatusBadRequest, http.StatusOK)
+		if errors.Is(err, errUploadBodyTooLarge) {
+			uploadErrorMessage(w, http.StatusRequestEntityTooLarge, "Ruleset exceeds size limit")
+			return
+		}
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Ruleset upload rejected: %v", err)
+		uploadErrorMessage(w, http.StatusBadRequest, "Failed to read file")
 		return
 	}
-	defer file.Close() //nolint:errcheck // Don't lint for error not checked, this is a defer statement
-
-	// Check if header.Filename is empty, or if it has weird and insecure paths
-	if header.Filename == "" || strings.Contains(header.Filename, "/") || strings.Contains(header.Filename, "\\") {
-		handleErrorAndRespond(w, errors.New("Invalid filename"), nil, "Invalid filename", http.StatusBadRequest, http.StatusOK)
-		return
-	}
-
-	filename := filepath.Join("./rulesets", header.Filename)
-	data, err := io.ReadAll(file)
+	fileType, err := sanitizeRulesetUploadName(filename)
 	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to read file", http.StatusInternalServerError, http.StatusOK)
+		if strings.Contains(err.Error(), "extension") {
+			uploadErrorMessage(w, http.StatusUnsupportedMediaType, "Ruleset must use .yaml, .yml, or .json")
+		} else {
+			uploadErrorMessage(w, http.StatusBadRequest, "Invalid filename")
+		}
+		return
+	}
+	if err := validateRuleset(data, fileType); err != nil {
+		if errors.Is(err, errRulesetValidationUnavailable) {
+			cmn.DebugMsg(cmn.DbgLvlError, "Ruleset validation schema is unavailable")
+			uploadErrorMessage(w, http.StatusInternalServerError, "Ruleset validation unavailable")
+			return
+		}
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Ruleset %s upload rejected by validation", filename)
+		uploadErrorMessage(w, http.StatusBadRequest, "Invalid ruleset")
 		return
 	}
 
-	if err := validateRuleset(data); err != nil {
-		handleErrorAndRespond(w, err, nil, "Invalid ruleset", http.StatusBadRequest, http.StatusOK)
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	destination, err := installUploadFile(rulesetsUploadDir, filename, data)
+	if err != nil {
+		switch {
+		case errors.Is(err, errUploadCollision):
+			uploadErrorMessage(w, http.StatusConflict, "Ruleset already exists")
+		case errors.Is(err, errUploadUnsafePath):
+			uploadErrorMessage(w, http.StatusBadRequest, "Invalid upload destination")
+		default:
+			cmn.DebugMsg(cmn.DbgLvlError, "Ruleset %s save failed: %v", filename, err)
+			uploadErrorMessage(w, http.StatusInternalServerError, "Failed to save file")
+		}
 		return
 	}
 
-	if err := os.WriteFile(filename, data, 0644); err != nil { //nolint:gosec // The path here is handled by the service not an end-user
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
-		return
-	}
-
-	// Generate and broadcast event with file content in details
 	event := cdb.Event{
 		Type:      "new_ruleset",
 		ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 		Details: map[string]interface{}{
-			"filename": header.Filename,
+			"filename": filepath.Base(destination),
 			"type":     "ruleset",
-			"content":  escapeJSON(string(data)),
 		},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := cdb.CreateEvent(ctx, &dbHandler, event); err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to create event", http.StatusInternalServerError, http.StatusOK)
+	if err := announceRulesetUpload(event); err != nil {
+		_ = os.Remove(destination) // #nosec G703 -- destination is a validated upload path under rulesetsUploadDir
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Ruleset %s rolled back after event failure: %v", filename, err)
+		uploadErrorMessage(w, http.StatusInternalServerError, "Failed to create event")
 		return
 	}
 
@@ -2026,73 +2374,83 @@ func uploadRulesetHandler(w http.ResponseWriter, r *http.Request) {
 		OpCode:  201,
 		Message: "Ruleset uploaded and event created successfully",
 	}
-
 	handleErrorAndRespond(w, nil, response, "", http.StatusInternalServerError, http.StatusCreated)
-}
-
-func validateRuleset(data []byte) error {
-	var ruleset map[string]interface{}
-	if err := yaml.Unmarshal(data, &ruleset); err != nil {
-		return err
-	}
-	// Validate against schema if necessary
-	return nil
 }
 
 // Handler to upload a plugin
 func uploadPluginHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
+		w.Header().Set("Allow", http.MethodPost)
+		uploadErrorMessage(w, http.StatusMethodNotAllowed, "Invalid request method")
 		return
 	}
-
-	file, header, err := r.FormFile("plugin")
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
+	filename, data, err := readMultipartUpload(w, r, "plugin", maxPluginUploadBytes)
 	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to read file", http.StatusBadRequest, http.StatusOK)
+		if errors.Is(err, errUploadBodyTooLarge) {
+			uploadErrorMessage(w, http.StatusRequestEntityTooLarge, "Plugin exceeds size limit")
+			return
+		}
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Plugin upload rejected: %v", err)
+		uploadErrorMessage(w, http.StatusBadRequest, "Failed to read file")
 		return
 	}
-	defer file.Close() //nolint:errcheck // Don't lint for error not checked, this is a defer statement
-
-	// Check if header.Filename is empty, or if it has weird and insecure paths
-	if header.Filename == "" || strings.Contains(header.Filename, "/") || strings.Contains(header.Filename, "\\") {
-		handleErrorAndRespond(w, errors.New("Invalid filename"), nil, "Invalid filename", http.StatusBadRequest, http.StatusOK)
+	if _, err := sanitizePluginUploadName(filename); err != nil {
+		if strings.Contains(err.Error(), "extension") {
+			uploadErrorMessage(w, http.StatusUnsupportedMediaType, "Plugin must use the .js extension")
+		} else {
+			uploadErrorMessage(w, http.StatusBadRequest, "Invalid filename")
+		}
 		return
 	}
-
-	filename := filepath.Join("./plugins", header.Filename)
-	data, err := io.ReadAll(file)
-	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to read file", http.StatusInternalServerError, http.StatusOK)
-		return
-	}
-
-	if err := os.WriteFile(filename, data, 0644); err != nil { //nolint:gosec // The path here is handled by the service not an end-user
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
-		return
-	}
-
-	// convert data to a string
 	plgSrc := string(data)
-	// convert plgSrc to a plugin
+	if err := plg.ValidatePluginScript(plgSrc); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Plugin %s upload rejected by validation", filename)
+		uploadErrorMessage(w, http.StatusBadRequest, "Invalid plugin")
+		return
+	}
 	plgObj := plg.NewJSPlugin(plgSrc)
 
-	// Optionally validate plugin syntax or structure
-	PluginRegister.Register(header.Filename, *plgObj)
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	if PluginRegister == nil {
+		uploadErrorMessage(w, http.StatusServiceUnavailable, "Plugin registry unavailable")
+		return
+	}
+	if _, exists := PluginRegister.GetPlugin(filename); exists {
+		uploadErrorMessage(w, http.StatusConflict, "Plugin already exists")
+		return
+	}
+	destination, err := installUploadFile(pluginsUploadDir, filename, data)
+	if err != nil {
+		switch {
+		case errors.Is(err, errUploadCollision):
+			uploadErrorMessage(w, http.StatusConflict, "Plugin already exists")
+		case errors.Is(err, errUploadUnsafePath):
+			uploadErrorMessage(w, http.StatusBadRequest, "Invalid upload destination")
+		default:
+			cmn.DebugMsg(cmn.DbgLvlError, "Plugin %s save failed: %v", filename, err)
+			uploadErrorMessage(w, http.StatusInternalServerError, "Failed to save file")
+		}
+		return
+	}
+	PluginRegister.Register(filename, *plgObj)
 
-	// Generate and broadcast event with file content in details
 	event := cdb.Event{
 		Type:      "new_plugin",
 		ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 		Details: map[string]interface{}{
-			"filename": header.Filename,
+			"filename": filepath.Base(destination),
 			"type":     "plugin",
-			"content":  escapeJSON(string(data)),
 		},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := cdb.CreateEvent(ctx, &dbHandler, event); err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to create event", http.StatusInternalServerError, http.StatusOK)
+	if err := announcePluginUpload(event); err != nil {
+		PluginRegister.Remove(filename)
+		_ = os.Remove(destination) // #nosec G703 -- destination is a validated upload path under pluginsUploadDir
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Plugin %s rolled back after event failure: %v", filename, err)
+		uploadErrorMessage(w, http.StatusInternalServerError, "Failed to create event")
 		return
 	}
 
@@ -2100,7 +2458,6 @@ func uploadPluginHandler(w http.ResponseWriter, r *http.Request) {
 		OpCode:  201,
 		Message: "Plugin uploaded and event created successfully",
 	}
-
 	handleErrorAndRespond(w, nil, response, "", http.StatusInternalServerError, http.StatusCreated)
 }
 
@@ -2148,12 +2505,20 @@ func allowedAgentUploadExt(name string) (string, bool) {
 // the handler must not trust that), never . or .., and must carry a
 // loader-visible extension. It returns the file type for validation.
 func sanitizeAgentUploadName(name string) (string, error) {
-	if strings.TrimSpace(name) == "" || name == "." || name == ".." {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || len(name) > maxUploadFilenameLen ||
+		strings.HasPrefix(name, ".") || strings.Contains(name, "..") {
 		return "", fmt.Errorf("invalid filename")
 	}
 	if filepath.Base(name) != name ||
-		strings.Contains(name, "/") || strings.Contains(name, "\\") {
+		strings.Contains(name, "/") || strings.Contains(name, "\\") ||
+		strings.ContainsRune(name, '\x00') {
 		return "", fmt.Errorf("invalid filename")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("invalid filename")
+		}
 	}
 	fileType, ok := allowedAgentUploadExt(name)
 	if !ok {
@@ -2168,11 +2533,14 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 		handleErrorAndRespond(w, errors.New("Invalid request method"), nil, "Invalid request method", http.StatusMethodNotAllowed, http.StatusOK)
 		return
 	}
+	if !requireEventScopeRequest(w, r, "events:*") {
+		return
+	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxAgentUploadBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxAgentUploadBytes+uploadMultipartSlack)
 	file, header, err := r.FormFile("agent")
 	if err != nil {
-		if strings.Contains(err.Error(), "request body too large") {
+		if isUploadTooLarge(err) {
 			handleErrorAndRespond(w, err, nil, "Agent manifest exceeds size limit", http.StatusRequestEntityTooLarge, http.StatusOK)
 		} else {
 			handleErrorAndRespond(w, err, nil, "Failed to read file", http.StatusBadRequest, http.StatusOK)
@@ -2214,7 +2582,7 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 	// Always-strict validation, with the live registry so cross-agent
 	// Decision targets resolve exactly as they will at runtime.
 	if err := agt.ValidateAgentConfig([]byte(interpolated), fileType, agt.ValidationModeStrict, agt.AgentsRegistry.Registry()); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s rejected by strict validation: %v", header.Filename, err)
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s rejected by strict validation", header.Filename)
 		handleErrorAndRespond(w, err, nil, "Invalid agent configuration", http.StatusBadRequest, http.StatusOK)
 		return
 	}
@@ -2224,12 +2592,13 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 	// a client error: reject before anything is written.
 	agentConfig := agt.NewJobConfig()
 	if err := yaml.Unmarshal([]byte(interpolated), agentConfig); err != nil {
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s could not be parsed", header.Filename)
 		handleErrorAndRespond(w, err, nil, "Failed to parse agent configuration", http.StatusBadRequest, http.StatusOK)
 		return
 	}
 	def, err := agentConfig.NormalizeToAgentDefinition(agt.AgentSourceMetadata{Location: "upload:" + header.Filename})
 	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s rejected by normalization: %v", header.Filename, err)
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s rejected by normalization", header.Filename)
 		handleErrorAndRespond(w, err, nil, "Invalid agent configuration", http.StatusBadRequest, http.StatusOK)
 		return
 	}
@@ -2253,31 +2622,31 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Atomic durable write: temp file in the destination directory, then
 	// rename. No partial file is ever visible under the final name.
-	if err := os.MkdirAll(agentsUploadDir, 0755); err != nil { //nolint:gosec // service-owned agents tree
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
-		return
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	// Re-check duplicate registration under the upload lock.
+	if reg := agt.AgentsRegistry.Registry(); reg != nil {
+		if _, exists := reg.GetByID(def.Identity.AgentID); exists {
+			uploadErrorMessage(w, http.StatusConflict, "Agent already registered")
+			return
+		}
+		if _, exists := reg.GetByName(def.Identity.Name); exists {
+			uploadErrorMessage(w, http.StatusConflict, "Agent already registered")
+			return
+		}
 	}
-	tmp, err := os.CreateTemp(agentsUploadDir, ".upload-*")
+	filename, err := installUploadFile(agentsUploadDir, header.Filename, []byte(interpolated))
 	if err != nil {
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
-		return
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write([]byte(interpolated)); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
-		return
-	}
-	filename := filepath.Join(agentsUploadDir, header.Filename)
-	if err := os.Rename(tmpName, filename); err != nil {
-		_ = os.Remove(tmpName)
-		handleErrorAndRespond(w, err, nil, "Failed to save file", http.StatusInternalServerError, http.StatusOK)
+		if errors.Is(err, errUploadCollision) {
+			uploadErrorMessage(w, http.StatusConflict, "Agent already exists")
+			return
+		}
+		if errors.Is(err, errUploadUnsafePath) {
+			uploadErrorMessage(w, http.StatusBadRequest, "Invalid upload destination")
+			return
+		}
+		cmn.DebugMsg(cmn.DbgLvlError, "Agent upload %s save failed: %v", header.Filename, err)
+		uploadErrorMessage(w, http.StatusInternalServerError, "Failed to save file")
 		return
 	}
 
@@ -2285,12 +2654,12 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 	// file back so disk and registry cannot diverge. Duplicate ids/names
 	// are deterministic conflicts, not silent overwrites.
 	if err := agt.AgentsRegistry.RegisterAgentE(agentConfig); err != nil {
-		_ = os.Remove(filename)
+		_ = os.Remove(filename) // #nosec G703 -- filename is a validated upload path under agentsUploadDir
 		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
 			cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s conflicts: %v", header.Filename, err)
-			handleErrorAndRespond(w, err, nil, "Agent already registered", http.StatusConflict, http.StatusOK)
+			uploadErrorMessage(w, http.StatusConflict, "Agent already registered")
 		} else {
-			handleErrorAndRespond(w, err, nil, "Failed to register agent", http.StatusInternalServerError, http.StatusOK)
+			uploadErrorMessage(w, http.StatusInternalServerError, "Failed to register agent")
 		}
 		return
 	}
@@ -2305,8 +2674,8 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	if err := announceAgentUpload(event); err != nil {
-		// Filename only: never log manifest content (may carry credentials).
-		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s committed but announcement failed: %v", header.Filename, err)
+		// Filename only: never log manifest content or backend details (may carry credentials).
+		cmn.DebugMsg(cmn.DbgLvlWarn, "Agent upload %s committed but announcement failed", header.Filename)
 	}
 
 	cmn.DebugMsg(cmn.DbgLvlInfo, "Agent upload %s accepted (%d bytes)", header.Filename, len(data))

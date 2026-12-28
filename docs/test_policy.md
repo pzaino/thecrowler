@@ -781,3 +781,47 @@ for:
 
 Unit and regression tests must remain hermetic: no external network access and
 no dependency on optional JavaScript plugins or user-defined rulesets.
+
+
+## Concurrency follow-up and HTTP security hardening tests (2.3.4)
+
+The 2.3.4 concurrency and API/Events hardening changes require deterministic
+coverage for:
+
+- **Visited-link synchronization.** Concurrent workers claiming and marking
+  the same normalized links must produce exactly one successful admission,
+  rollback must release in-flight claims without marking URLs visited, and
+  map reads/writes must pass the Go race detector. Run the concurrency tests
+  with `go test -race` and at least 100 iterations.
+- **Metric lifecycle.** Releasing an attempt removes only its local GaugeVec
+  series, delayed cleanup for an old attempt must not delete series belonging
+  to a newer active attempt with reused `(pipeline_id, source)` labels, last
+  active release deletes the engine's Pushgateway group, pushes use the
+  `engine_id` grouping label, and metrics network I/O never blocks status
+  acquisition.
+- **Sensitive paths and HTTP boundaries.** Test `/.env`, `/v1/.env`,
+  `/v1/api/.env` and `/v1/event/.env` plus encoded/normalized/dot-segment
+  variants across HTTP methods and API/Events wrappers, plugins, docs/console
+  settings and `api.return_404`; all must return generic 404 before protected
+  middleware runs. Test 405 method guards and `Allow` headers, bounded bodies,
+  event list pagination default/maximum, deprecated GET mutation headers,
+  CORS preflight ordering, rate-limiter retention bounds, WebSocket origin
+  rejection and generic 5xx error redaction.
+- **Authentication and authorization.** Test startup rejection of missing,
+  short or placeholder signing secrets, disabled-auth compatibility, HS256
+  algorithm enforcement, mandatory claims, issuer/audience matching, expiry
+  and issued-at bounds, revocation fail-closed behavior with missing or
+  unavailable storage, current-account/grant reloads, administrative role
+  requirements for console/configuration routes, source-status owner/admin
+  scoping, Events `events:*`/`events:agent:run` scopes and reserved
+  control-plane event restrictions.
+- **Uploads.** Test valid uploads, oversize 413 responses, extension and
+  hidden/traversal filename rejection, invalid ruleset/plugin/agent content,
+  symlink and destination collision safeguards, concurrent upload collision,
+  atomic installation and rollback on registration/announcement failure, and
+  absence of full file content from announcement events.
+- **Validation tooling.** Run targeted tests and race tests, `go vet`,
+  `go test ./...`, `govulncheck ./...`, a static security analyzer such as
+  `gosec`, and a local dynamic HTTP security assessment against disposable
+  service instances. Record unavailable tools or environment constraints
+  explicitly rather than treating skipped checks as passes.

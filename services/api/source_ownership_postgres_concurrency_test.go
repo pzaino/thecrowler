@@ -30,7 +30,7 @@ func setupSourceOwnershipPostgresAPI(t *testing.T) (cdb.Handler, uint64, uint64,
 	})
 	dbHandler = handler
 	dbAdmission = newDBAdmissionGate(1)
-	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "test-secret", TokenTTL: 60}
+	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "crowler-test-hmac-secret-32-bytes-minimum", Audience: "crowler-api", TokenTTL: 60}
 
 	base := uint64(770000 + time.Now().UnixNano()%10000)
 	ownerID, otherID, adminID := base, base+1, base+2

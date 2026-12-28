@@ -1198,8 +1198,8 @@ func crawlSources(wb *WorkBlock) uint64 {
 						"[DEBUG-Pipeline] Stale status ownership release ignored for source %d on Pipeline: %d",
 						source.Source.ID, attempt.PipelineID()+1)
 				}
-				if config.Prometheus.Enabled && statusRegistry.ActiveCount() == 0 {
-					deleteMetricsForRegistry(statusRegistry, status)
+				if config.Prometheus.Enabled {
+					retireAttemptMetrics(statusRegistry, status.Snapshot())
 				}
 				markIdleIfNoWork()
 				RefreshLastActivity() // Reset activity
@@ -1750,12 +1750,15 @@ func vdiPoolSnapshot() map[string]interface{} {
 	return snapshot
 }
 
-// pipelineMetricsMu serializes metric network operations only. Status
+// pipelineMetricsMu serializes metric storage/network operations only. Status
 // ownership allocation never waits on it, and registry state locks are never
 // held while pushing to or deleting from Pushgateway.
 var pipelineMetricsMu sync.Mutex
 
-const pipelineMetricsNetworkTimeout = 5 * time.Second
+const (
+	pipelineMetricsNetworkTimeout = 5 * time.Second
+	pipelineMetricsGroupingLabel  = "engine_id"
+)
 
 var pipelineMetricsHTTPClient = &http.Client{Timeout: pipelineMetricsNetworkTimeout}
 
@@ -1768,30 +1771,90 @@ func deleteMetricsForRegistry(registry *pipelineStatusRegistry, source interface
 	if !ok {
 		return
 	}
+	retireAttemptMetrics(registry, status)
+}
+
+// retireAttemptMetrics removes the local GaugeVec series owned by a released
+// attempt and deletes this engine's Pushgateway group only when no active
+// attempt remains. It never removes series still used by an active newer
+// attempt with identical metric labels.
+func retireAttemptMetrics(registry *pipelineStatusRegistry, status crowler.StatusSnapshot) {
 	if !config.Prometheus.Enabled {
-		return
-	}
-	if registry != nil && registry.ActiveCount() > 0 {
 		return
 	}
 	pipelineMetricsMu.Lock()
 	defer pipelineMetricsMu.Unlock()
+	if registry != nil && registry.hasActiveMetricLabels(status.PipelineID, status.Source) {
+		return
+	}
+	deleteLocalStatusMetrics(status)
 	if registry != nil && registry.ActiveCount() > 0 {
 		return
 	}
-	deleteEngineMetrics(status)
+	deleteEngineMetricsLocked(status)
+	totalPipelinesRunning.With(prometheus.Labels{"engine": cmn.GetMicroServiceName()}).Set(0)
+}
+
+func deleteLocalStatusMetrics(status crowler.StatusSnapshot) {
+	engine := cmn.GetMicroServiceName()
+	pid := strconv.FormatUint(status.PipelineID, 10)
+	labels := prometheus.Labels{
+		"engine":      engine,
+		"pipeline_id": pid,
+		"source":      status.Source,
+	}
+	for _, vec := range []*prometheus.GaugeVec{
+		gaugeTotalPages,
+		gaugeTotalLinks,
+		gaugeTotalSkipped,
+		gaugeTotalDuplicates,
+		gaugeTotalErrors,
+		gaugeTotalScraped,
+		gaugeTotalActions,
+		gaugeTotalFuzzing,
+		gaugeCurrentDepth,
+		gaugeLastRetry,
+		gaugeLastWait,
+		gaugeLastDelay,
+		gaugePipelineRunning,
+		gaugeCrawlingRunning,
+		gaugeNetInfoRunning,
+		gaugeHTTPInfoRunning,
+		gaugeDetectedState,
+		gaugePipelineStage,
+	} {
+		vec.Delete(labels)
+	}
+	legacyLabels := prometheus.Labels{
+		"pipeline_id": pid,
+		"source":      status.Source,
+	}
+	for _, vec := range []*prometheus.GaugeVec{totalPages, totalLinks, totalErrors} {
+		vec.Delete(legacyLabels)
+	}
+}
+
+func pipelineMetricsPusher(url, engine string) *push.Pusher {
+	return push.New(url, "crowler_engine").
+		Grouping(pipelineMetricsGroupingLabel, engine).
+		Client(pipelineMetricsHTTPClient)
 }
 
 func deleteEngineMetrics(status crowler.StatusSnapshot) {
+	pipelineMetricsMu.Lock()
+	defer pipelineMetricsMu.Unlock()
+	deleteEngineMetricsLocked(status)
+}
+
+func deleteEngineMetricsLocked(status crowler.StatusSnapshot) {
 	if !config.Prometheus.Enabled {
 		return
 	}
 	engine := cmn.GetMicroServiceName()
-	pid := fmt.Sprintf("%d", status.PipelineID)
+	pid := strconv.FormatUint(status.PipelineID, 10)
 	url := "http://" + config.Prometheus.Host + ":" + strconv.Itoa(config.Prometheus.Port)
 
-	// Job only; no grouping labels
-	if err := push.New(url, "crowler_engine").Client(pipelineMetricsHTTPClient).Delete(); err != nil {
+	if err := pipelineMetricsPusher(url, engine).Delete(); err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Could not delete metrics for engine=%s pipeline=%s: %v", engine, pid, err)
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "Metrics deleted for engine=%s pipeline=%s", engine, pid)
@@ -1872,9 +1935,9 @@ func updateMetricsForRegistry(registry *pipelineStatusRegistry, statusPtr *crowl
 	gaugeDetectedState.With(labels).Set(float64(status.DetectedState))
 	gaugePipelineStage.With(labels).Set(float64(status.PipelineStage))
 
-	// Prepare push collector (NO grouping labels)
-	p := push.New(url, "crowler_engine").
-		Client(pipelineMetricsHTTPClient).
+	// Prepare push collector; grouping by engine_id isolates each engine's
+	// Pushgateway group without adding labels already present on the metrics.
+	p := pipelineMetricsPusher(url, engine).
 		Collector(gaugeTotalPages).
 		Collector(gaugeTotalLinks).
 		Collector(gaugeTotalSkipped).

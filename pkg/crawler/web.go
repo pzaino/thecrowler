@@ -996,15 +996,7 @@ func (ctx *ProcessContext) tryAlternativeLinksLocked(
 			continue
 		}
 
-		// If visitedLinks is shared across goroutines, guard this with a mutex.
-		found := false
-		for visitedLink := range ctx.visitedLinks {
-			if cmn.NormalizeURL(visitedLink) == cmn.NormalizeURL(patternStr) {
-				found = true
-				break
-			}
-		}
-		if found {
+		if ctx.hasVisitedLinkMatching(patternStr) {
 			continue
 		}
 
@@ -1123,12 +1115,8 @@ func (ctx *ProcessContext) CrawlInitialURL(_ vdi.SeleniumInstance) (vdi.WebDrive
 		}
 	}
 
-	// visitedLinks update (make sure this is protected if used concurrently elsewhere)
-	fURL := cmn.NormalizeURL(url)
-	if ctx.visitedLinks == nil {
-		ctx.visitedLinks = make(map[string]bool)
-	}
-	ctx.visitedLinks[fURL] = true
+	// visitedLinks update (atomic with in-flight admission release)
+	ctx.markVisitedLink(url)
 	ctx.Status.TotalPages.Add(1)
 
 	resetPageInfo(pageInfo)
@@ -2155,11 +2143,7 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	}
 
 	// Mark the link as visited and add new links to the process context.
-	if processCtx.visitedLinks == nil {
-		processCtx.visitedLinks = make(map[string]bool)
-	}
-	processCtx.visitedLinks[cmn.NormalizeURL(destination)] = true
-	processCtx.visitedLinks[cmn.NormalizeURL(currentURL)] = true
+	processCtx.markVisitedLinks(destination, currentURL)
 
 	if len(pageCache.Links) > 0 {
 		func() {
@@ -2759,11 +2743,7 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, currentURL, indexErr)
 		retErr = indexErr
 	}
-	if processCtx.visitedLinks == nil {
-		processCtx.visitedLinks = make(map[string]bool)
-	}
-	processCtx.visitedLinks[cmn.NormalizeURL(destination)] = true
-	processCtx.visitedLinks[cmn.NormalizeURL(currentURL)] = true
+	processCtx.markVisitedLinks(destination, currentURL)
 
 	// Add the new links to the process context
 	if len(pageCache.Links) > 0 {

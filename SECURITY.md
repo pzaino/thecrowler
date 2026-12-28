@@ -39,6 +39,38 @@ Please report vulnerabilities by opening a private issue on our GitHub repositor
 
 - **GitHub Issue Tracker:** [Report an issue](https://github.com/pzaino/thecrowler/issues)
 
+## Application Security Controls
+
+The CROWler API and Events services enforce several security boundaries that
+operators should keep enabled:
+
+- **Authentication configuration:** enabling API or Events authentication
+  requires a non-placeholder HMAC signing secret of at least 32 bytes, a valid
+  mode, issuer, audience and positive token TTL. Startup validation fails
+  closed and no fallback signing secret exists. HS256 tokens must contain valid
+  mandatory claims, issuer/audience and expiry/issued-at bounds; revocation and
+  current account/grant state are checked against the database. Deliberately
+  disabled authentication deployments are trusted-network deployments only and
+  must not be exposed to the public Internet.
+- **Sensitive paths:** dotfile, secret-bearing and traversal paths (including
+  encoded or normalized variants such as `/.env`, `/v1/.env`,
+  `/v1/api/.env`, `/v1/event/.env`, certificate/key files and database files)
+  return HTTP 404 at the dispatch boundary before authentication, rate
+  limiting, CORS, plugins or docs/console handlers.
+- **API and Events surfaces:** unsupported methods return 405, request bodies
+  and event lists are bounded, internal error details are redacted from 5xx
+  responses, CORS preflight does not bypass authentication/rate controls, and
+  WebSocket origins are allow-listed. Console mutations require appropriate
+  ownership or administrative roles/scopes.
+- **Uploads:** ruleset, plugin and agent uploads are bounded, validate content
+  and filenames before installation, refuse traversal, hidden names, symlinks
+  and collisions, install atomically with rollback, and never include full
+  uploaded content in announcement events.
+- **Secrets in responses:** source configuration, information-seed provider
+  configuration and diagnostics redact credentials and secret references.
+  Report any suspected leak according to the vulnerability disclosure process
+  above.
+
 ## Supported Versions
 
 Use this section to verify if the version of **CROWler** you are using is currently supported and eligible for security updates.

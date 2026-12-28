@@ -368,6 +368,7 @@ func decodeMCPMutationCursor(raw string) (mcpMutationCursor, error) {
 
 func mcpMutationListHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -457,6 +458,7 @@ func mcpMutationListHandler(w http.ResponseWriter, r *http.Request) {
 
 func mcpMutationDetailHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -507,6 +509,7 @@ func mcpMutationDetailHandler(w http.ResponseWriter, r *http.Request) {
 
 func mcpMutationAttemptsHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -552,6 +555,7 @@ var mcpMutationApprovalStoreFactory = agentpkg.NewDatabaseMCPMutationApprovalSto
 
 func mcpMutationApproveHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -621,6 +625,7 @@ func mcpMutationApproveHandler(w http.ResponseWriter, r *http.Request) {
 
 func mcpMutationDenyHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -678,6 +683,7 @@ func mcpMutationDenyHandler(w http.ResponseWriter, r *http.Request) {
 
 func mcpMutationRevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}

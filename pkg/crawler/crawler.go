@@ -1110,11 +1110,11 @@ func closeSession(ctx *ProcessContext,
 		cmn.KVStore.CleanSession(ctx.GetContextID())
 		func() {
 			ctx.linksMutex.Lock()
-			defer ctx.linksMutex.Unlock()
 			ctx.newLinks = nil
-			ctx.visitedLinks = nil
 			ctx.CollectedCookies = nil
+			ctx.linksMutex.Unlock()
 		}()
+		ctx.clearVisitedLinks()
 		ctx.pStatus = 10
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlWarn,
@@ -3535,15 +3535,21 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' being skipped due skipping rules\n", wid, url.Link)
 			continue
 		}
-		if processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] {
-			// URL already visited
+		claimed, duplicate := processCtx.claimVisitedLink(urlLink)
+		if duplicate {
+			// URL already visited or currently being processed by another worker
 			processCtx.Status.TotalDuplicates.Add(1)
 			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' already visited\n", wid, url.Link)
+			continue
+		}
+		if !claimed {
+			processCtx.Status.TotalDuplicates.Add(1)
 			continue
 		}
 
 		// Check if the URL should be skipped
 		if (processCtx.config.Crawler.MaxLinks > 0) && (processCtx.Status.TotalPages.Load() >= int32(processCtx.config.Crawler.MaxLinks)) { // nolint:gosec // Values are generated and handled by the code
+			processCtx.rollbackVisitedClaim(urlLink)
 			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping due reached max_links limit: %d\n", wid, processCtx.Status.TotalPages.Load())
 			return nil // We return here because we reached the max_links limit!
 		}
@@ -3552,6 +3558,7 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 		if processCtx.config.Crawler.PreventDuplicateURLs {
 			alreadyCrawled, _ := cdb.IsURLKnown(urlLink, processCtx.db)
 			if alreadyCrawled {
+				processCtx.rollbackVisitedClaim(urlLink)
 				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: URL '%s' already crawled by another worker\n", wid, url.Link)
 				continue
 			}
@@ -3578,13 +3585,11 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 		scopeRefused := errors.Is(err, errFinalURLOutOfScope)
 		switch {
 		case err == nil:
-			if processCtx.visitedLinks == nil {
-				processCtx.visitedLinks = make(map[string]bool)
-			}
-			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
+			processCtx.markVisitedLink(urlLink)
 			processCtx.Status.TotalPages.Add(1)
 			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s'\n", wid, url.Link)
 		case isClickNoPageNavigation(err):
+			processCtx.rollbackVisitedClaim(urlLink)
 			processCtx.Status.TotalSkipped.Add(1)
 			skippedURLs = append(skippedURLs, url)
 			cmn.DebugMsg(cmn.DbgLvlDebug2,
@@ -3592,6 +3597,7 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 				wid, url.Link, err)
 			continue
 		case scopeRefused:
+			processCtx.rollbackVisitedClaim(urlLink)
 			// The source opted into final-URL scope enforcement and the
 			// browser landed outside it. This is a deliberate policy refusal,
 			// not a successful page and not a transport failure. The link
@@ -3603,6 +3609,7 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 				wid, url.Link, err)
 			continue
 		case policyRefused:
+			processCtx.rollbackVisitedClaim(urlLink)
 			// A deliberate policy refusal is a skipped target, not a
 			// successful page and not a generic navigation failure. The link
 			// remains in the collected discovery data. A final-document
@@ -3618,10 +3625,7 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			// page instead of clearing it with a processed page's data.
 			continue
 		default:
-			if processCtx.visitedLinks == nil {
-				processCtx.visitedLinks = make(map[string]bool)
-			}
-			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
+			processCtx.markVisitedLink(urlLink)
 			processCtx.Status.TotalErrors.Add(1)
 			// A fenced crawl must report a page-indexing failure to the
 			// terminal reporter. Legacy crawls keep the historical behaviour of
@@ -3731,10 +3735,7 @@ func processJob(processCtx *ProcessContext, id, url string, skippedURLs []LinkIt
 		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, url, err)
 	}
 	elapsed := time.Since(startTime)
-	if processCtx.visitedLinks == nil {
-		processCtx.visitedLinks = make(map[string]bool)
-	}
-	processCtx.visitedLinks[cmn.NormalizeURL(url)] = true
+	processCtx.markVisitedLink(url)
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Indexed page '%s' in %v\n", id, currentURL, elapsed)
 
 	// Add the new links to the process context

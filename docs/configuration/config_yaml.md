@@ -845,6 +845,28 @@ events:
 
 Local users, roles, scopes, role-scope grants, user-scope grants, and token revocations are stored in PostgreSQL (`Users`, `AuthRoles`, `AuthScopes`, `UserRoles`, `UserScopes`, `RoleScopes`, and `AuthRevokedTokens`). Local passwords use Argon2id hashes. Clients obtain a local access token with `POST /v1/auth/login` and then send `Authorization: Bearer <token>` for REST requests. WebSocket clients authenticate with the same header or an `access_token` query parameter.
 
+Authentication configuration is validated fail-closed at startup. When
+`enabled: true` and `mode` is not `disabled`, the mode must be `local`,
+`hybrid` or `oidc`; `issuer`, `audience` and a positive `token_ttl` are
+required, and `hmac_secret` must contain at least 32 bytes and must not be a
+placeholder such as `change-me` or `test-secret`. There is no built-in
+fallback signing secret. Setting `external.enabled: true` additionally
+requires `external.issuer`, `external.jwks_url` and `external.audience`.
+
+Bearer tokens are validated as HS256 tokens with mandatory `sub`, `iss`, `jti`,
+`exp`, `iat` and matching audience claims. Expired tokens, tokens with an
+invalid signature or unsupported algorithm, tokens with `exp <= iat` or an
+excessively future `iat`, and revoked tokens are rejected. Revocation checks
+use the shared `AuthRevokedTokens` table; a missing or unavailable revocation
+store fails closed. The API and Events middleware reload the current active
+account and role/scope grants on each request, so disabled or deleted users and
+revoked privileges fail closed immediately rather than waiting for token expiry.
+
+Setting `auth.enabled: false` (or using `mode: disabled`) intentionally
+preserves unauthenticated compatibility for existing deployments. Such
+deployments must restrict the API, Events and console services to a trusted
+network; they must not be exposed directly to the public Internet.
+
 ## MCP operator mutation policy
 
 The `mcp` section is operator-owned. It is never populated from an agent

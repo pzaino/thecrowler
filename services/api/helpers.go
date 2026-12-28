@@ -32,6 +32,9 @@ var errAPIRequestBodyTooLarge = errors.New("API request body exceeds configured 
 // the configured application limit. A zero limit deliberately preserves the
 // historical unlimited behavior.
 func readAPIRequestBody(r *http.Request) ([]byte, error) {
+	if r == nil || r.Body == nil {
+		return nil, nil
+	}
 	limit := config.API.MaxRequestBodySize
 	if limit <= 0 {
 		return io.ReadAll(r.Body)
@@ -52,6 +55,21 @@ func readAPIRequestBody(r *http.Request) ([]byte, error) {
 		return nil, errAPIRequestBodyTooLarge
 	}
 	return body, nil
+}
+
+// requireHTTPMethods rejects unsupported methods with 405 and an Allow header.
+func requireHTTPMethods(w http.ResponseWriter, r *http.Request, methods ...string) bool {
+	if r == nil {
+		return false
+	}
+	for _, method := range methods {
+		if strings.EqualFold(r.Method, method) {
+			return true
+		}
+	}
+	w.Header().Set("Allow", strings.Join(methods, ", "))
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
 }
 
 func apiRequestBodyErrorStatus(err error) int {
@@ -119,13 +137,23 @@ func handleErrorAndRespond(w http.ResponseWriter, err error, results interface{}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		// Log the error and prepare an error response
+		if errors.Is(err, errAPIRequestBodyTooLarge) {
+			errCode = http.StatusRequestEntityTooLarge
+		}
+		// Log redacted diagnostics, but never return raw internal errors or
+		// database/plugin details for 5xx responses.
 		redactedErr := mailconfig.RedactString(infoseeddiag.RedactDiagnosticString(err.Error()))
 		cmn.DebugMsg(cmn.DbgLvlDebug3, errMsg, redactedErr)
+		clientErr := redactedErr
+		clientMsg := errMsg
+		if errCode >= http.StatusInternalServerError {
+			clientErr = http.StatusText(http.StatusInternalServerError)
+			clientMsg = "An error occurred while processing your request."
+		}
 		response = cmn.StdAPIError{
 			ErrCode: errCode,
-			Err:     redactedErr,
-			Message: errMsg,
+			Err:     clientErr,
+			Message: clientMsg,
 		}
 		w.WriteHeader(errCode) // Send the error code
 	} else {
@@ -704,9 +732,10 @@ loop:
 			flusher.Flush()
 			break loop
 
-		case err := <-errCh:
+		case pluginErr := <-errCh:
+			cmn.DebugMsg(cmn.DbgLvlDebug, "API plugin %s failed during SSE execution: %v", plugin.Name, pluginErr)
 			setWriteDeadline(w, 5*time.Second)
-			_, err = fmt.Fprintf(w, "event: error\ndata: %q\n\n", err.Error())
+			_, err = fmt.Fprintf(w, "event: error\ndata: %q\n\n", "plugin execution failed")
 			if err != nil {
 				cmn.DebugMsg(cmn.DbgLvlError, "Error writing to SSE: %v", err)
 			}

@@ -385,6 +385,13 @@ type updateSourceRequest struct {
 	Details     json.RawMessage      `json:"details,omitempty"`
 }
 
+// sourceTargetRequest is the POST body for source remove/vacuum mutations.
+type sourceTargetRequest struct {
+	URL      string `json:"url,omitempty"`
+	SourceID int64  `json:"source_id,omitempty"`
+	Q        string `json:"q,omitempty"`
+}
+
 // addSourceRequest represents the structure of the add source request
 type addSourceRequest struct {
 	URL         string              `json:"url"`

@@ -530,6 +530,9 @@ func executeObjectAttributeSearch(ctx context.Context, query SearchFunctionQuery
 }
 
 func handleSearchFunctionEndpoint(w http.ResponseWriter, r *http.Request, kind, templateKind, searchParam string, paginationEnabled bool, executor searchFunctionExecutor) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}

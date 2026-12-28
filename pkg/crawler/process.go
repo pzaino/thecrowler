@@ -84,7 +84,9 @@ type ProcessContext struct {
 	completion             chan<- CrawlCompletion    // One-shot terminal/disposition signal
 	completionOnce         sync.Once                 // Guards completion delivery
 	sessionFinalized       bool                      // closeSession completed exactly once
+	visitedLinksMutex      sync.RWMutex              // Guards visitedLinks and pendingVisitedLinks
 	visitedLinks           map[string]bool           // Map to keep track of visited links
+	pendingVisitedLinks    map[string]struct{}       // In-flight normalized URL admissions
 	userURLPatterns        []string                  // User-defined URL patterns
 	userURLBlockPatterns   []string                  // User-defined URL block patterns
 	Status                 *Status                   // Status of the crawling process

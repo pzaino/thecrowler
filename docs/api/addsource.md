@@ -125,6 +125,11 @@ and a local `Users.user_id` mapping:
   verified source ownership (`SourceOwnership`) or the `admin`/`superadmin`
   role. A zero, unknown or legacy-unverified `Sources.usr_id` fails closed for
   ordinary users.
+- Send mutations as POST. `/v1/source/remove` and `/v1/source/vacuum` accept
+  a JSON body containing `url` or `source_id` (for example
+  `{"url":"https://example.com"}`). They still accept deprecated GET requests
+  (`?q=...`) with `Deprecation` and `Warning` response headers; POST is
+  preferred. Other HTTP methods return 405 with an `Allow` header.
 - Source ownership cannot be changed through add or update. Reassignment or
   legacy-ownership verification requires
   `POST /v1/console/source/ownership/verify` by an administrator, which records

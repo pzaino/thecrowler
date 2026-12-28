@@ -554,6 +554,12 @@ func LoadConfig(confName string) (Config, error) {
 
 	logConfig := config
 	logConfig.Email = config.Email.Redacted()
+	if logConfig.API.Auth.HMACSecret != "" {
+		logConfig.API.Auth.HMACSecret = "[REDACTED]"
+	}
+	if logConfig.Events.Auth.HMACSecret != "" {
+		logConfig.Events.Auth.HMACSecret = "[REDACTED]"
+	}
 	cmn.DebugMsg(cmn.DbgLvlDebug5, "Configuration file loaded: %#v", logConfig)
 
 	return config, err
@@ -689,7 +695,9 @@ func (c *Config) Validate() error {
 	if err := c.validateAPI(); err != nil {
 		return err
 	}
-	c.validateEvents()
+	if err := c.validateEvents(); err != nil {
+		return err
+	}
 	if err := c.validateVDI(); err != nil {
 		return err
 	}
@@ -1506,10 +1514,13 @@ func (c *Config) validateAPI() error {
 	if c.API.WriteTimeout < 1 {
 		c.API.WriteTimeout = 30
 	}
+	if err := ValidateAuthConfig(c.API.Auth); err != nil {
+		return fmt.Errorf("api.auth: %w", err)
+	}
 	return nil
 }
 
-func (c *Config) validateEvents() {
+func (c *Config) validateEvents() error {
 	// Check Events
 	if strings.TrimSpace(c.Events.Host) == "" {
 		c.Events.Host = stdHost
@@ -1535,6 +1546,10 @@ func (c *Config) validateEvents() {
 	if c.Events.WriteTimeout < 1 {
 		c.Events.WriteTimeout = 30
 	}
+	if err := ValidateAuthConfig(c.Events.Auth); err != nil {
+		return fmt.Errorf("events.auth: %w", err)
+	}
+	return nil
 }
 
 func (c *Config) validateVDI() error {

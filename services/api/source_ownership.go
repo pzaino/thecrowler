@@ -136,6 +136,18 @@ func sourceMutationErrorCode(err error) int {
 	}
 }
 
+func sourceMutationValidationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isSourceConfigValidationError(err) || isSourceRequestValidationError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "invalid json") || strings.Contains(msg, "missing source id") ||
+		strings.Contains(msg, "url must not be empty") || strings.Contains(msg, "invalid url")
+}
+
 func sourceMutationError(err error) error {
 	if err == nil {
 		return nil
@@ -152,8 +164,43 @@ type sourceOwnershipVerifyRequest struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+// authorizeSourceStatusRead enforces authenticated owner/admin access to
+// source status endpoints when authentication is enabled. Authentication-
+// disabled deployments retain their trusted-network behavior.
+func authorizeSourceStatusRead(r *http.Request, sourceURL string, adminOnly bool) (sourceMutationAccess, error) {
+	if !auth.Enabled(config.API.Auth) {
+		return sourceMutationAccess{}, nil
+	}
+	identity, authenticated, err := resolveSourceMutationIdentity(r.Context(), dbHandler)
+	if err != nil || !authenticated {
+		return sourceMutationAccess{Authenticated: true}, errSourceUnauthenticated
+	}
+	access, err := sourceMutationAccessFromIdentity(identity)
+	if err != nil {
+		return sourceMutationAccess{Authenticated: true}, errSourceUnauthenticated
+	}
+	if access.Admin {
+		return access, nil
+	}
+	if adminOnly || strings.TrimSpace(sourceURL) == "" {
+		return access, errSourceForbidden
+	}
+	owner, err := cdb.GetSourceOwnerByURL(r.Context(), &dbHandler, strings.TrimSpace(sourceURL), false)
+	if err != nil {
+		if errors.Is(err, cdb.ErrSourceMutationNotFound) {
+			return access, errSourceNotFound
+		}
+		return access, sourceMutationAuthorizationError(err)
+	}
+	if !owner.Found || !owner.Verified || owner.UserID != access.UserID {
+		return access, errSourceForbidden
+	}
+	return access, nil
+}
+
 func sourceOwnershipVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}

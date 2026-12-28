@@ -47,6 +47,7 @@ type pipelineStatusRegistry struct {
 type pipelineStatusEntry struct {
 	token       uint64
 	pipelineID  uint64
+	source      string
 	status      *crowler.Status
 	active      bool
 	quarantined bool
@@ -151,6 +152,7 @@ func (r *pipelineStatusRegistry) Acquire(source cdb.Source) *pipelineStatusAttem
 	entry := &pipelineStatusEntry{
 		token:      token,
 		pipelineID: pipelineID,
+		source:     source.URL,
 		status:     status,
 		active:     true,
 	}
@@ -257,6 +259,24 @@ func (r *pipelineStatusRegistry) isActiveStatus(status *crowler.Status, pipeline
 	defer r.mu.RUnlock()
 	entry := r.activeByID[pipelineID]
 	return entry != nil && entry.active && entry.status == status
+}
+
+// hasActiveMetricLabels reports whether any active attempt currently uses the
+// exact metric label pair (pipeline_id, source). Delayed cleanup for an old
+// owner must skip deleting those series when a newer active attempt has reused
+// the same labels.
+func (r *pipelineStatusRegistry) hasActiveMetricLabels(pipelineID uint64, source string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, entry := range r.activeByID {
+		if entry != nil && entry.active && entry.pipelineID == pipelineID && entry.source == source {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *pipelineStatusRegistry) Len() int {

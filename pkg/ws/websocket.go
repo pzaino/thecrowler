@@ -113,17 +113,24 @@ func (h *Hub) Broadcast(typ string, payload any) {
 		return
 	}
 	h.mu.RLock()
-	clients := make([]*Client, 0, len(h.clients))
-	for c := range h.clients {
-		clients = append(clients, c)
+	if h.closed {
+		h.mu.RUnlock()
+		return
 	}
-	h.mu.RUnlock()
-	for _, c := range clients {
+	// Hold the read lock while enqueueing so Client.Close cannot close a
+	// send channel concurrently with a broadcast. Slow clients are collected
+	// and closed only after releasing the lock.
+	var slow []*Client
+	for c := range h.clients {
 		select {
 		case c.send <- b:
 		default:
-			c.Close()
+			slow = append(slow, c)
 		}
+	}
+	h.mu.RUnlock()
+	for _, c := range slow {
+		c.Close()
 	}
 }
 func (h *Hub) ActiveConnections() int { h.mu.RLock(); defer h.mu.RUnlock(); return len(h.clients) }

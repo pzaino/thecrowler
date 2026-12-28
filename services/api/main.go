@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -219,7 +218,9 @@ func initAll(configFile *string, config *cfg.Config, lmt **rate.Limiter) error {
 	)
 
 	// Initialize allowed API CIDRs
-	initAllowedAPICIDRs()
+	if err := initAllowedAPICIDRs(); err != nil {
+		return fmt.Errorf("initialize API CIDRs: %w", err)
+	}
 
 	setSysReady(currentSysReady) // Restore previous system ready state
 	return nil
@@ -336,7 +337,8 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr: addr,
+		Addr:    addr,
+		Handler: cmn.SensitivePathMiddleware(http.DefaultServeMux),
 
 		// ReadHeaderTimeout is the amount of time allowed to read
 		// request headers. The connection's read deadline is reset
@@ -751,9 +753,9 @@ func initAPIv1() {
 		removeSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(removeSourceHandler)
 		updateSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(updateSourceHandler)
 		vacuumSourceHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(vacuumSourceHandler)
-		singleURLstatusHandlerWithMiddlewares := withPublicMiddlewares(singleURLstatusHandler)
-		allURLstatusHandlerWithMiddlewares := withPublicMiddlewares(allURLstatusHandler)
-		filteredURLstatusHandlerWithMiddlewares := withPublicMiddlewares(filteredURLstatusHandler)
+		singleURLstatusHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(singleURLstatusHandler)
+		allURLstatusHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(allURLstatusHandler)
+		filteredURLstatusHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(filteredURLstatusHandler)
 		informationSeedAddHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(informationSeedAddHandler)
 		informationSeedStatusHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(informationSeedStatusHandler)
 		informationSeedListHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(informationSeedListHandler)
@@ -769,8 +771,8 @@ func initAPIv1() {
 		informationSeedEventsHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(informationSeedEventsHandler)
 		informationSeedConfigProvidersHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(informationSeedConfigProvidersHandler)
 		informationSeedConfigProviderHandlerWithMiddlewares := withAuthenticatedPublicMiddlewares(informationSeedConfigProviderHandler)
-		vdiConfigListHandlerWithMiddlewares := withPublicMiddlewares(vdiConfigListHandler)
-		vdiConfigHandlerWithMiddlewares := withPublicMiddlewares(vdiConfigHandler)
+		vdiConfigListHandlerWithMiddlewares := withRoleMiddlewares(vdiConfigListHandler, roleAdmin)
+		vdiConfigHandlerWithMiddlewares := withRoleMiddlewares(vdiConfigHandler, roleAdmin)
 
 		registerAuthConsoleRoutes(tagsNone)
 
@@ -849,13 +851,13 @@ func initAPIv1() {
 			true, false, 200, nil, sourcePagesQuery{}, sourcePagesResponse{})
 
 		http.Handle("/v1/source/remove", removeSourceHandlerWithMiddlewares)
-		cmn.RegisterAPIRoute("/v1/source/remove", []string{"GET"}, "Remove source endpoint (console)", tagsNone, true, false, 204, true, StdAPIBasicQuery{}, nil)
+		cmn.RegisterAPIRoute("/v1/source/remove", []string{"GET", "POST"}, "Remove source endpoint (console; POST body url/source_id, GET deprecated)", tagsNone, true, false, 204, sourceTargetRequest{}, StdAPIBasicQuery{}, nil)
 
 		http.Handle("/v1/source/update", updateSourceHandlerWithMiddlewares)
 		cmn.RegisterAPIRoute("/v1/source/update", []string{"POST"}, "Update source endpoint (console)", tagsNone, true, false, 204, updateSourceRequest{}, nil, nil)
 
 		http.Handle("/v1/source/vacuum", vacuumSourceHandlerWithMiddlewares)
-		cmn.RegisterAPIRoute("/v1/source/vacuum", []string{"GET"}, "Vacuum source endpoint (console)", tagsNone, true, false, 204, nil, StdAPIBasicQuery{}, nil)
+		cmn.RegisterAPIRoute("/v1/source/vacuum", []string{"GET", "POST"}, "Vacuum source endpoint (console; POST body url/source_id, GET deprecated)", tagsNone, true, false, 204, sourceTargetRequest{}, StdAPIBasicQuery{}, nil)
 
 		http.Handle("/v1/source/status", singleURLstatusHandlerWithMiddlewares)
 		cmn.RegisterAPIRoute("/v1/source/status", []string{"GET"}, "Single URL status endpoint (console)", tagsNone, true, false, 200, nil, sourceStatusQuery{}, SourcesStatusResponse{})
@@ -926,24 +928,24 @@ func initAPIv1() {
 
 		// Owner endpoints
 
-		http.Handle("/v1/owner/add", withPublicMiddlewares(addOwnerHandler))
+		http.Handle("/v1/owner/add", withRoleMiddlewares(addOwnerHandler, roleAdmin))
 		cmn.RegisterAPIRoute("/v1/owner/add", []string{"POST"}, "Add owner endpoint (console)", tagsNone, true, false, 201, cdb.OwnerRequest{}, nil, nil)
 
-		http.Handle("/v1/owner/update", withPublicMiddlewares(updateOwnerHandler))
+		http.Handle("/v1/owner/update", withRoleMiddlewares(updateOwnerHandler, roleAdmin))
 		cmn.RegisterAPIRoute("/v1/owner/update", []string{"POST"}, "Update owner endpoint (console)", tagsNone, true, false, 204, cdb.OwnerRequest{}, nil, nil)
 
-		http.Handle("/v1/owner/remove", withPublicMiddlewares(removeOwnerHandler))
+		http.Handle("/v1/owner/remove", withRoleMiddlewares(removeOwnerHandler, roleAdmin))
 		cmn.RegisterAPIRoute("/v1/owner/remove", []string{"POST"}, "Remove owner endpoint (console)", tagsNone, true, false, 204, map[string]int64{}, nil, nil)
 
 		// Category endpoints
 
-		http.Handle("/v1/category/add", withPublicMiddlewares(addCategoryHandler))
+		http.Handle("/v1/category/add", withRoleMiddlewares(addCategoryHandler, roleAdmin))
 		cmn.RegisterAPIRoute("/v1/category/add", []string{"POST"}, "Add category endpoint (console)", tagsNone, true, false, 201, cdb.CategoryRequest{}, nil, nil)
 
-		http.Handle("/v1/category/update", withPublicMiddlewares(updateCategoryHandler))
+		http.Handle("/v1/category/update", withRoleMiddlewares(updateCategoryHandler, roleAdmin))
 		cmn.RegisterAPIRoute("/v1/category/update", []string{"POST"}, "Update category endpoint (console)", tagsNone, true, false, 204, cdb.CategoryRequest{}, nil, nil)
 
-		http.Handle("/v1/category/remove", withPublicMiddlewares(removeCategoryHandler))
+		http.Handle("/v1/category/remove", withRoleMiddlewares(removeCategoryHandler, roleAdmin))
 		cmn.RegisterAPIRoute("/v1/category/remove", []string{"POST"}, "Remove category endpoint (console)", tagsNone, true, false, 204, map[string]int64{}, nil, nil)
 	}
 
@@ -987,8 +989,8 @@ func authLoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req authLoginRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
+	if err := decodeJSON(r, &req); err != nil {
+		http.Error(w, "invalid request", apiRequestBodyErrorStatus(err))
 		return
 	}
 	tok, err := auth.Login(r.Context(), dbHandler, config.API.Auth, req.Username, req.Password)
@@ -1001,7 +1003,10 @@ func authLoginHandler(w http.ResponseWriter, r *http.Request) {
 	handleErrorAndRespond(w, nil, authLoginResponse{AccessToken: tok, TokenType: "Bearer", ExpiresIn: config.API.Auth.TokenTTL}, "", http.StatusInternalServerError, http.StatusOK)
 }
 
-func docsHandler(w http.ResponseWriter, _ *http.Request) {
+func docsHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	handleErrorAndRespond(
 		w,
 		nil,
@@ -1016,7 +1021,10 @@ func docsHandler(w http.ResponseWriter, _ *http.Request) {
 	)
 }
 
-func openapiHandler(w http.ResponseWriter, _ *http.Request) {
+func openapiHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	routes := cmn.GetAPIRoutes()
 
 	serverURL := ""
@@ -1130,16 +1138,15 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 			continue
 		}
 
-		// Enforce allowlist
-		if len(allowedAPIPlugins) > 0 {
-			if !allowedAPIPlugins[plugin.Name] {
-				cmn.DebugMsg(
-					cmn.DbgLvlInfo,
-					"API PLUGIN SKIPPED (not allowed): %s",
-					plugin.Name,
-				)
-				continue
-			}
+		// Enforce the configured allowlist fail-closed: when plugins are
+		// enabled an empty allowlist permits no plugin routes.
+		if !allowedAPIPlugins[plugin.Name] && !allowedAPIPlugins[name] {
+			cmn.DebugMsg(
+				cmn.DbgLvlInfo,
+				"API PLUGIN SKIPPED (not allowed): %s",
+				plugin.Name,
+			)
+			continue
 		}
 
 		cmn.DebugMsg(cmn.DbgLvlDebug2, "API PLUGIN FOUND: name=%s type=%s endpoint=%v",
@@ -1188,7 +1195,7 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 }
 
 func withAPIPluginMiddlewares(h http.HandlerFunc) http.Handler {
-	return RecoverMiddleware(
+	return cmn.SensitivePathMiddleware(RecoverMiddleware(
 		CIDRFilterMiddleware(
 			CORSHeadersMiddleware(
 				SecurityHeadersMiddleware(
@@ -1198,7 +1205,7 @@ func withAPIPluginMiddlewares(h http.HandlerFunc) http.Handler {
 				),
 			),
 		),
-	)
+	))
 }
 
 // CIDRFilterMiddleware filters requests based on allowed CIDR ranges
@@ -1240,37 +1247,7 @@ func CIDRFilterMiddleware(next http.Handler) http.Handler {
 }
 
 func withMiddlewares(h http.Handler) http.Handler {
-	return RecoverMiddleware(
-		CIDRFilterMiddleware(
-			SecurityHeadersMiddleware(
-				KeepAliveHeadersMiddleware(
-					RateLimitMiddleware(auth.Middleware(config.API.Auth, dbHandler)(h)),
-				),
-			),
-		),
-	)
-}
-
-func withPublicMiddlewares(h http.HandlerFunc) http.Handler {
-	return RecoverMiddleware(
-		CIDRFilterMiddleware(
-			CORSHeadersMiddleware(
-				SecurityHeadersMiddleware(
-					KeepAliveHeadersMiddleware(
-						RateLimitMiddleware(h),
-					),
-				),
-			),
-		),
-	)
-}
-
-// withAuthenticatedPublicMiddlewares keeps the public console CORS/security
-// behavior but requires a valid bearer token whenever API authentication is
-// enabled. Source mutations use this wrapper so ownership checks always see a
-// trusted authenticated context.
-func withAuthenticatedPublicMiddlewares(h http.HandlerFunc) http.Handler {
-	return RecoverMiddleware(
+	return cmn.SensitivePathMiddleware(RecoverMiddleware(
 		CIDRFilterMiddleware(
 			CORSHeadersMiddleware(
 				SecurityHeadersMiddleware(
@@ -1280,12 +1257,44 @@ func withAuthenticatedPublicMiddlewares(h http.HandlerFunc) http.Handler {
 				),
 			),
 		),
-	)
+	))
+}
+
+func withPublicMiddlewares(h http.HandlerFunc) http.Handler {
+	return cmn.SensitivePathMiddleware(RecoverMiddleware(
+		CIDRFilterMiddleware(
+			CORSHeadersMiddleware(
+				SecurityHeadersMiddleware(
+					KeepAliveHeadersMiddleware(
+						RateLimitMiddleware(h),
+					),
+				),
+			),
+		),
+	))
+}
+
+// withAuthenticatedPublicMiddlewares keeps the public console CORS/security
+// behavior but requires a valid bearer token whenever API authentication is
+// enabled. Source mutations use this wrapper so ownership checks always see a
+// trusted authenticated context.
+func withAuthenticatedPublicMiddlewares(h http.HandlerFunc) http.Handler {
+	return cmn.SensitivePathMiddleware(RecoverMiddleware(
+		CIDRFilterMiddleware(
+			CORSHeadersMiddleware(
+				SecurityHeadersMiddleware(
+					KeepAliveHeadersMiddleware(
+						RateLimitMiddleware(auth.Middleware(config.API.Auth, dbHandler)(h)),
+					),
+				),
+			),
+		),
+	))
 }
 
 // KeepAliveHeadersMiddleware adds keep-alive headers to responses
 func KeepAliveHeadersMiddleware(next http.Handler) http.Handler {
-	kaTimeout := config.Events.IdleTimeout
+	kaTimeout := config.API.IdleTimeout
 	kaTimeoutStr := fmt.Sprintf("timeout=%d", kaTimeout)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 1 {
@@ -1297,12 +1306,15 @@ func KeepAliveHeadersMiddleware(next http.Handler) http.Handler {
 }
 
 // CORSHeadersMiddleware applies the API service CORS policy from configuration.
+// The policy is read per request so configuration reloads take effect.
 func CORSHeadersMiddleware(next http.Handler) http.Handler {
-	cors := config.API.CORS
-	return cmn.CORSHeadersMiddleware(cmn.CORSOptions{
-		Enabled:        cors.Enabled,
-		AllowedOrigins: cors.AllowedOrigins,
-	})(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cors := config.API.CORS
+		cmn.CORSHeadersMiddleware(cmn.CORSOptions{
+			Enabled:        cors.Enabled,
+			AllowedOrigins: cors.AllowedOrigins,
+		})(next).ServeHTTP(w, r)
+	})
 }
 
 // RecoverMiddleware recovers from panics and returns a 500 error
@@ -1321,7 +1333,7 @@ func RecoverMiddleware(next http.Handler) http.Handler {
 // RateLimitMiddleware is a middleware for rate limiting
 func RateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !limiter.Allow() {
+		if limiter != nil && !limiter.Allow() {
 			cmn.DebugMsg(cmn.DbgLvlDebug, errRateLimitExceed)
 			http.Error(w, errTooManyRequests, http.StatusTooManyRequests)
 			return
@@ -1342,7 +1354,10 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func healthCheckHandler(w http.ResponseWriter, _ *http.Request) {
+func healthCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	// Create a JSON document with the health status
 	healthStatus := HealthCheck{
 		Status: "OK",
@@ -1352,7 +1367,10 @@ func healthCheckHandler(w http.ResponseWriter, _ *http.Request) {
 	handleErrorAndRespond(w, nil, healthStatus, "Error in health Check: ", http.StatusInternalServerError, http.StatusOK)
 }
 
-func readyCheckHandler(w http.ResponseWriter, _ *http.Request) {
+func readyCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	sysReadyMtx.RLock()
 	defer sysReadyMtx.RUnlock()
 
@@ -1377,6 +1395,9 @@ func readyCheckHandler(w http.ResponseWriter, _ *http.Request) {
 
 // searchHandler handles the traditional search requests
 func searchHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1419,6 +1440,9 @@ func searchHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func webObjectHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1472,6 +1496,9 @@ func webObjectHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func webCorrelatedSitesHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1526,6 +1553,9 @@ func webCorrelatedSitesHandler(w http.ResponseWriter, r *http.Request) {
 
 // webScrapedDataHandler handles the search requests for scraped data
 func webScrapedDataHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1580,6 +1610,9 @@ func webScrapedDataHandler(w http.ResponseWriter, r *http.Request) {
 
 // scrImgSrchHandler handles the search requests for screenshot images
 func scrImgSrchHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1634,6 +1667,9 @@ func scrImgSrchHandler(w http.ResponseWriter, r *http.Request) {
 
 // netInfoHandler handles the network information requests
 func netInfoHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1688,6 +1724,9 @@ func netInfoHandler(w http.ResponseWriter, r *http.Request) {
 
 // httpInfoHandler handles the http information requests
 func httpInfoHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1742,6 +1781,9 @@ func httpInfoHandler(w http.ResponseWriter, r *http.Request) {
 
 // addSourceHandler handles the addition of new sources
 func addSourceHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1770,6 +1812,13 @@ func addSourceHandler(w http.ResponseWriter, r *http.Request) {
 
 // removeSourceHandler handles the removal of sources
 func removeSourceHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Deprecation", "true")
+		w.Header().Set("Warning", `299 - "GET mutation is deprecated; use POST"`)
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1789,11 +1838,18 @@ func removeSourceHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		totalSuccess.Add(1)
 	}
-	handleErrorAndRespond(w, err, results, "Error performing removeSource: %v", sourceMutationErrorCode(err), successCode)
+	errCode := sourceMutationErrorCode(err)
+	if errCode == http.StatusInternalServerError && sourceMutationValidationError(err) {
+		errCode = http.StatusBadRequest
+	}
+	handleErrorAndRespond(w, err, results, "Error performing removeSource: %v", errCode, successCode)
 }
 
 // updateSourceHandler handles the update of sources
 func updateSourceHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodPost) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1814,8 +1870,7 @@ func updateSourceHandler(w http.ResponseWriter, r *http.Request) {
 		totalSuccess.Add(1)
 	}
 	errCode := sourceMutationErrorCode(err)
-	if errCode == http.StatusInternalServerError &&
-		(isSourceConfigValidationError(err) || isSourceRequestValidationError(err)) {
+	if errCode == http.StatusInternalServerError && sourceMutationValidationError(err) {
 		errCode = http.StatusBadRequest
 	}
 	handleErrorAndRespond(w, err, results, "Error performing update Source: %v", errCode, successCode)
@@ -1823,6 +1878,13 @@ func updateSourceHandler(w http.ResponseWriter, r *http.Request) {
 
 // vacuumSourceHandler handles the vacuum of sources
 func vacuumSourceHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Deprecation", "true")
+		w.Header().Set("Warning", `299 - "GET mutation is deprecated; use POST"`)
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1842,7 +1904,11 @@ func vacuumSourceHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		totalSuccess.Add(1)
 	}
-	handleErrorAndRespond(w, err, results, "Error performing removeSource: %v", sourceMutationErrorCode(err), successCode)
+	errCode := sourceMutationErrorCode(err)
+	if errCode == http.StatusInternalServerError && sourceMutationValidationError(err) {
+		errCode = http.StatusBadRequest
+	}
+	handleErrorAndRespond(w, err, results, "Error performing removeSource: %v", errCode, successCode)
 }
 
 // singleURLstatusHandler handles the status requests
@@ -1870,6 +1936,9 @@ func sourceStatusPageOptionsForRequest(r *http.Request, requireQuery bool) (stri
 }
 
 func singleURLstatusHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1880,6 +1949,10 @@ func singleURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close() // nolint: errcheck // we don't care about this error code
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Invalid status request: %v", http.StatusBadRequest, successCode)
+		return
+	}
+	if _, err := authorizeSourceStatusRead(r, query, false); err != nil {
+		handleErrorAndRespond(w, err, nil, "Source status access denied", sourceMutationErrorCode(err), successCode)
 		return
 	}
 
@@ -1895,6 +1968,9 @@ func singleURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // filteredURLstatusHandler handles status requests for sources whose URL contains the q filter.
 func filteredURLstatusHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1905,6 +1981,10 @@ func filteredURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close() // nolint: errcheck
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Invalid filtered statuses request: %v", http.StatusBadRequest, successCode)
+		return
+	}
+	if _, err := authorizeSourceStatusRead(r, query, true); err != nil {
+		handleErrorAndRespond(w, err, nil, "Source status access denied", sourceMutationErrorCode(err), successCode)
 		return
 	}
 
@@ -1920,6 +2000,9 @@ func filteredURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // allURLstatusHandler handles the status requests for all sources
 func allURLstatusHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	if !acquireDBAdmission(w, true) {
 		return
 	}
@@ -1929,6 +2012,10 @@ func allURLstatusHandler(w http.ResponseWriter, r *http.Request) {
 	_, opts, err := sourceStatusPageOptionsForRequest(r, false)
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Invalid status pagination: %v", http.StatusBadRequest, successCode)
+		return
+	}
+	if _, err := authorizeSourceStatusRead(r, "", true); err != nil {
+		handleErrorAndRespond(w, err, nil, "Source status access denied", sourceMutationErrorCode(err), successCode)
 		return
 	}
 
@@ -2412,43 +2499,91 @@ func handleInformationSeedPathAction(w http.ResponseWriter, r *http.Request, act
 	handleErrorAndRespond(w, nil, results, "", http.StatusInternalServerError, http.StatusOK)
 }
 
+func requireJSONPost(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodPost)
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
 func addOwnerHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONPost(w, r) {
+		return
+	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	handleRequestWithDB(w, r, http.StatusCreated, func(query string, qType int, db *cdb.Handler) (interface{}, error) {
 		return performAddOwnerContext(r.Context(), query, qType, db)
 	})
 }
 
 func updateOwnerHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONPost(w, r) {
+		return
+	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	handleRequestWithDB(w, r, http.StatusNoContent, func(query string, qType int, db *cdb.Handler) (interface{}, error) {
 		return performUpdateOwnerContext(r.Context(), query, qType, db)
 	})
 }
 
 func removeOwnerHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONPost(w, r) {
+		return
+	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	handleRequestWithDB(w, r, http.StatusNoContent, func(query string, qType int, db *cdb.Handler) (interface{}, error) {
 		return performRemoveOwnerContext(r.Context(), query, qType, db)
 	})
 }
 
 func addCategoryHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONPost(w, r) {
+		return
+	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	handleRequestWithDB(w, r, http.StatusCreated, func(query string, qType int, db *cdb.Handler) (interface{}, error) {
 		return performAddCategoryContext(r.Context(), query, qType, db)
 	})
 }
 
 func updateCategoryHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONPost(w, r) {
+		return
+	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	handleRequestWithDB(w, r, http.StatusNoContent, func(query string, qType int, db *cdb.Handler) (interface{}, error) {
 		return performUpdateCategoryContext(r.Context(), query, qType, db)
 	})
 }
 
 func removeCategoryHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONPost(w, r) {
+		return
+	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	handleRequestWithDB(w, r, http.StatusNoContent, func(query string, qType int, db *cdb.Handler) (interface{}, error) {
 		return performRemoveCategoryContext(r.Context(), query, qType, db)
 	})
 }
 
 func informationSeedConfigProvidersHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireHTTPMethods(w, r, http.MethodGet) {
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		handleErrorAndRespond(w, fmt.Errorf("method not allowed"), nil, "Method not allowed", http.StatusMethodNotAllowed, http.StatusOK)
@@ -2501,6 +2636,9 @@ func vdiConfigListHandler(w http.ResponseWriter, r *http.Request) {
 		handleErrorAndRespond(w, fmt.Errorf("method not allowed"), nil, "Method not allowed", http.StatusMethodNotAllowed, http.StatusOK)
 		return
 	}
+	if !requireAdminAccess(w, r) {
+		return
+	}
 	totalSuccess.Add(1)
 	handleErrorAndRespond(w, nil, performListVDIConfig(), "", http.StatusInternalServerError, http.StatusOK)
 }
@@ -2509,6 +2647,9 @@ func vdiConfigHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		handleErrorAndRespond(w, fmt.Errorf("method not allowed"), nil, "Method not allowed", http.StatusMethodNotAllowed, http.StatusOK)
+		return
+	}
+	if !requireAdminAccess(w, r) {
 		return
 	}
 	results, err := performGetVDIConfig(configNameFromRequest(r))

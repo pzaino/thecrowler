@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	agt "github.com/pzaino/thecrowler/v2/pkg/agent"
 	"github.com/pzaino/thecrowler/v2/pkg/auth"
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 const maxAgentRunRequestBytes = 64 << 10
@@ -65,6 +67,11 @@ func agentRunHandler(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAgentRunRequestBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			agentRunError(w, http.StatusRequestEntityTooLarge, "request body too large", err)
+			return
+		}
 		agentRunError(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
@@ -180,7 +187,7 @@ func requireJSONEOF(decoder *json.Decoder) error {
 
 func agentRunError(w http.ResponseWriter, status int, message string, err error) {
 	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlDebug3, "manual agent run: %s: %v", message, err)
+		cmn.DebugMsg(cmn.DbgLvlDebug3, "manual agent run: %s: %s", message, mailconfig.RedactString(err.Error()))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

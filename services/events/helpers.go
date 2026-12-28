@@ -16,6 +16,7 @@ import (
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	mailconfig "github.com/pzaino/thecrowler/v2/pkg/mail/config"
 )
 
 // Heartbeat Coordinator: one active heartbeat at a time.
@@ -51,35 +52,33 @@ var durationUnits = map[string]time.Duration{
 func handleErrorAndRespond(w http.ResponseWriter, err error, results interface{}, errMsg string, errCode int, successCode int) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlDebug3, errMsg+"%v", err)
-		// escape " in the error message
-		errMsg = strings.ReplaceAll(err.Error(), "\"", "\\\"")
-		// Encapsulate the error message in a JSON string
-		//results := "{\n  \"error\": \"" + errMsg + "\"\n}"
-		results := cmn.StdAPIError{
-			ErrCode: errCode,
-			Err:     errMsg,
-			Message: "An error occurred while processing your request.",
-		}
-		//http.Error(w, results, errCode)
-		w.WriteHeader(errCode)
-		if err := json.NewEncoder(w).Encode(results); err != nil {
-			// Log the error and send a generic error message to the client
-			cmn.DebugMsg(cmn.DbgLvlDebug3, "Error encoding JSON error response: %v", err)
-			fallbackResponse := cmn.StdAPIError{
-				ErrCode: http.StatusInternalServerError,
-				Err:     "Internal Server Error",
-				Message: "An error occurred while processing your request.",
+		cmn.DebugMsg(cmn.DbgLvlDebug3, "%s: %s", strings.TrimSpace(errMsg), mailconfig.RedactString(err.Error()))
+		clientMessage := strings.TrimSpace(errMsg)
+		clientErr := clientMessage
+		if errCode >= http.StatusInternalServerError {
+			clientErr = http.StatusText(http.StatusInternalServerError)
+			clientMessage = "An error occurred while processing your request."
+		} else if clientMessage == "" || strings.Contains(clientMessage, "%") {
+			clientErr = http.StatusText(errCode)
+			if clientErr == "" {
+				clientErr = "Request failed"
 			}
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(fallbackResponse)
+			clientMessage = clientErr
+		}
+		response := cmn.StdAPIError{
+			ErrCode: errCode,
+			Err:     clientErr,
+			Message: clientMessage,
+		}
+		w.WriteHeader(errCode)
+		if encErr := json.NewEncoder(w).Encode(response); encErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlDebug3, "Error encoding JSON error response: %v", encErr)
 		}
 		return
 	}
-	w.WriteHeader(successCode) // Explicitly set the success status code
-	if err := json.NewEncoder(w).Encode(results); err != nil {
-		// Log the error and send a generic error message to the client
-		cmn.DebugMsg(cmn.DbgLvlDebug3, "Error encoding JSON response: %v", err)
+	w.WriteHeader(successCode)
+	if encErr := json.NewEncoder(w).Encode(results); encErr != nil {
+		cmn.DebugMsg(cmn.DbgLvlDebug3, "Error encoding JSON response: %v", encErr)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 	}
 }

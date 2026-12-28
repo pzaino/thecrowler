@@ -137,6 +137,7 @@ func crawlApprovalErrorCode(err error) int {
 
 func crawlApprovalIssueHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -234,6 +235,7 @@ func validateCrawlApprovalIssueAgainstProposal(request crawlApprovalIssueRequest
 
 func crawlApprovalSubmitHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -299,6 +301,7 @@ func crawlApprovalSubmitHandler(w http.ResponseWriter, r *http.Request) {
 
 func crawlApprovalRevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -328,6 +331,7 @@ func crawlApprovalRevokeHandler(w http.ResponseWriter, r *http.Request) {
 
 func crawlApprovalStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}

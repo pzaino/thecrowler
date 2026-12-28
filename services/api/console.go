@@ -1003,9 +1003,33 @@ func performRemoveSourceContext(ctx context.Context, query string, qType int, db
 		// Direct extraction from query if it's a simple GET request
 		sourceURL = query
 	} else {
-		// Handle extraction from a JSON document or other POST data
-		// Assuming you have a method or logic to extract the URL from the POST body
-		return ConsoleResponse{Message: "Invalid request"}, nil
+		// POST accepts a JSON object with url and/or source_id (matching the
+		// source-filter shape used by vacuum). A source_id is resolved to its
+		// URL within the same request before ownership authorization/deletion.
+		var request sourceTargetRequest
+		if err := json.Unmarshal([]byte(query), &request); err != nil {
+			return ConsoleResponse{Message: "Invalid remove request"}, fmt.Errorf("%w: invalid JSON: %v", errInvalidSourceRequest, err)
+		}
+		sourceURL = strings.TrimSpace(request.URL)
+		if sourceURL == "" {
+			sourceURL = strings.TrimSpace(request.Q)
+		}
+		if sourceURL == "" && request.SourceID != 0 {
+			if request.SourceID < 0 {
+				return ConsoleResponse{Message: "Invalid remove request"}, fmt.Errorf("%w: source_id must be positive", errInvalidSourceRequest)
+			}
+			var resolved string
+			if err := (*db).QueryRowContext(ctx, `SELECT url FROM Sources WHERE source_id = $1`, request.SourceID).Scan(&resolved); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ConsoleResponse{Message: "Source not found"}, errSourceNotFound
+				}
+				return ConsoleResponse{Message: "Failed to resolve source ID"}, errSourceAuthorizationUnavailable
+			}
+			sourceURL = resolved
+		}
+		if sourceURL == "" {
+			return ConsoleResponse{Message: "Invalid remove request"}, fmt.Errorf("%w: url or source_id is required", errInvalidSourceRequest)
+		}
 	}
 
 	sourceURL = cdb.NormalizeSourceURL(sourceURL)
@@ -1595,10 +1619,16 @@ func performVacuumSourceContext(ctx context.Context, query string, qType int, db
 		filter.URL = cdb.NormalizeSourceURL(query)
 	} else {
 		// Parse the query as a POST request (JSON payload)
-		err := json.Unmarshal([]byte(query), &filter)
+		var request sourceTargetRequest
+		err := json.Unmarshal([]byte(query), &request)
 		if err != nil {
-			return ConsoleResponse{Message: "Invalid vacuum request"}, fmt.Errorf("invalid JSON: %w", err)
+			return ConsoleResponse{Message: "Invalid vacuum request"}, fmt.Errorf("%w: invalid JSON: %v", errInvalidSourceRequest, err)
 		}
+		filter.URL = request.URL
+		if strings.TrimSpace(filter.URL) == "" {
+			filter.URL = request.Q
+		}
+		filter.SourceID = request.SourceID
 	}
 
 	identity, authenticated, err := resolveSourceMutationIdentity(ctx, *db)
@@ -1622,7 +1652,7 @@ func performVacuumSourceContext(ctx context.Context, query string, qType int, db
 		filter.SourceID = int64(sourceID) //nolint:gosec // This is a controlled value
 	}
 	if filter.SourceID == 0 && filter.URL == "" {
-		return ConsoleResponse{Message: "Source ID or URL must be provided"}, fmt.Errorf("missing Source ID or URL")
+		return ConsoleResponse{Message: "Source ID or URL must be provided"}, fmt.Errorf("%w: missing Source ID or URL", errInvalidSourceRequest)
 	}
 
 	// Start a transaction bounded by database.transaction_timeout; the HTTP

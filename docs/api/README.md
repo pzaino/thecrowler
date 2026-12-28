@@ -359,9 +359,9 @@ Internet.
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | GET/POST | `/v1/source/add` | Add a new source. See [addsource](./api/addsource.md) and [email source payloads](./api/email-sources.md). |
-| GET | `/v1/source/remove` | Remove a source and related crawled data. |
+| GET/POST | `/v1/source/remove` | Remove a source and related crawled data. POST is preferred; GET is deprecated and returns `Deprecation` and `Warning` headers. |
 | POST | `/v1/source/update` | Update a source. Email payloads are documented in [email source payloads](./api/email-sources.md). |
-| GET | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. |
+| GET/POST | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. POST is preferred; GET is deprecated and returns `Deprecation` and `Warning` headers. |
 | GET | `/v1/source/status` | Return a bounded, paginated status collection matching one URL using the existing LIKE lookup. |
 | GET | `/v1/source/statuses` | Return a bounded, paginated collection of statuses for all known URLs/sources. |
 | GET | `/v1/source/statuses/filter` | Return a bounded, paginated status collection whose URL contains the literal `q` filter. |
@@ -390,6 +390,17 @@ multi-row LIKE semantics and therefore supports pagination even though its
 historical name describes a single URL lookup. Source status queries preserve
 portable SQL placeholder conventions for PostgreSQL, MySQL and SQLite
 backends.
+
+When `api.auth.enabled` is true, the status routes require a valid bearer
+token. `/v1/source/status` is readable by the verified source owner or an
+`admin`/`superadmin`; `/v1/source/statuses` and
+`/v1/source/statuses/filter` are administrator-only because they enumerate
+multiple sources. Missing authentication returns 401 and unauthorized callers
+receive 403. Authentication-disabled deployments retain the trusted-console
+behavior and must be restricted to a trusted network. Owner/category console
+mutations, VDI configuration inspection endpoints and local authentication
+administration also require an administrative role when authentication is
+enabled.
 
 ### Source page results
 
@@ -727,6 +738,42 @@ personal data, restricting API/console and diagnostic access, and complying with
 applicable contracts and law. Prefer official APIs. Automated tests must remain
 credential-free and use controlled fixtures rather than live public search
 engines.
+
+## HTTP security boundaries
+
+- Sensitive paths containing dotfiles, secret-bearing filenames or traversal
+  segments always return a generic HTTP 404 at the dispatch boundary, before
+  authentication, rate limiting, CORS, plugins, docs/console handlers or
+  `api.return_404` handling. This includes dotfile environment paths such as
+  `/.env`, the API and Events environment-path variants, and repeatedly
+  encoded or normalized secret/traversal variants.
+- Unsupported methods return HTTP 405 with an `Allow` header. Request bodies
+  are bounded (`api.max_request_body_size`; structured JSON and upload bodies
+  use bounded defaults), and internal 5xx error details are redacted from
+  responses.
+- API and Events authentication accepts HS256 bearer tokens whose `iss`,
+  `aud`, `sub`, `jti`, `exp` and `iat` claims are validated. Revocation checks
+  are fail-closed against `AuthRevokedTokens`, and active users/grants are
+  reloaded from the database. Deliberately disabled authentication deployments
+  must be restricted to a trusted network.
+- Events operations require the `events:*` operator scope (manual agent runs
+  also accept `events:agent:run`). Reserved control-plane event types/actions
+  are restricted to authenticated administrators and rejected when
+  authentication is disabled. Event remove and remove-before mutations prefer
+  POST while GET remains supported with `Deprecation` and `Warning` headers.
+  Event list queries are paginated with a default limit of 100 and maximum of
+  1000. See the Events API and agent reference guides for endpoint details.
+- Events ruleset, plugin and agent uploads are bounded to 1 MiB file payloads,
+  accept only bare filenames with allow-listed extensions (`.yaml`/`.yml`/`.json`
+  for rulesets and agents, `.js` for plugins), reject traversal, hidden names,
+  symlinks and destination collisions, validate rulesets/plugins/agent
+  manifests before installation, and install atomically with rollback on
+  registration or event failure. Upload announcements never contain the full
+  file content.
+- CORS preflight is handled before method/authentication/rate limiting.
+  WebSocket upgrades require an explicitly allowed origin when one is present
+  and fail closed when allowed origins are not configured. Events per-client
+  rate-limit state is bounded and idle entries are pruned.
 
 ## Security, rate-limit, robots, and terms considerations
 
