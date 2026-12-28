@@ -99,11 +99,25 @@ var (
 	GRulesEngine rules.RuleEngine // GRulesEngine Global rules engine
 	// Global DB handler
 	dbHandler cdb.Handler
-	// Global Pipeline Status (read only!!!!!)
-	sysPipelineStatus *[]crowler.Status
+	// Global Pipeline Status registry (read only for reporting!).
+	sysPipelineStatusMu sync.RWMutex
+	sysPipelineStatus   *pipelineStatusRegistry
 	// Global VDI pool pointer for read-only status/metrics snapshots.
 	sysVDIPool atomic.Pointer[vdi.Pool]
 )
+
+func setSysPipelineStatus(registry *pipelineStatusRegistry) {
+	sysPipelineStatusMu.Lock()
+	sysPipelineStatus = registry
+	sysPipelineStatusMu.Unlock()
+}
+
+func getSysPipelineStatus() *pipelineStatusRegistry {
+	sysPipelineStatusMu.RLock()
+	registry := sysPipelineStatus
+	sysPipelineStatusMu.RUnlock()
+	return registry
+}
 
 // WorkBlock is a struct that holds all the necessary information to instantiate a new
 // crawling job on the pipeline. It's used to pass the information to the goroutines
@@ -121,7 +135,7 @@ type WorkBlock struct {
 	sel            *vdi.Pool
 	sources        *[]claimedSource
 	RulesEngine    *rules.RuleEngine
-	PipelineStatus *[]crowler.Status
+	PipelineStatus *pipelineStatusRegistry
 	Config         *cfg.Config
 
 	// ctx bounds acquisition/shutdown work for this batch. Nil uses Background.
@@ -215,10 +229,10 @@ func pipelineAttemptFailedStatus(status *crowler.Status, err error, quarantined 
 	} else {
 		status.PipelineStage.Store(crowler.PipelineStageFailed)
 		status.Finalized.Store(true)
-		status.EndTime = time.Now()
+		status.SetEndTime(time.Now())
 	}
 	if err != nil {
-		status.LastError = err.Error()
+		status.SetLastError(err.Error())
 		status.TotalErrors.Add(1)
 	}
 }
@@ -562,10 +576,10 @@ func checkSources(db *cdb.Handler, sel *vdi.Pool, RulesEngine *rules.RuleEngine)
 	if sel != nil {
 		sysVDIPool.Store(sel)
 	}
-	// Initialize the pipeline status slice
-	PipelineStatus := make([]crowler.Status, 0, len(config.Selenium))
-	// Assign the global pipeline status pointer
-	sysPipelineStatus = &PipelineStatus
+	// Initialize the concurrency-safe pipeline status registry.
+	statusRegistry := newPipelineStatusRegistry(defaultPipelineStatusRetention)
+	// Assign the global pipeline status registry pointer.
+	setSysPipelineStatus(statusRegistry)
 	now := time.Now()
 	// Set the maintenance time
 	maintenanceTime := now.Add(time.Duration(config.Crawler.Maintenance) * time.Minute)
@@ -643,7 +657,7 @@ func checkSources(db *cdb.Handler, sel *vdi.Pool, RulesEngine *rules.RuleEngine)
 			sel:            sel,
 			sources:        &sourcesToCrawl,
 			RulesEngine:    RulesEngine,
-			PipelineStatus: &PipelineStatus,
+			PipelineStatus: statusRegistry,
 			Config:         &config,
 			ctx:            context.Background(),
 		}
@@ -786,7 +800,6 @@ func crawlSources(wb *WorkBlock) uint64 {
 		batchWg          sync.WaitGroup
 		refillLock       cmn.SafeMutex // Mutex to protect the refill operation
 		closeChanOnce    sync.Once
-		statusLock       sync.Mutex    // Mutex to protect the PipelineStatus slice
 		TotalSources     atomic.Uint64 // Total Crawled Sources Counter
 		BatchCompleted   atomic.Bool   // Entire Batch Completed (included Refills)
 		LastActivity     atomic.Value  // Last Activity Timestamp
@@ -794,6 +807,11 @@ func crawlSources(wb *WorkBlock) uint64 {
 		RampUpRunning    atomic.Bool   // Ramp Up is currently running
 		BusyInstances    atomic.Int32  // Number of busy pipelines
 	)
+	statusRegistry := wb.PipelineStatus
+	if statusRegistry == nil {
+		statusRegistry = newPipelineStatusRegistry(defaultPipelineStatusRetention)
+		wb.PipelineStatus = statusRegistry
+	}
 	TotalSources.Store(0)
 	BatchCompleted.Store(false)
 	LastActivity.Store(time.Now())
@@ -826,36 +844,53 @@ func crawlSources(wb *WorkBlock) uint64 {
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Pipeline] Max pipelines: %d (eligible VDIs: %d)", maxPipelines, maxPipelines)
 	cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Pipeline] Max sources: %d", wb.Config.Crawler.MaxSources*2)
 
-	// "Reports" go routine, used to produce periodic reports on the pipelines status (during crawling):
-	go func(plStatus *[]crowler.Status) {
+	// "Reports" goroutine, used to produce periodic read-only reports on the
+	// pipelines status while this batch is active. It owns no status
+	// execution state and terminates with the batch.
+	reportStop := make(chan struct{})
+	reportDone := make(chan struct{})
+	var stopReportOnce sync.Once
+	stopReporting := func() {
+		stopReportOnce.Do(func() { close(reportStop) })
+		<-reportDone
+	}
+	defer stopReporting()
+	go func() {
+		defer close(reportDone)
 		interval := time.Duration(wb.Config.Crawler.ReportInterval) * time.Minute
-		now := time.Now()
-		next := now.Add(interval)
-
-		for {
-			anyPipelineStillRunning := false
-			for idx := range *plStatus {
-				status := &(*plStatus)[idx]
-				if status.PipelineRunning.Load() > 0 {
-					anyPipelineStillRunning = true
-					break
-				}
-			}
-
-			// Run the log
-			logStatus(plStatus)
-
-			// Exit condition
-			if !anyPipelineStillRunning && !RampUpRunning.Load() {
-				PipelinesRunning.Store(false)
-				break
-			}
-
-			// Sleep until the exact next interval boundary
-			time.Sleep(time.Until(next))
-			next = next.Add(interval)
+		if interval <= 0 {
+			interval = time.Minute
 		}
-	}(wb.PipelineStatus)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		logStatus(statusRegistry)
+		for {
+			select {
+			case <-reportStop:
+				return
+			case <-ticker.C:
+				logStatus(statusRegistry)
+			}
+		}
+	}()
+
+	batchStop := make(chan struct{})
+	watchdogDone := make(chan struct{})
+	var stopBatchOnce sync.Once
+	stopBatch := func() {
+		stopBatchOnce.Do(func() { close(batchStop) })
+		<-watchdogDone
+	}
+	defer stopBatch()
+
+	// Scheduler-side batch activity: once ramp-up is over and no attempt owns
+	// a status or sits in the source queue, the refill inactivity timer may
+	// close the batch. Reporting never mutates this flow-control state.
+	markIdleIfNoWork := func() {
+		if !RampUpRunning.Load() && statusRegistry.ActiveCount() == 0 && len(sourceChan) == 0 {
+			PipelinesRunning.Store(false)
+		}
+	}
 
 	// "Refill" go routine: (used to avoid pipeline starvation during crawling)
 	go func() {
@@ -996,11 +1031,14 @@ func crawlSources(wb *WorkBlock) uint64 {
 
 	// "Inactivity Watchdog" (used to clean up pipelines that may be gone stale):
 	go func() {
+		defer close(watchdogDone)
 		ticker := time.NewTicker(30 * time.Second) // check every 30 seconds
 		defer ticker.Stop()
 
-		for { //nolint:gosimple // infinite loop is intentional
+		for {
 			select {
+			case <-batchStop:
+				return
 			case <-ticker.C:
 				last := LastActivity.Load().(time.Time)
 				if (time.Since(last) > (5 * time.Minute)) && !PipelinesRunning.Load() && !RampUpRunning.Load() {
@@ -1059,8 +1097,7 @@ func crawlSources(wb *WorkBlock) uint64 {
 			defer batchWg.Done()
 
 			var (
-				currentStatusIdx *int
-				starves          int // Counter for starvation
+				starves int // Counter for starvation
 			)
 			RefreshLastActivity() // Reset activity
 
@@ -1119,63 +1156,52 @@ func crawlSources(wb *WorkBlock) uint64 {
 				if isNullSource(source) {
 					cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Pipeline] Source URL starts with 'null:', skipping crawling and deleting source ID %d on VDI slot %d", source.Source.ID, vdiSlot+1)
 					handleNullSourceDeletion(&wb.db, source, nullSourceDeleteChan)
+					markIdleIfNoWork()
 					continue
 				}
 
 				TotalSources.Add(1)  // Increment the total sources counter
 				BusyInstances.Add(1) // Increment busy instances counter
 
-				// This makes sur we reuse always the same PipelineStatus index
-				// for this goroutine instance:
-				var statusIdx int
-				// Getting a new status index must be protected by a lock
-				statusLock.Lock()
-				if currentStatusIdx == nil {
-					// Get a new or available pipeline status index
-					// (at startup or when extra data collections are ongoing and we need to move on to the next web collection)
-					statusIdx = getAvailableOrNewPipelineStatus(wb)
-				} else {
-					// reuse current status index (we completed all types of collections)
-					statusIdx = *currentStatusIdx
-				}
-				if statusIdx >= len(*wb.PipelineStatus) {
-					// Safety check, if we are out of bounds, we need to append a new status
-					*wb.PipelineStatus = append(*wb.PipelineStatus, crowler.Status{})
-					if len(*wb.PipelineStatus) > maxPipelines {
-						maxPipelines = len(*wb.PipelineStatus)
+				// Allocate and reserve an independently owned status object
+				// for this attempt before any VDI acquisition begins.
+				attempt := statusRegistry.Acquire(source.Source)
+				if attempt == nil || attempt.Status() == nil {
+					cmn.DebugMsg(cmn.DbgLvlError,
+						"[DEBUG-Pipeline] Could not allocate pipeline status for source %s (ID: %d) on VDI slot %d",
+						source.Source.URL, source.Source.ID, vdiSlot+1)
+					reportClaimedSourceOutcome(&wb.db, source, cdb.SourceCrawlOutcomeFailed,
+						errors.New("pipeline status registry unavailable"), 10*time.Second)
+					BusyInstances.Add(-1)
+					if BusyInstances.Load() < 0 {
+						BusyInstances.Store(0)
 					}
+					continue
 				}
+				status := attempt.Status()
+				PipelinesRunning.Store(true)
+				cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Pipeline] Received source: %s (ID: %d) for VDI slot %d on Pipeline: %d", source.Source.URL, source.Source.ID, vdiSlot+1, attempt.PipelineID()+1)
 
-				now := time.Now()
-				(*wb.PipelineStatus)[statusIdx] = crowler.Status{
-					PipelineID:      uint64(statusIdx), //nolint:gosec // it's safe here.
-					Source:          source.Source.URL,
-					SourceID:        source.Source.ID,
-					VDIID:           "",
-					StartTime:       now,
-					EndTime:         time.Time{},
-					PipelineRunning: atomic.Int32{},
-				}
-				(*wb.PipelineStatus)[statusIdx].PipelineRunning.Store(1) // active pipeline; stage distinguishes waiting/running
-				(*wb.PipelineStatus)[statusIdx].PipelineStage.Store(crowler.PipelineStageWaitingForVDI)
-				statusLock.Unlock()
-
-				cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Pipeline] Received source: %s (ID: %d) for VDI slot %d on Pipeline: %d", source.Source.URL, source.Source.ID, vdiSlot+1, statusIdx+1)
-
-				// Start crawling the website
+				// Start crawling the website.
 				// startCrawling will spawn a crawling thread and return, so we need to wait for
 				// that thread to complete:
 				var crawlWG sync.WaitGroup
-				startCrawling(wb, &crawlWG, source, statusIdx, RefreshLastActivity)
+				startCrawling(wb, &crawlWG, source, status, RefreshLastActivity)
 				crawlWG.Wait()
 
-				status := &(*wb.PipelineStatus)[statusIdx]
-				if status.Quarantined.Load() || !status.Finalized.Load() ||
-					status.NetInfoRunning.Load() == 1 || status.HTTPInfoRunning.Load() == 1 {
-					currentStatusIdx = nil
-				} else {
-					currentStatusIdx = &statusIdx
+				// The terminal result has been received and the crawl
+				// finalizer/lease disposition/source updates have completed:
+				// release the exclusive status ownership. The retained status
+				// object stays intact for reporting and any quarantined worker.
+				if !statusRegistry.Release(attempt) {
+					cmn.DebugMsg(cmn.DbgLvlWarn,
+						"[DEBUG-Pipeline] Stale status ownership release ignored for source %d on Pipeline: %d",
+						source.Source.ID, attempt.PipelineID()+1)
 				}
+				if config.Prometheus.Enabled && statusRegistry.ActiveCount() == 0 {
+					deleteMetricsForRegistry(statusRegistry, status)
+				}
+				markIdleIfNoWork()
 				RefreshLastActivity() // Reset activity
 				BusyInstances.Add(-1) // Decrement busy instances counter
 				if BusyInstances.Load() < 0 {
@@ -1189,6 +1215,7 @@ func crawlSources(wb *WorkBlock) uint64 {
 	}
 
 	RampUpRunning.Store(false) // Ramp-up phase is over
+	markIdleIfNoWork()
 	batchWg.Wait()
 	// Sources still queued at batch shutdown were claimed but never crawled.
 	// Release their fenced attempts without blocking the batch teardown;
@@ -1200,11 +1227,9 @@ func crawlSources(wb *WorkBlock) uint64 {
 
 	cmn.DebugMsg(cmn.DbgLvlInfo, "All sources in this batch have been crawled.")
 
-	for idx := 0; idx < maxPipelines; idx++ {
-		if idx < len(*wb.PipelineStatus) {
-			(*wb.PipelineStatus)[idx].PipelineRunning.Store(0)
-		}
-	}
+	// Terminal status reports are retained by the ownership-aware registry
+	// (bounded by its retention limit); batch teardown never mutates another
+	// attempt's runtime status or quarantine visibility.
 
 	return TotalSources.Load() // Return the total number of sources crawled
 }
@@ -1293,41 +1318,18 @@ func monitorBatchAndRefill(wb *WorkBlock, need int) ([]claimedSource, error) {
 	return newSources, nil
 }
 
-func getAvailableOrNewPipelineStatus(wb *WorkBlock) int {
-	for idx := range *wb.PipelineStatus {
-		status := &(*wb.PipelineStatus)[idx]
-		if status.Quarantined.Load() {
-			// An old worker may still own references to this status slot.
-			continue
-		}
-		if status.PipelineRunning.Load() == 1 || status.CrawlingRunning.Load() == 1 ||
-			status.NetInfoRunning.Load() == 1 || status.HTTPInfoRunning.Load() == 1 {
-			continue
-		}
-		if status.PipelineRunning.Load() > 0 && !status.Finalized.Load() {
-			continue
-		}
-		return idx //nolint:gosec // it's safe here.
-	}
-	// All are busy, quarantined or reserved → add a new one.
-	newIdx := len(*wb.PipelineStatus)
-	*wb.PipelineStatus = append(*wb.PipelineStatus, crowler.Status{
-		PipelineID: uint64(newIdx),
-	})
-	return newIdx
-}
+// crawlWebsiteForStart is the crawler entry point used by startCrawling. It is
+// a package variable so lifecycle tests can exercise scheduler/status
+// failure paths deterministically without a live VDI/browser.
+var crawlWebsiteForStart = crowler.CrawlWebsite
 
-func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx int, refresh func()) {
+func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, status *crowler.Status, refresh func()) {
 	if wg != nil {
 		wg.Add(1)
 	}
 
-	var status *crowler.Status
-	if wb != nil && wb.PipelineStatus != nil && idx >= 0 && idx < len(*wb.PipelineStatus) {
-		status = &((*wb.PipelineStatus)[idx])
-		if status != nil {
-			status.PipelineStage.Store(crowler.PipelineStageWaitingForVDI)
-		}
+	if status != nil {
+		status.PipelineStage.Store(crowler.PipelineStageWaitingForVDI)
 	}
 
 	emailDependencies, err := newEmailPipelineDependencies(wb.Config.Email, wb.db)
@@ -1437,7 +1439,7 @@ func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx 
 		}
 
 		if status != nil {
-			status.VDIID = vdiInstance.Config.Name
+			status.SetVDIID(vdiInstance.Config.Name)
 			status.PipelineStage.Store(crowler.PipelineStageBrowserStarting)
 		}
 		cmn.DebugMsg(cmn.DbgLvlDebug2,
@@ -1446,6 +1448,10 @@ func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx 
 
 		completionCh := make(chan crowler.CrawlCompletion, 1)
 		releaseVDI := make(chan vdi.SeleniumInstance, 1)
+		pipelineIndex := uint64(0)
+		if status != nil {
+			pipelineIndex = status.Snapshot().PipelineID
+		}
 		args := crowler.Pars{
 			Context:           wb.context(),
 			SourceCrawl:       source.Handoff,
@@ -1454,7 +1460,7 @@ func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx 
 			Sel:               wb.sel,
 			SelIdx:            lease.Index,
 			RE:                wb.RulesEngine,
-			Index:             uint64(idx), //nolint:gosec // idx is a small pipeline index.
+			Index:             pipelineIndex,
 			Status:            status,
 			Refresh:           refresh,
 			EmailDependencies: emailDependencies,
@@ -1462,7 +1468,7 @@ func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx 
 			Completion:        completionCh,
 		}
 		browserStarted = true
-		crawlErr := crowler.CrawlWebsite(&args, vdiInstance, releaseVDI)
+		crawlErr := crawlWebsiteForStart(&args, vdiInstance, releaseVDI)
 
 		var completion crowler.CrawlCompletion
 		select {
@@ -1510,22 +1516,28 @@ func startCrawling(wb *WorkBlock, wg *sync.WaitGroup, source claimedSource, idx 
 	}()
 }
 
-func logStatus(PipelineStatus *[]crowler.Status) {
-	// Log the status of the pipelines
+func logStatus(PipelineStatus interface{}) {
+	// Log the status of the pipelines. Reporting is strictly observational:
+	// it reads synchronized snapshots and never mutates execution state or
+	// release ownership.
 	const (
 		sepRLine = "====================================="
 		sepPLine = "-------------------------------------"
 	)
+	registry, _ := PipelineStatus.(*pipelineStatusRegistry)
+	views := reportingStatusViews(PipelineStatus)
 	report := "Pipelines status report\n"
 	report += sepRLine + "\n"
 	runningPipelines := 0
 
-	for idx := 0; idx < len(*PipelineStatus); idx++ {
-		status := &(*PipelineStatus)[idx]
-		if status.PipelineRunning.Load() == 0 {
+	for _, view := range views {
+		status := view.Snapshot
+		if status.PipelineRunning == 0 && !view.Active {
 			continue
 		}
-		runningPipelines++
+		if view.Active && status.PipelineRunning == 1 {
+			runningPipelines++
+		}
 
 		var totalRunningTime time.Duration
 		if status.EndTime.IsZero() {
@@ -1533,54 +1545,44 @@ func logStatus(PipelineStatus *[]crowler.Status) {
 		} else {
 			totalRunningTime = status.EndTime.Sub(status.StartTime)
 		}
-		totalLinksToGo := status.TotalLinks.Load() - (status.TotalPages.Load() + status.TotalSkipped.Load() + status.TotalDuplicates.Load())
+		totalLinksToGo := status.TotalLinks - (status.TotalPages + status.TotalSkipped + status.TotalDuplicates)
 		if totalLinksToGo < 0 {
 			totalLinksToGo = 0
 		}
-		// Reporting is observation only: stages are owned by the crawl/scheduler.
-		// Never mutate DetectedState or cancellation state from a report.
 
 		// Prepare the report (pipelineID + 1 is to avoid the pipeline 0 which seems to confuse many people)
-		report += fmt.Sprintf("               Pipeline: %d of %d\n", status.PipelineID+1, len(*PipelineStatus))
+		report += fmt.Sprintf("               Pipeline: %d of %d\n", status.PipelineID+1, len(views))
 		report += fmt.Sprintf("                 Source: %s\n", status.Source)
 		report += fmt.Sprintf("              Source ID: %d\n", status.SourceID)
 		report += fmt.Sprintf("                 VDI ID: %s\n", status.VDIID)
 		report += fmt.Sprintf("         VDI Session ID: %s\n", status.VDISID)
 		report += fmt.Sprintf("              ContextID: %s\n", status.ContextID)
-		report += fmt.Sprintf("        Pipeline status: %s\n", StatusStr(int(status.PipelineRunning.Load())))
-		report += fmt.Sprintf("        Pipeline stage: %s\n", crowler.PipelineStageStr(status.PipelineStage.Load()))
+		report += fmt.Sprintf("        Pipeline status: %s\n", StatusStr(int(status.PipelineRunning)))
+		report += fmt.Sprintf("        Pipeline stage: %s\n", crowler.PipelineStageStr(status.PipelineStage))
 		report += fmt.Sprintf("            VDI state: %s\n", statusVDIState(status))
-		report += fmt.Sprintf("        Crawling status: %s\n", StatusStr(int(status.CrawlingRunning.Load())))
-		report += fmt.Sprintf("         NetInfo status: %s\n", StatusStr(int(status.NetInfoRunning.Load())))
-		report += fmt.Sprintf("        HTTPInfo status: %s\n", StatusStr(int(status.HTTPInfoRunning.Load())))
+		report += fmt.Sprintf("        Crawling status: %s\n", StatusStr(int(status.CrawlingRunning)))
+		report += fmt.Sprintf("         NetInfo status: %s\n", StatusStr(int(status.NetInfoRunning)))
+		report += fmt.Sprintf("        HTTPInfo status: %s\n", StatusStr(int(status.HTTPInfoRunning)))
 		report += fmt.Sprintf("           Running Time: %s\n", totalRunningTime)
-		report += fmt.Sprintf("    Total Crawled Pages: %d\n", status.TotalPages.Load())
-		report += fmt.Sprintf("           Total Errors: %d\n", status.TotalErrors.Load())
-		report += fmt.Sprintf("  Total Collected Links: %d\n", status.TotalLinks.Load())
-		report += fmt.Sprintf("    Total Skipped Links: %d\n", status.TotalSkipped.Load())
-		report += fmt.Sprintf(" Total Duplicated Links: %d\n", status.TotalDuplicates.Load())
+		report += fmt.Sprintf("    Total Crawled Pages: %d\n", status.TotalPages)
+		report += fmt.Sprintf("           Total Errors: %d\n", status.TotalErrors)
+		report += fmt.Sprintf("  Total Collected Links: %d\n", status.TotalLinks)
+		report += fmt.Sprintf("    Total Skipped Links: %d\n", status.TotalSkipped)
+		report += fmt.Sprintf(" Total Duplicated Links: %d\n", status.TotalDuplicates)
 		report += fmt.Sprintf("Total Links to complete: %d\n", totalLinksToGo)
-		report += fmt.Sprintf("          Total Scrapes: %d\n", status.TotalScraped.Load())
-		report += fmt.Sprintf("          Total Actions: %d\n", status.TotalActions.Load())
-		report += fmt.Sprintf("        Last Page Retry: %d\n", status.LastRetry.Load())
+		report += fmt.Sprintf("          Total Scrapes: %d\n", status.TotalScraped)
+		report += fmt.Sprintf("          Total Actions: %d\n", status.TotalActions)
+		report += fmt.Sprintf("        Last Page Retry: %d\n", status.LastRetry)
 		report += fmt.Sprintf("         Last Page Wait: %f\n", status.LastWait)
 		report += fmt.Sprintf("        Last Page Delay: %f\n", status.LastDelay)
 		report += fmt.Sprintf("       Collection State: %s\n", pipelineCollectionState(status))
 		report += sepPLine + "\n"
 
-		// Update the metrics
-		updateMetrics(status)
-
-		// If the pipeline is completed or errored, delete metrics from Pushgateway
-		if (status.PipelineRunning.Load() == 2) || (status.PipelineRunning.Load() == 3) {
-			// Delete before resetting
-			deleteMetricsFor(status)
-		}
-
-		// Reset only completed non-quarantined display slots; quarantined status
-		// slots remain visible and are never reused by a new attempt.
-		if status.PipelineRunning.Load() >= 2 && !status.Quarantined.Load() {
-			status.PipelineRunning.Store(0)
+		// Push metrics only for attempts still owned by an active scheduler.
+		// Terminal reports remain readable in the registry and are never used
+		// to delete or reset another attempt's metrics.
+		if view.Active {
+			updateMetricsForRegistry(registry, view.Status, status)
 		}
 	}
 	if pool := sysVDIPool.Load(); pool != nil {
@@ -1748,25 +1750,89 @@ func vdiPoolSnapshot() map[string]interface{} {
 	return snapshot
 }
 
-func deleteMetricsFor(status *crowler.Status) {
+// pipelineMetricsMu serializes metric network operations only. Status
+// ownership allocation never waits on it, and registry state locks are never
+// held while pushing to or deleting from Pushgateway.
+var pipelineMetricsMu sync.Mutex
+
+const pipelineMetricsNetworkTimeout = 5 * time.Second
+
+var pipelineMetricsHTTPClient = &http.Client{Timeout: pipelineMetricsNetworkTimeout}
+
+func deleteMetricsFor(source interface{}) {
+	deleteMetricsForRegistry(getSysPipelineStatus(), source)
+}
+
+func deleteMetricsForRegistry(registry *pipelineStatusRegistry, source interface{}) {
+	status, ok := statusSnapshotFrom(source)
+	if !ok {
+		return
+	}
 	if !config.Prometheus.Enabled {
 		return
 	}
+	if registry != nil && registry.ActiveCount() > 0 {
+		return
+	}
+	pipelineMetricsMu.Lock()
+	defer pipelineMetricsMu.Unlock()
+	if registry != nil && registry.ActiveCount() > 0 {
+		return
+	}
+	deleteEngineMetrics(status)
+}
 
+func deleteEngineMetrics(status crowler.StatusSnapshot) {
+	if !config.Prometheus.Enabled {
+		return
+	}
 	engine := cmn.GetMicroServiceName()
 	pid := fmt.Sprintf("%d", status.PipelineID)
 	url := "http://" + config.Prometheus.Host + ":" + strconv.Itoa(config.Prometheus.Port)
 
 	// Job only; no grouping labels
-	if err := push.New(url, "crowler_engine").Delete(); err != nil {
+	if err := push.New(url, "crowler_engine").Client(pipelineMetricsHTTPClient).Delete(); err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Could not delete metrics for engine=%s pipeline=%s: %v", engine, pid, err)
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "Metrics deleted for engine=%s pipeline=%s", engine, pid)
 	}
 }
 
-func updateMetrics(status *crowler.Status) {
+func updateMetrics(source interface{}) {
+	status, ok := statusSnapshotFrom(source)
+	if !ok {
+		return
+	}
+	var statusPtr *crowler.Status
+	if pointer, isPointer := source.(*crowler.Status); isPointer {
+		statusPtr = pointer
+	}
+	updateMetricsForRegistry(getSysPipelineStatus(), statusPtr, status)
+}
+
+func updateMetricsForRegistry(registry *pipelineStatusRegistry, statusPtr *crowler.Status, status crowler.StatusSnapshot) {
 	if !config.Prometheus.Enabled {
+		return
+	}
+	if status.PipelineRunning != 1 {
+		return
+	}
+	// Never push a stale reporting snapshot for an attempt whose ownership
+	// ended (or whose numerical pipeline ID was reused by a newer attempt).
+	if registry != nil && statusPtr != nil && !registry.isActiveStatus(statusPtr, status.PipelineID) {
+		return
+	}
+	// Serialize metric network operations only; never hold a registry state
+	// lock or block status ownership allocation during Pushgateway I/O.
+	pipelineMetricsMu.Lock()
+	defer pipelineMetricsMu.Unlock()
+	if registry != nil && statusPtr != nil && !registry.isActiveStatus(statusPtr, status.PipelineID) {
+		return
+	}
+	if statusPtr != nil {
+		status = statusPtr.Snapshot()
+	}
+	if status.PipelineRunning != 1 {
 		return
 	}
 
@@ -1786,28 +1852,29 @@ func updateMetrics(status *crowler.Status) {
 		updateVDIPoolMetrics(pool)
 	}
 
-	// Update all metrics from Status
-	gaugeTotalPages.With(labels).Set(float64(status.TotalPages.Load()))
-	gaugeTotalLinks.With(labels).Set(float64(status.TotalLinks.Load()))
-	gaugeTotalSkipped.With(labels).Set(float64(status.TotalSkipped.Load()))
-	gaugeTotalDuplicates.With(labels).Set(float64(status.TotalDuplicates.Load()))
-	gaugeTotalErrors.With(labels).Set(float64(status.TotalErrors.Load()))
-	gaugeTotalScraped.With(labels).Set(float64(status.TotalScraped.Load()))
-	gaugeTotalActions.With(labels).Set(float64(status.TotalActions.Load()))
-	gaugeTotalFuzzing.With(labels).Set(float64(status.TotalFuzzing.Load()))
-	gaugeCurrentDepth.With(labels).Set(float64(status.CurrentDepth.Load()))
-	gaugeLastRetry.With(labels).Set(float64(status.LastRetry.Load()))
+	// Update all metrics from the synchronized status snapshot.
+	gaugeTotalPages.With(labels).Set(float64(status.TotalPages))
+	gaugeTotalLinks.With(labels).Set(float64(status.TotalLinks))
+	gaugeTotalSkipped.With(labels).Set(float64(status.TotalSkipped))
+	gaugeTotalDuplicates.With(labels).Set(float64(status.TotalDuplicates))
+	gaugeTotalErrors.With(labels).Set(float64(status.TotalErrors))
+	gaugeTotalScraped.With(labels).Set(float64(status.TotalScraped))
+	gaugeTotalActions.With(labels).Set(float64(status.TotalActions))
+	gaugeTotalFuzzing.With(labels).Set(float64(status.TotalFuzzing))
+	gaugeCurrentDepth.With(labels).Set(float64(status.CurrentDepth))
+	gaugeLastRetry.With(labels).Set(float64(status.LastRetry))
 	gaugeLastWait.With(labels).Set(status.LastWait)
 	gaugeLastDelay.With(labels).Set(status.LastDelay)
-	gaugePipelineRunning.With(labels).Set(float64(status.PipelineRunning.Load()))
-	gaugeCrawlingRunning.With(labels).Set(float64(status.CrawlingRunning.Load()))
-	gaugeNetInfoRunning.With(labels).Set(float64(status.NetInfoRunning.Load()))
-	gaugeHTTPInfoRunning.With(labels).Set(float64(status.HTTPInfoRunning.Load()))
-	gaugeDetectedState.With(labels).Set(float64(status.DetectedState.Load()))
-	gaugePipelineStage.With(labels).Set(float64(status.PipelineStage.Load()))
+	gaugePipelineRunning.With(labels).Set(float64(status.PipelineRunning))
+	gaugeCrawlingRunning.With(labels).Set(float64(status.CrawlingRunning))
+	gaugeNetInfoRunning.With(labels).Set(float64(status.NetInfoRunning))
+	gaugeHTTPInfoRunning.With(labels).Set(float64(status.HTTPInfoRunning))
+	gaugeDetectedState.With(labels).Set(float64(status.DetectedState))
+	gaugePipelineStage.With(labels).Set(float64(status.PipelineStage))
 
 	// Prepare push collector (NO grouping labels)
 	p := push.New(url, "crowler_engine").
+		Client(pipelineMetricsHTTPClient).
 		Collector(gaugeTotalPages).
 		Collector(gaugeTotalLinks).
 		Collector(gaugeTotalSkipped).
@@ -1839,54 +1906,47 @@ func updateMetrics(status *crowler.Status) {
 		p = p.Collector(collector)
 	}
 
-	// Push metrics
+	// Push metrics; reporting never mutates execution state or deletes another
+	// attempt's metrics.
 	if err := p.Push(); err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "Could not push metrics: %v", err)
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlInfo, "Metrics pushed for engine=%s pipeline=%s", engine, pid)
 	}
-
-	// Remove metrics when pipeline completes
-	running := status.PipelineRunning.Load()
-	if running == 2 || running == 3 {
-		if err := push.New(url, "crowler_engine").Delete(); err != nil {
-			cmn.DebugMsg(cmn.DbgLvlError, "Could not delete metrics: %v", err)
-		} else {
-			cmn.DebugMsg(cmn.DbgLvlInfo, "Metrics deleted for engine=%s pipeline=%s", engine, pid)
-		}
-	}
 }
 
-func statusVDIState(status *crowler.Status) string {
-	if status == nil {
+func statusVDIState(source interface{}) string {
+	status, ok := statusSnapshotFrom(source)
+	if !ok {
 		return "unknown"
 	}
-	if status.Quarantined.Load() {
+	if status.Quarantined {
 		return "quarantined"
 	}
 	if status.VDIID == "" {
-		if status.PipelineStage.Load() == crowler.PipelineStageWaitingForVDI {
+		if status.PipelineStage == crowler.PipelineStageWaitingForVDI {
 			return "waiting"
 		}
 		return "none"
 	}
-	if status.Finalized.Load() || status.PipelineRunning.Load() >= 2 {
+	if status.Finalized || status.PipelineRunning >= 2 {
 		return "released"
 	}
 	return "leased"
 }
 
-func pipelineCollectionState(status *crowler.Status) string {
-	if status == nil {
+func pipelineCollectionState(source interface{}) string {
+	status, ok := statusSnapshotFrom(source)
+	if !ok {
 		return "Fully operational"
 	}
-	if status.Quarantined.Load() || status.PipelineStage.Load() == crowler.PipelineStageQuarantined {
+	if status.Quarantined || status.PipelineStage == crowler.PipelineStageQuarantined {
 		return "VDI quarantined (offline)"
 	}
-	if status.DetectedState.Load()&0x01 != 0 {
+	if status.DetectedState&0x01 != 0 {
 		return "Stale-Processing detected!"
 	}
-	switch status.PipelineStage.Load() {
+	switch status.PipelineStage {
 	case crowler.PipelineStageWaitingForVDI:
 		return "Waiting for VDI"
 	case crowler.PipelineStageBrowserStarting:
@@ -2334,21 +2394,24 @@ func newHeartbeatResponseEvent(event cdb.Event, now time.Time) cdb.Event {
 	responseEvent.Details["status"] = "ok"
 	responseEvent.Details["type"] = "heartbeat_response"
 	// Add the current pipeline status and VDI pool snapshot to the response event
-	responseEvent.Details["pipeline_status"] = pipelineStatusJSON(sysPipelineStatus)
+	responseEvent.Details["pipeline_status"] = pipelineStatusJSON(getSysPipelineStatus())
 	responseEvent.Details["vdi_pool"] = vdiPoolSnapshot()
 
 	responseEvent.Action = "new"
 	return responseEvent
 }
 
-func pipelineStatusJSON(PipelineStatus *[]crowler.Status) []PipelineStatusReport {
-	reports := make([]PipelineStatusReport, 0, len(*PipelineStatus))
+func pipelineStatusJSON(PipelineStatus interface{}) []PipelineStatusReport {
+	views := reportingStatusViews(PipelineStatus)
+	reports := make([]PipelineStatusReport, 0, len(views))
 
-	for idx := 0; idx < len(*PipelineStatus); idx++ {
-		status := &(*PipelineStatus)[idx]
+	for _, view := range views {
+		status := view.Snapshot
 
-		// Skip non running
-		if status.PipelineRunning.Load() == 0 {
+		// Skip inactive/idle entries; terminal reports remain bounded in the
+		// registry and keep their Completed/Failed status labels without being
+		// mistaken for active work.
+		if status.PipelineRunning == 0 && !view.Active {
 			continue
 		}
 
@@ -2359,14 +2422,11 @@ func pipelineStatusJSON(PipelineStatus *[]crowler.Status) []PipelineStatusReport
 			totalRunningTime = status.EndTime.Sub(status.StartTime)
 		}
 
-		totalLinksToGo := status.TotalLinks.Load() -
-			(status.TotalPages.Load() + status.TotalSkipped.Load() + status.TotalDuplicates.Load())
+		totalLinksToGo := status.TotalLinks -
+			(status.TotalPages + status.TotalSkipped + status.TotalDuplicates)
 		if totalLinksToGo < 0 {
 			totalLinksToGo = 0
 		}
-
-		// Stale state is never derived or mutated by a status report. The
-		// pipeline stage is owned by the crawl/scheduler lifecycle.
 
 		reports = append(reports, PipelineStatusReport{
 			PipelineID:      status.PipelineID + 1,
@@ -2374,31 +2434,27 @@ func pipelineStatusJSON(PipelineStatus *[]crowler.Status) []PipelineStatusReport
 			SourceID:        status.SourceID,
 			VDIID:           status.VDIID,
 			ContextID:       status.ContextID,
-			PipelineStatus:  StatusStr(int(status.PipelineRunning.Load())),
-			PipelineStage:   crowler.PipelineStageStr(status.PipelineStage.Load()),
+			PipelineStatus:  StatusStr(int(status.PipelineRunning)),
+			PipelineStage:   crowler.PipelineStageStr(status.PipelineStage),
 			VDIState:        statusVDIState(status),
-			CrawlingStatus:  StatusStr(int(status.CrawlingRunning.Load())),
-			NetInfoStatus:   StatusStr(int(status.NetInfoRunning.Load())),
-			HTTPInfoStatus:  StatusStr(int(status.HTTPInfoRunning.Load())),
+			CrawlingStatus:  StatusStr(int(status.CrawlingRunning)),
+			NetInfoStatus:   StatusStr(int(status.NetInfoRunning)),
+			HTTPInfoStatus:  StatusStr(int(status.HTTPInfoRunning)),
 			RunningTime:     totalRunningTime.String(),
-			TotalPages:      int64(status.TotalPages.Load()),
-			TotalErrors:     int64(status.TotalErrors.Load()),
-			TotalLinks:      int64(status.TotalLinks.Load()),
-			TotalSkipped:    int64(status.TotalSkipped.Load()),
-			TotalDuplicates: int64(status.TotalDuplicates.Load()),
+			TotalPages:      int64(status.TotalPages),
+			TotalErrors:     int64(status.TotalErrors),
+			TotalLinks:      int64(status.TotalLinks),
+			TotalSkipped:    int64(status.TotalSkipped),
+			TotalDuplicates: int64(status.TotalDuplicates),
 			TotalLinksToGo:  int64(totalLinksToGo),
-			TotalScrapes:    int64(status.TotalScraped.Load()),
-			TotalActions:    int64(status.TotalActions.Load()),
-			LastRetry:       int64(status.LastRetry.Load()),
+			TotalScrapes:    int64(status.TotalScraped),
+			TotalActions:    int64(status.TotalActions),
+			LastRetry:       int64(status.LastRetry),
 			LastWait:        status.LastWait,
 			LastDelay:       status.LastDelay,
 			CollectionState: pipelineCollectionState(status),
 			EmailSummary:    status.EmailSummary,
 		})
-
-		if status.PipelineRunning.Load() >= 2 && !status.Quarantined.Load() {
-			status.PipelineRunning.Store(0)
-		}
 	}
 
 	return reports

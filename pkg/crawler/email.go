@@ -281,7 +281,7 @@ func crawlEmailWithResultHandler(ctx context.Context, args *Pars, resultHandler 
 	if summarizingRunner, ok := runner.(mail.SummarizingSourceRunner); ok {
 		summary, runErr := summarizingRunner.RunSourceWithSummary(ctx, request)
 		if args.Status != nil {
-			args.Status.EmailSummary = &summary
+			args.Status.SetEmailSummary(&summary)
 		}
 		if encoded, marshalErr := json.Marshal(summary); marshalErr == nil {
 			cmn.DebugMsg(cmn.DbgLvlInfo, "mail_pipeline_summary=%s", encoded)

@@ -62,6 +62,7 @@ var (
 var (
 	errCrawlFenced        = errors.New("source crawl fence lost")
 	errCrawlTimeout       = errors.New("timeout during crawling")
+	errCrawlAborted       = errors.New("crawl attempt aborted")
 	errSessionQuarantined = errors.New("crawl session is quarantined")
 	errClickNoNavigation  = errors.New("click did not navigate")
 	errClickSameDocument  = errors.New("click is a same-document transition")

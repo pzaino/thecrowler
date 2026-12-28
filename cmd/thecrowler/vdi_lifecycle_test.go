@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -73,17 +74,10 @@ func newLifecycleMainPool(t *testing.T, names ...string) *vdi.Pool {
 }
 
 func newLifecycleMainWorkBlock(pool *vdi.Pool, allowed string) *WorkBlock {
-	statuses := []crowler.Status{{
-		PipelineID: 0,
-		Source:     "https://example.test/",
-		SourceID:   42,
-		StartTime:  time.Now(),
-	}}
-	statuses[0].PipelineRunning.Store(1)
-	statuses[0].PipelineStage.Store(crowler.PipelineStageWaitingForVDI)
+	statuses := newPipelineStatusRegistry(defaultPipelineStatusRetention)
 	return &WorkBlock{
 		sel:            pool,
-		PipelineStatus: &statuses,
+		PipelineStatus: statuses,
 		Config: &cfg.Config{Crawler: cfg.Crawler{
 			VDIName:    allowed,
 			MaxSources: 1,
@@ -126,14 +120,18 @@ func TestStartCrawlingAcquisitionTimeoutTerminatesWithBoundedWait(t *testing.T) 
 		Source:  cdb.Source{ID: 42, URL: "https://example.test/"},
 		Handoff: coordinator,
 	}
+	attempt := wb.PipelineStatus.Acquire(source.Source)
+	if attempt == nil {
+		t.Fatal("status allocation failed")
+	}
+	status := attempt.Status()
 	var wg sync.WaitGroup
 	start := time.Now()
-	startCrawling(wb, &wg, source, 0, nil)
+	startCrawling(wb, &wg, source, status, nil)
 	waitWG(t, &wg, 2*time.Second)
 	if elapsed := time.Since(start); elapsed < 30*time.Millisecond || elapsed > time.Second {
 		t.Fatalf("bounded acquisition returned after %v", elapsed)
 	}
-	status := &(*wb.PipelineStatus)[0]
 	if status.LastError == "" || !strings.Contains(status.LastError, "busy") {
 		t.Fatalf("status LastError = %q, want busy acquisition timeout", status.LastError)
 	}
@@ -165,16 +163,17 @@ func TestStartCrawlingPreAcquisitionClaimLossPreventsBrowserWork(t *testing.T) {
 	}
 	wb := newLifecycleMainWorkBlock(pool, "vdi-1")
 	source := claimedSource{Source: cdb.Source{ID: 42, URL: "https://example.test/"}, Handoff: coordinator}
+	attempt := wb.PipelineStatus.Acquire(source.Source)
+	status := attempt.Status()
 	var wg sync.WaitGroup
-	startCrawling(wb, &wg, source, 0, nil)
+	startCrawling(wb, &wg, source, status, nil)
 	waitWG(t, &wg, 2*time.Second)
 
 	if pool.Stats().Acquired != 0 || pool.Available() != 1 {
 		t.Fatalf("claim loss still acquired VDI: stats=%+v available=%d", pool.Stats(), pool.Available())
 	}
-	status := &(*wb.PipelineStatus)[0]
-	if !status.Finalized.Load() || status.LastError == "" {
-		t.Fatalf("status after pre-acquire claim loss = %+v", status)
+	if !status.Finalized.Load() || status.GetLastError() == "" {
+		t.Fatalf("status after pre-acquire claim loss = %+v", status.Snapshot())
 	}
 	coordinator.mu.Lock()
 	reports := append([]cdb.SourceCrawlTerminalOutcome(nil), coordinator.reports...)
@@ -195,17 +194,18 @@ func TestStartCrawlingPostAcquisitionClaimLossReleasesUnusedLease(t *testing.T) 
 	}
 	wb := newLifecycleMainWorkBlock(pool, "vdi-1")
 	source := claimedSource{Source: cdb.Source{ID: 42, URL: "https://example.test/"}, Handoff: coordinator}
+	attempt := wb.PipelineStatus.Acquire(source.Source)
+	status := attempt.Status()
 	var wg sync.WaitGroup
-	startCrawling(wb, &wg, source, 0, nil)
+	startCrawling(wb, &wg, source, status, nil)
 	waitWG(t, &wg, 2*time.Second)
 
 	stats := pool.Stats()
 	if stats.Acquired != 1 || stats.Released != 1 || stats.Leased != 0 || stats.Quarantined != 0 || pool.Available() != 1 {
 		t.Fatalf("post-acquire claim loss did not safely release unused lease: stats=%+v available=%d", stats, pool.Available())
 	}
-	status := &(*wb.PipelineStatus)[0]
-	if !status.Finalized.Load() || status.LastError == "" {
-		t.Fatalf("status after post-acquire claim loss = %+v", status)
+	if !status.Finalized.Load() || status.GetLastError() == "" {
+		t.Fatalf("status after post-acquire claim loss = %+v", status.Snapshot())
 	}
 	coordinator.mu.Lock()
 	validations := coordinator.validateCall
@@ -235,8 +235,10 @@ func TestStartCrawlingAllQuarantinedDoesNotAcquireOtherEngineVDI(t *testing.T) {
 	}
 	wb := newLifecycleMainWorkBlock(pool, "vdi-1,vdi-2,vdi-3")
 	source := claimedSource{Source: cdb.Source{ID: 42, URL: "https://example.test/"}, Handoff: coordinator}
+	attempt := wb.PipelineStatus.Acquire(source.Source)
+	status := attempt.Status()
 	var wg sync.WaitGroup
-	startCrawling(wb, &wg, source, 0, nil)
+	startCrawling(wb, &wg, source, status, nil)
 	waitWG(t, &wg, 2*time.Second)
 
 	if !wb.vdiBlocked.Load() || !strings.Contains(wb.vdiBlockedError(), "quarantined") {
@@ -250,9 +252,8 @@ func TestStartCrawlingAllQuarantinedDoesNotAcquireOtherEngineVDI(t *testing.T) {
 	if allowed.Quarantined != 3 || allowed.Available != 0 {
 		t.Fatalf("allowed pool availability = %+v", allowed)
 	}
-	_status := &(*wb.PipelineStatus)[0]
-	if !_status.Finalized.Load() || !strings.Contains(_status.LastError, "quarantined") {
-		t.Fatalf("status after all-quarantined acquisition = lastError=%q finalized=%v", _status.LastError, _status.Finalized.Load())
+	if !status.Finalized.Load() || !strings.Contains(status.GetLastError(), "quarantined") {
+		t.Fatalf("status after all-quarantined acquisition = lastError=%q finalized=%v", status.GetLastError(), status.Finalized.Load())
 	}
 }
 
@@ -298,19 +299,23 @@ func TestPipelineReportWaitingForVDIForOverTwoMinutesIsNotStaleOrCancelling(t *t
 	}
 }
 
-func TestPipelineReportQuarantinedStageRemainsVisibleAndNotReused(t *testing.T) {
-	statuses := []crowler.Status{{
-		PipelineID: 1,
-		Source:     "https://quarantine.example/",
-		SourceID:   43,
-		StartTime:  time.Now().Add(-time.Minute),
-		VDIID:      "vdi-1",
-	}}
-	statuses[0].PipelineRunning.Store(3)
-	statuses[0].PipelineStage.Store(crowler.PipelineStageQuarantined)
-	statuses[0].Quarantined.Store(true)
+func TestPipelineReportQuarantinedStageRemainsVisibleAndIsolated(t *testing.T) {
+	registry := newPipelineStatusRegistry(defaultPipelineStatusRetention)
+	first := registry.Acquire(cdb.Source{ID: 43, URL: "https://quarantine.example/"})
+	if first == nil {
+		t.Fatal("first status allocation failed")
+	}
+	status := first.Status()
+	status.PipelineRunning.Store(3)
+	status.PipelineStage.Store(crowler.PipelineStageQuarantined)
+	status.Quarantined.Store(true)
+	status.SetVDIID("vdi-1")
+	status.SetStartTime(time.Now().Add(-time.Minute))
+	if !registry.Release(first) {
+		t.Fatal("quarantined attempt release failed")
+	}
 
-	reports := pipelineStatusJSON(&statuses)
+	reports := pipelineStatusJSON(registry)
 	if len(reports) != 1 {
 		t.Fatalf("reports = %d, want 1", len(reports))
 	}
@@ -319,13 +324,71 @@ func TestPipelineReportQuarantinedStageRemainsVisibleAndNotReused(t *testing.T) 
 		reports[0].CollectionState != "VDI quarantined (offline)" {
 		t.Fatalf("quarantined report = %+v", reports[0])
 	}
-	if statuses[0].PipelineRunning.Load() != 3 || !statuses[0].Quarantined.Load() {
+	if status.PipelineRunning.Load() != 3 || !status.Quarantined.Load() {
 		t.Fatalf("quarantined report was reset: running=%d quarantined=%v",
-			statuses[0].PipelineRunning.Load(), statuses[0].Quarantined.Load())
+			status.PipelineRunning.Load(), status.Quarantined.Load())
 	}
-	wb := &WorkBlock{PipelineStatus: &statuses}
-	if idx := getAvailableOrNewPipelineStatus(wb); idx == 0 {
-		t.Fatal("quarantined status slot was made available for reuse")
+
+	// A new attempt must receive an independent runtime status object. The
+	// numerical pipeline ID may be reused, but the quarantined status object
+	// and its delayed worker updates must remain isolated from it.
+	second := registry.Acquire(cdb.Source{ID: 44, URL: "https://new.example/"})
+	if second == nil {
+		t.Fatal("second status allocation failed")
+	}
+	if second.Status() == status {
+		t.Fatal("new attempt overwrote the quarantined status object")
+	}
+	status.SetLastError("delayed quarantined worker update")
+	status.TotalErrors.Add(1)
+	if second.Status().GetLastError() != "" || second.Status().TotalErrors.Load() != 0 {
+		t.Fatalf("delayed quarantined worker update leaked into new attempt: %+v", second.Status().Snapshot())
+	}
+	if got := second.Status().SourceID; got != 44 {
+		t.Fatalf("new attempt source ID = %d, want 44", got)
+	}
+	if !registry.Release(second) {
+		t.Fatal("second attempt release failed")
+	}
+}
+
+func TestQuarantinedAttemptReleaseDoesNotReleaseVDIQuarantine(t *testing.T) {
+	pool := newLifecycleMainPool(t, "vdi-1")
+	lease, _, err := pool.AcquireContext(context.Background(), "vdi-1")
+	if err != nil {
+		t.Fatalf("acquire VDI: %v", err)
+	}
+	if err := lease.Quarantine("unsafe browser session"); err != nil {
+		t.Fatalf("quarantine lease: %v", err)
+	}
+
+	registry := newPipelineStatusRegistry(defaultPipelineStatusRetention)
+	attempt := registry.Acquire(cdb.Source{ID: 43, URL: "https://quarantine.example/"})
+	status := attempt.Status()
+	status.PipelineRunning.Store(3)
+	status.PipelineStage.Store(crowler.PipelineStageQuarantined)
+	status.Quarantined.Store(true)
+	if !registry.Release(attempt) {
+		t.Fatal("quarantined attempt release failed")
+	}
+
+	// Reusing the numerical status ID for a new attempt must not imply the
+	// quarantined VDI slot is reusable.
+	next := registry.Acquire(cdb.Source{ID: 44, URL: "https://next.example/"})
+	if next == nil || next.Status() == status {
+		t.Fatal("new attempt did not receive an independent status object")
+	}
+	avail := pool.Availability("vdi-1")
+	if avail.Quarantined != 1 || avail.Available != 0 {
+		t.Fatalf("VDI quarantine changed after status release: %+v", avail)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, _, err := pool.AcquireContext(ctx, "vdi-1"); !errors.Is(err, vdi.ErrAllVDIsQuarantined) {
+		t.Fatalf("quarantined VDI became acquirable after status ID reuse: %v", err)
+	}
+	if !registry.Release(next) {
+		t.Fatal("new attempt release failed")
 	}
 }
 

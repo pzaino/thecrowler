@@ -747,5 +747,37 @@ deterministic local coverage for:
   matched browser/driver combination and record the browser, driver, VDI and
   Selenium versions. A skipped integration run is not a release pass.
 
+## Concurrent pipeline status ownership tests (2.3.4)
+
+The 2.3.4 pipeline status ownership fix requires deterministic local coverage
+for:
+
+- **Cached slot collision.** Reproduce the scheduler A complete / scheduler B
+  acquire / scheduler A next-source sequence and verify each active attempt has
+  an independent status object and exclusive ownership; the original cached
+  index behaviour must fail the check.
+- **Independent collection completion.** Overlap two collections against local
+  fixtures with multiple eligible links; completing or failing collection A
+  must not terminate collection B's workers or alter B's counters, and B must
+  process every expected link.
+- **Registry expansion and stability.** Retain a collection's status pointer
+  while forcing registry growth; updates through the original pointer must
+  appear in reports and active objects must not be copied or replaced.
+- **Concurrent reporting.** Exercise concurrent allocation, updates,
+  `logStatus()`, `pipelineStatusJSON()`, release and retention, including
+  terminal-but-not-yet-finalized attempts. Reporting must never reset, cancel
+  or overwrite active execution state.
+- **Stale ownership and quarantine isolation.** Reuse a numerical pipeline ID
+  after completion and apply delayed updates/releases from the old owner;
+  verify the new attempt is unaffected. Verify quarantined attempts retain
+  their original status object, remain visible in bounded reporting, and that
+  status ID reuse does not release VDI pool quarantine.
+- **Failure paths and repeated batches.** Cover VDI acquisition failure and
+  timeout, superseded claims, context cancellation, browser startup/crawl
+  failure, recovered panic and missing completion disposition. Exercise
+  consecutive high-concurrency batches and verify bounded registry growth,
+  unchanged scheduler/VDI concurrency limits and correct source/counter/metric
+  association.
+
 Unit and regression tests must remain hermetic: no external network access and
 no dependency on optional JavaScript plugins or user-defined rulesets.

@@ -107,6 +107,10 @@ func PipelineStageStr(stage int32) string {
 
 // Status holds the status of the crawler
 type Status struct {
+	// mu guards the non-atomic fields below. Atomic counters remain safe for
+	// direct concurrent use; plain fields are only read/written through the
+	// snapshot and setter methods so reporting cannot race with a crawl.
+	mu              sync.RWMutex
 	PipelineID      uint64 // Pipeline ID
 	SourceID        uint64 // Collection SOurce ID
 	VDIID           string // VDI ID
@@ -138,6 +142,206 @@ type Status struct {
 	PipelineStage   atomic.Int32 // Stage-aware lifecycle state for reporting only
 	Finalized       atomic.Bool  // Attempt reached a terminal state and status slot may be reused
 	Quarantined     atomic.Bool  // Old worker may still own references to this status slot
+}
+
+// StatusSnapshot is a consistent point-in-time copy of a Status value. It
+// contains no locks and may be shared with reporting, events and metrics code
+// without copying atomic fields.
+type StatusSnapshot struct {
+	PipelineID      uint64
+	SourceID        uint64
+	VDIID           string
+	VDISID          string
+	ContextID       string
+	Source          string
+	TotalPages      int32
+	TotalLinks      int32
+	TotalSkipped    int32
+	TotalDuplicates int32
+	TotalErrors     int32
+	TotalScraped    int32
+	TotalActions    int32
+	TotalFuzzing    int32
+	StartTime       time.Time
+	EndTime         time.Time
+	CurrentDepth    int32
+	LastRetry       int32
+	LastWait        float64
+	LastDelay       float64
+	LastError       string
+	EmailSummary    *mail.RunSummary
+	NetInfoRunning  int32
+	HTTPInfoRunning int32
+	PipelineRunning int32
+	CrawlingRunning int32
+	DetectedState   int32
+	PipelineStage   int32
+	Finalized       bool
+	Quarantined     bool
+}
+
+// Snapshot returns a race-free copy of the status. It is safe to call from
+// reporting, metrics or completion-event code while a crawl is running.
+func (s *Status) Snapshot() StatusSnapshot {
+	if s == nil {
+		return StatusSnapshot{}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return StatusSnapshot{
+		PipelineID:      s.PipelineID,
+		SourceID:        s.SourceID,
+		VDIID:           s.VDIID,
+		VDISID:          s.VDISID,
+		ContextID:       s.ContextID,
+		Source:          s.Source,
+		TotalPages:      s.TotalPages.Load(),
+		TotalLinks:      s.TotalLinks.Load(),
+		TotalSkipped:    s.TotalSkipped.Load(),
+		TotalDuplicates: s.TotalDuplicates.Load(),
+		TotalErrors:     s.TotalErrors.Load(),
+		TotalScraped:    s.TotalScraped.Load(),
+		TotalActions:    s.TotalActions.Load(),
+		TotalFuzzing:    s.TotalFuzzing.Load(),
+		StartTime:       s.StartTime,
+		EndTime:         s.EndTime,
+		CurrentDepth:    s.CurrentDepth.Load(),
+		LastRetry:       s.LastRetry.Load(),
+		LastWait:        s.LastWait,
+		LastDelay:       s.LastDelay,
+		LastError:       s.LastError,
+		EmailSummary:    s.EmailSummary,
+		NetInfoRunning:  s.NetInfoRunning.Load(),
+		HTTPInfoRunning: s.HTTPInfoRunning.Load(),
+		PipelineRunning: s.PipelineRunning.Load(),
+		CrawlingRunning: s.CrawlingRunning.Load(),
+		DetectedState:   s.DetectedState.Load(),
+		PipelineStage:   s.PipelineStage.Load(),
+		Finalized:       s.Finalized.Load(),
+		Quarantined:     s.Quarantined.Load(),
+	}
+}
+
+// SetIdentity initializes the immutable attempt identity fields.
+func (s *Status) SetIdentity(pipelineID, sourceID uint64, source string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.PipelineID = pipelineID
+	s.SourceID = sourceID
+	s.Source = source
+	s.mu.Unlock()
+}
+
+// SetStartTime records when the attempt started.
+func (s *Status) SetStartTime(t time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.StartTime = t
+	s.mu.Unlock()
+}
+
+// SetEndTime records when the attempt reached a terminal/disposition state.
+func (s *Status) SetEndTime(t time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.EndTime = t
+	s.mu.Unlock()
+}
+
+// SetVDIID records the assigned VDI instance name.
+func (s *Status) SetVDIID(vdiID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.VDIID = vdiID
+	s.mu.Unlock()
+}
+
+// SetVDISID records the browser session ID.
+func (s *Status) SetVDISID(sessionID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.VDISID = sessionID
+	s.mu.Unlock()
+}
+
+// SetContextID records the crawl context ID.
+func (s *Status) SetContextID(contextID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.ContextID = contextID
+	s.mu.Unlock()
+}
+
+// SetLastError records the latest bounded error text for the attempt.
+func (s *Status) SetLastError(message string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.LastError = message
+	s.mu.Unlock()
+}
+
+// GetLastError returns the latest recorded error text.
+func (s *Status) GetLastError() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.LastError
+}
+
+// SetLastWait records the last page wait duration.
+func (s *Status) SetLastWait(seconds float64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.LastWait = seconds
+	s.mu.Unlock()
+}
+
+// AddLastWait adds to the accumulated last page wait duration.
+func (s *Status) AddLastWait(seconds float64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.LastWait += seconds
+	s.mu.Unlock()
+}
+
+// SetLastDelay records the last page delay duration.
+func (s *Status) SetLastDelay(seconds float64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.LastDelay = seconds
+	s.mu.Unlock()
+}
+
+// SetEmailSummary stores the latest email-run summary.
+func (s *Status) SetEmailSummary(summary *mail.RunSummary) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.EmailSummary = summary
+	s.mu.Unlock()
 }
 
 // NonAtomicStatus holds the status of the crawler

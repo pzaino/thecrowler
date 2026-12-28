@@ -81,7 +81,7 @@ func (ctx *ProcessContext) ConnectToVDI(sel vdi.SeleniumInstance) error {
 		return err
 	}
 	ctx.ResetVDITerminationVerification()
-	ctx.Status.VDISID = ctx.wd.SessionID() // Update the report with the current VDI session ID
+	ctx.Status.SetVDISID(ctx.wd.SessionID()) // Update the report with the current VDI session ID
 	cmn.DebugMsg(cmn.DbgLvlDebug1, "[DEBUG-ConnectToVDI] Connected to VDI successfully.")
 	return nil
 }
@@ -1090,7 +1090,7 @@ func (ctx *ProcessContext) crawlInitialURLVDI(wid string) (*PageInfo, string, st
 	if ctx.config.Crawler.Delay != "0" {
 		delay := exi.GetFloat(ctx.config.Crawler.Delay)
 		totalDelay, _ := vdiSleep(ctx, delay)
-		ctx.Status.LastDelay = totalDelay.Seconds()
+		ctx.Status.SetLastDelay(totalDelay.Seconds())
 	}
 
 	return pageInfo, currentURL, htmlContent, initialLinks, nil
@@ -1607,7 +1607,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		} else {
 			totalInterval, _ = vdiSleep(ctx, (interval + 5)) // Pause to let Home page load
 		}
-		ctx.Status.LastWait = totalInterval.Seconds()
+		ctx.Status.SetLastWait(totalInterval.Seconds())
 		if err := ctx.checkCrawlFence(); err != nil {
 			return nil, "", err
 		}
@@ -1787,7 +1787,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		}
 		elapsed := time.Since(startTime)
 		// Sum elapsed to last wait time
-		ctx.Status.LastWait += elapsed.Seconds()
+		ctx.Status.AddLastWait(elapsed.Seconds())
 
 		// Check current URL
 		_, err := wd.CurrentURL()
@@ -2834,9 +2834,9 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 			delay := exi.GetFloat(processCtx.config.Crawler.Delay)
 			totalDelay, _ = vdiSleep(processCtx, delay)
 		}
-		processCtx.Status.LastDelay = totalDelay.Seconds()
+		processCtx.Status.SetLastDelay(totalDelay.Seconds())
 	} else {
-		processCtx.Status.LastDelay = totalElapsedTime.Seconds()
+		processCtx.Status.SetLastDelay(totalElapsedTime.Seconds())
 	}
 
 	return pageCache, currentURL, nil

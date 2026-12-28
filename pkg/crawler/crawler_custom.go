@@ -47,7 +47,7 @@ func ProcessDataSource(args *Pars) {
 	stopHeartbeat := startSourceCrawlHeartbeat(processCtx, processCtx.db)
 	defer stopHeartbeat()
 
-	processCtx.Status.StartTime = time.Now()
+	processCtx.Status.SetStartTime(time.Now())
 	processCtx.Status.PipelineRunning.Store(1)
 
 	// Combine configuration
@@ -95,7 +95,7 @@ func ProcessDataSource(args *Pars) {
 	//processDataSourceScrapingRules(processCtx, args.Src.URL)
 
 	// Finalize
-	processCtx.Status.EndTime = time.Now()
+	processCtx.Status.SetEndTime(time.Now())
 	processCtx.Status.PipelineRunning.Store(2)
 	if processCtx.sourceCrawl != nil {
 		processCtx.reportSourceCrawlTerminal(err)
