@@ -40,9 +40,14 @@ import (
 //
 //   - A number that is exactly representable as an IEEE-754 binary64 value is
 //     kept as a JSON number. The original token is retained via json.Number.
-//   - An integral value is checked with exact arithmetic: the decimal integer
-//     is compared against the exact rational value of the parsed float64. The
-//     shortest float formatting is NOT used as proof of exact representability.
+//   - An integral value must satisfy both exact binary64 integer equality (the
+//     decimal integer is compared against the exact rational value of the
+//     parsed float64) and decimal serialization equivalence:
+//     strconv.FormatFloat(value, 'f', -1, 64) must equal the canonical decimal
+//     integer text. Exact binary64 representability alone is not sufficient:
+//     some exact integers have a shortest decimal serialization that differs
+//     from their original token digits when formatted or persisted by another
+//     consumer.
 //   - A non-integral value is kept numeric only when its decimal value equals
 //     the canonical shortest decimal representation of the parsed float64
 //     (decimal round-trip equivalence). Ordinary values such as 0.1 therefore
@@ -50,6 +55,12 @@ import (
 //     preserved as text.
 //   - Values that overflow or underflow binary64 are preserved as their exact
 //     original token text so that no precision is lost.
+//   - Tokens that PostgreSQL JSONB numeric storage would reject or overflow are
+//     also preserved as exact strings before any zero stripping. The check is
+//     applied to the original representation (scale, integral magnitude and
+//     zero-token exponent limits) so ordinary zeros and decimals remain
+//     numeric while extreme representations such as 0e9999999999, 0e-20000 or
+//     long zero fractions do not fail persistence on PostgreSQL.
 //   - When a value is converted to text, the original token text is used
 //     verbatim (for example 18119920003820391.0 stays
 //     "18119920003820391.0", not a reformatted equivalent).
@@ -62,18 +73,30 @@ import (
 
 const (
 	// maxJSONExponentMagnitude bounds exponent arithmetic. Larger magnitudes
-	// saturate, which is sufficient to classify them as overflow/underflow.
-	maxJSONExponentMagnitude int64 = 1_000_000_000
+	// saturate, which is sufficient to classify them as overflow/underflow
+	// and PostgreSQL-incompatible.
+	maxJSONExponentMagnitude int64 = 2_000_000_000
 	// maxFloat64IntegralDigits is the maximum number of decimal digits in
 	// the largest finite binary64 value (1.7976931348623157e308).
 	maxFloat64IntegralDigits = 309
+	// PostgreSQL JSONB numeric input limits. PostgreSQL stores JSON numbers as
+	// numeric values that support at most 131072 digits before the decimal point
+	// and 16383 digits after it. The parser also rejects zero-token exponents
+	// above 2^30-1. Tokens outside these original-representation limits must be
+	// preserved as exact JSON strings rather than retained as numeric tokens.
+	pgNumericMaxScale          int64 = 16383
+	pgNumericMaxIntegralDigits int64 = 131072
+	pgNumericMaxZeroExponent   int64 = 1073741823
 )
 
 type canonicalJSONNumber struct {
-	negative bool
-	zero     bool
-	digits   string // canonical coefficient without leading/trailing zeroes
-	exp10    int64  // saturated base-10 exponent applied to digits
+	negative          bool
+	zero              bool
+	digits            string // canonical coefficient without leading/trailing zeroes
+	exp10             int64  // saturated base-10 exponent applied to digits
+	rawFracDigits     int    // original fraction digit count (before canonicalization)
+	rawExponent       int64  // original signed exponent (saturated at maxJSONExponentMagnitude)
+	exponentSaturated bool   // original exponent magnitude exceeded maxJSONExponentMagnitude
 }
 
 // NormalizeJSONNumber applies the numerical compatibility policy to a decoded
@@ -91,6 +114,9 @@ func NormalizeJSONNumberToken(token string) (any, error) {
 	canonical, err := parseCanonicalJSONNumber(token)
 	if err != nil {
 		return nil, err
+	}
+	if !canonical.postgresNumericCompatible() {
+		return token, nil
 	}
 	if canonical.zero {
 		return json.Number(token), nil
@@ -137,6 +163,28 @@ func NormalizeJSONNumberToken(token string) (any, error) {
 		return json.Number(token), nil
 	}
 	return token, nil
+}
+
+// postgresNumericCompatible reports whether the original numeric token can be
+// persisted as a PostgreSQL JSONB numeric value without overflow or rejection.
+// The checks are intentionally based on the original representation before
+// insignificant zeroes are stripped: PostgreSQL rejects tokens such as
+// "1.000...000" (more than 16383 fractional digits) and
+// "1000...000e-20000" (effective scale > 16383) even when their mathematical
+// value is an ordinary integer.
+func (n canonicalJSONNumber) postgresNumericCompatible() bool {
+	if n.exponentSaturated {
+		return false
+	}
+	scale := int64(n.rawFracDigits) - n.rawExponent
+	if scale > pgNumericMaxScale {
+		return false
+	}
+	if n.zero {
+		return n.rawExponent <= pgNumericMaxZeroExponent
+	}
+	magnitude := int64(len(n.digits)) - 1 + n.exp10
+	return magnitude <= pgNumericMaxIntegralDigits-1
 }
 
 func canonicalIntegralFitsFloat64(number canonicalJSONNumber) bool {
@@ -212,6 +260,7 @@ func parseCanonicalJSONNumber(token string) (canonicalJSONNumber, error) {
 	}
 
 	var exponent int64
+	exponentSaturated := false
 	if index < len(token) && (token[index] == 'e' || token[index] == 'E') {
 		index++
 		expNegative := false
@@ -224,11 +273,15 @@ func parseCanonicalJSONNumber(token string) (canonicalJSONNumber, error) {
 		}
 		for index < len(token) && token[index] >= '0' && token[index] <= '9' {
 			digit := int64(token[index] - '0')
-			if exponent < maxJSONExponentMagnitude {
+			if exponentSaturated {
+				index++
+				continue
+			}
+			if exponent > (maxJSONExponentMagnitude-digit)/10 {
+				exponent = maxJSONExponentMagnitude
+				exponentSaturated = true
+			} else {
 				exponent = exponent*10 + digit
-				if exponent > maxJSONExponentMagnitude {
-					exponent = maxJSONExponentMagnitude
-				}
 			}
 			index++
 		}
@@ -241,19 +294,29 @@ func parseCanonicalJSONNumber(token string) (canonicalJSONNumber, error) {
 	}
 
 	allDigits := intDigits + fracDigits
-	exp10 := saturatedSub(exponent, int64(len(fracDigits)))
+	rawFracDigits := len(fracDigits)
+	exp10 := saturatedSub(exponent, int64(rawFracDigits))
 
 	trimmedLeading := strings.TrimLeft(allDigits, "0")
 	if trimmedLeading == "" {
-		return canonicalJSONNumber{negative: negative, zero: true}, nil
+		return canonicalJSONNumber{
+			negative:          negative,
+			zero:              true,
+			rawFracDigits:     rawFracDigits,
+			rawExponent:       exponent,
+			exponentSaturated: exponentSaturated,
+		}, nil
 	}
 	trimmedTrailing := strings.TrimRight(trimmedLeading, "0")
 	trailingZeros := int64(len(trimmedLeading) - len(trimmedTrailing))
 	exp10 = saturatedAdd(exp10, trailingZeros)
 	return canonicalJSONNumber{
-		negative: negative,
-		digits:   trimmedTrailing,
-		exp10:    exp10,
+		negative:          negative,
+		digits:            trimmedTrailing,
+		exp10:             exp10,
+		rawFracDigits:     rawFracDigits,
+		rawExponent:       exponent,
+		exponentSaturated: exponentSaturated,
 	}, nil
 }
 

@@ -439,12 +439,10 @@ func addJSAPIExternalDBExec(
 				rowsAffected = n
 			}
 
-			result, err := vm.ToValue(
-				map[string]interface{}{
-					"status":        "success",
-					"rows_affected": rowsAffected,
-				},
-			)
+			result, err := vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{
+				"status":        "success",
+				"rows_affected": rowsAffected,
+			}))
 			if err != nil {
 				return returnError(
 					vm,
@@ -738,7 +736,7 @@ func addJSAPIExternalDBQuery(
 				)
 			}
 
-			jsResult, err := vm.ToValue(results)
+			jsResult, err := vm.ToValue(pluginJSONRuntimeValue(results))
 			if err != nil {
 				return returnError(
 					vm,
@@ -860,7 +858,7 @@ func addJSAPIExternalDBQuery(
 				if err = cursor.All(ctx, &results); err != nil {
 					return returnError(vm, fmt.Sprintf("Error attempting to use cursor on '%s' db: %v", dbname, err))
 				}
-				jsResult, err = vm.ToValue(results)
+				jsResult, err = vm.ToValue(pluginJSONRuntimeValue(results))
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error attempting to convert MongoDB results to a JS object: %v", err))
 				}
@@ -877,7 +875,7 @@ func addJSAPIExternalDBQuery(
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error inserting document: %v", err))
 				}
-				jsResult, _ = vm.ToValue(map[string]interface{}{"inserted_id": result.InsertedID})
+				jsResult, _ = vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{"inserted_id": result.InsertedID}))
 
 			case "insertmany": // insertMany
 				if queryJSON["documents"] == nil {
@@ -891,7 +889,7 @@ func addJSAPIExternalDBQuery(
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error inserting multiple documents: %v", err))
 				}
-				jsResult, _ = vm.ToValue(map[string]interface{}{"inserted_ids": result.InsertedIDs})
+				jsResult, _ = vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{"inserted_ids": result.InsertedIDs}))
 
 			case "updateone": // updateOne
 				if queryJSON["filter"] == nil || queryJSON["update"] == nil {
@@ -915,10 +913,10 @@ func addJSAPIExternalDBQuery(
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error updating document: %v", err))
 				}
-				jsResult, _ = vm.ToValue(map[string]interface{}{
+				jsResult, _ = vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{
 					"matched_count":  result.MatchedCount,
 					"modified_count": result.ModifiedCount,
-				})
+				}))
 
 			case "updatemany": // updateMany
 				if queryJSON["filter"] == nil || queryJSON["update"] == nil {
@@ -942,10 +940,10 @@ func addJSAPIExternalDBQuery(
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error updating multiple documents: %v", err))
 				}
-				jsResult, _ = vm.ToValue(map[string]interface{}{
+				jsResult, _ = vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{
 					"matched_count":  result.MatchedCount,
 					"modified_count": result.ModifiedCount,
-				})
+				}))
 
 			case "deleteone": // deleteOne
 				if queryJSON["filter"] == nil {
@@ -965,7 +963,7 @@ func addJSAPIExternalDBQuery(
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error deleting document: %v", err))
 				}
-				jsResult, _ = vm.ToValue(map[string]interface{}{"deleted_count": result.DeletedCount})
+				jsResult, _ = vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{"deleted_count": result.DeletedCount}))
 
 			case "deletemany": // deleteMany
 				if queryJSON["filter"] == nil {
@@ -985,7 +983,7 @@ func addJSAPIExternalDBQuery(
 				if err != nil {
 					return returnError(vm, fmt.Sprintf("Error deleting multiple documents: %v", err))
 				}
-				jsResult, _ = vm.ToValue(map[string]interface{}{"deleted_count": result.DeletedCount})
+				jsResult, _ = vm.ToValue(pluginJSONRuntimeValue(map[string]interface{}{"deleted_count": result.DeletedCount}))
 
 			default:
 				return returnError(vm, fmt.Sprintf("Unsupported action in the query object: '%s'", actionStr))
@@ -1122,7 +1120,7 @@ func addJSAPIExternalDBQuery(
 				)
 			}
 
-			jsResult, err := vm.ToValue(results)
+			jsResult, err := vm.ToValue(pluginJSONRuntimeValue(results))
 			if err != nil {
 				return returnError(
 					vm,

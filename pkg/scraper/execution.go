@@ -69,7 +69,14 @@ func ExecuteRule(ctx context.Context, runtime *Runtime, rule *rs.ScrapingRule, w
 			errs = append(errs, err)
 		}
 	}
-	processed := processExtractedData(extracted)
+	// Raw extracted text (strings from DOM/page selectors) keeps the legacy
+	// JSON-in-string expansion pass. Once rule post-processing has decoded a
+	// structured JSON document, its strings are already final values and must
+	// not be reinterpreted as numbers, booleans or null.
+	processed := extracted
+	if len(rule.PostProcessing) == 0 || err != nil {
+		processed = processExtractedData(extracted)
+	}
 	cleaned := cleanJSONDocument(processed)
 	jsonData, err := json.Marshal(cleaned)
 	if err != nil {
@@ -198,17 +205,48 @@ func processExtractedValue(data interface{}) interface{} {
 	case map[string]interface{}:
 		return processExtractedData(value)
 	case []interface{}:
-		items := make([]interface{}, 0, len(value))
-		for _, item := range value {
-			items = append(items, processExtractedValue(item))
-		}
-		return items
+		return processExtractedArray(value)
 	default:
 		if normalized, err := cmn.NormalizeJSONValue(value); err == nil {
 			return normalized
 		}
 		return value
 	}
+}
+
+// processExtractedArray handles already-structured array values (for example
+// arrays returned by HTTP transformations or plugin/agent post-processing).
+// Scalar strings inside a structured array must stay explicit strings rather
+// than being reparsed as numbers, booleans or null. Nested maps retain the
+// legacy processExtractedData handling, and nested arrays recurse here.
+func processExtractedArray(values []interface{}) []interface{} {
+	items := make([]interface{}, len(values))
+	for index, item := range values {
+		switch typed := item.(type) {
+		case string:
+			trimmed := strings.TrimSpace(typed)
+			if len(trimmed) >= 2 &&
+				((trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}') ||
+					(trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']')) {
+				if decoded, err := cmn.DecodeJSONStringUseNumber(trimmed); err == nil {
+					items[index] = decoded
+					continue
+				}
+			}
+			items[index] = typed
+		case map[string]interface{}:
+			items[index] = processExtractedData(typed)
+		case []interface{}:
+			items[index] = processExtractedArray(typed)
+		default:
+			if normalized, err := cmn.NormalizeJSONValue(typed); err == nil {
+				items[index] = normalized
+			} else {
+				items[index] = typed
+			}
+		}
+	}
+	return items
 }
 
 func stringIsHTML(value string) bool {

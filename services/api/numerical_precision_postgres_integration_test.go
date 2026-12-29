@@ -56,17 +56,27 @@ func TestPostgresCollectedDataReadbackPreservesNumericalPrecision(t *testing.T) 
 	if _, err := handler.Exec(`INSERT INTO SourceSearchIndex (source_id, index_id) VALUES ($1, $2)`, sourceID, indexID); err != nil {
 		t.Fatalf("link source index: %v", err)
 	}
-	details := `{
+	longFraction := "1." + strings.Repeat("0", 20000)
+	longZeroFraction := "0." + strings.Repeat("0", 20000)
+	canceling := "1" + strings.Repeat("0", 20000) + "e-20000"
+	scaleBoundary := "0." + strings.Repeat("0", 16383)
+	details := fmt.Sprintf(`{
 		"scraped_data": {
 			"primary": "18119920003820391",
 			"secondary": "9007199254740993",
 			"small": 42,
 			"fraction": 0.1,
-			"nested": ["18119920003820391", {"ok": true}],
+			"zero_huge": "0e9999999999",
+			"zero_negative": "0e-20000",
+			"long_fraction": %q,
+			"long_zero_fraction": %q,
+			"canceling": %q,
+			"scale_boundary": %s,
+			"nested": ["18119920003820391", {"ok": true}, "0e-20000"],
 			"empty": [],
 			"none": null
 		}
-	}`
+	}`, longFraction, longZeroFraction, canceling, scaleBoundary)
 	if err := handler.QueryRow(`INSERT INTO WebObjects (object_hash, object_link, object_type, object_content, object_html, details)
 		VALUES ($1, 'db', 'application/json', 'content', '<pre>content</pre>', $2::jsonb) RETURNING object_id`,
 		"pg-precision-object-"+suffix, details).Scan(&objectID); err != nil {
@@ -87,12 +97,14 @@ func TestPostgresCollectedDataReadbackPreservesNumericalPrecision(t *testing.T) 
 		`"secondary":"9007199254740993"`,
 		`"small":42`,
 		`"fraction":0.1`,
-		`"nested":["18119920003820391",{"ok":true}]`,
+		`"zero_huge":"0e9999999999"`,
+		`"zero_negative":"0e-20000"`,
+		`"nested":["18119920003820391",{"ok":true},"0e-20000"]`,
 		`"empty":[]`,
 		`"none":null`,
 	} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("PostgreSQL collected-data response missing %s: %s", want, body)
+			t.Fatalf("PostgreSQL collected-data response missing %s", want)
 		}
 	}
 	var response map[string]interface{}
@@ -117,5 +129,20 @@ func TestPostgresCollectedDataReadbackPreservesNumericalPrecision(t *testing.T) 
 	}
 	if number, ok := scraped["small"].(json.Number); !ok || number.String() != "42" {
 		t.Fatalf("direct small = %T(%v)", scraped["small"], scraped["small"])
+	}
+	for key, want := range map[string]string{
+		"zero_huge":          "0e9999999999",
+		"zero_negative":      "0e-20000",
+		"long_fraction":      longFraction,
+		"long_zero_fraction": longZeroFraction,
+		"canceling":          canceling,
+	} {
+		got, ok := scraped[key].(string)
+		if !ok || got != want {
+			t.Fatalf("direct %s = %T(len=%d), want exact string len=%d", key, scraped[key], len(got), len(want))
+		}
+	}
+	if number, ok := scraped["scale_boundary"].(json.Number); !ok || number.String() != scaleBoundary {
+		t.Fatalf("direct scale_boundary = %T(len=%d), want numeric token len=%d", scraped["scale_boundary"], len(fmt.Sprint(scraped["scale_boundary"])), len(scaleBoundary))
 	}
 }

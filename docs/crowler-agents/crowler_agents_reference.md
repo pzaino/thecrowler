@@ -1912,12 +1912,18 @@ administrators and are rejected when authentication is disabled. Updates are
 authorized against both the stored event and the submitted replacement;
 deletion and bulk `remove_before` protect existing reserved events in the same
 transaction as the mutation (mixed bulk removals are rejected atomically for
-non-administrators). Internal event generation is unaffected because it does
-not go through the HTTP mutation handlers. Oversized event request bodies,
-including oversized trailing content after a valid JSON document, return HTTP
-413. `GET /v1/event/list` is bounded with a default limit of 100 and maximum of
-1000. `remove` and `remove_before` accept POST; GET remains available with
-`Deprecation` and `Warning` headers.
+non-administrators). Reserved-type matching uses lower/trim literal prefix
+semantics equivalent to the Go predicate in SQL as well, so underscores are
+literal characters and lookalikes such as `crowlerXheartbeat` remain ordinary
+events. Arbitrary event `details` follow the shared JSON numerical policy:
+unsafe numbers and PostgreSQL-incompatible tokens are preserved as exact
+strings across create, schedule, update and status/list readback, while
+ordinary details remain numeric. Internal event generation is unaffected
+because it does not go through the HTTP mutation handlers. Oversized event
+request bodies, including oversized trailing content after a valid JSON
+document, return HTTP 413. `GET /v1/event/list` is bounded with a default limit
+of 100 and maximum of 1000. `remove` and `remove_before` accept POST; GET
+remains available with `Deprecation` and `Warning` headers.
 
 For uploads, use multipart form with the type-specific file field:
 

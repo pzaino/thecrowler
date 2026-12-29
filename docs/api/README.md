@@ -744,11 +744,23 @@ engines.
 Unstructured JSON persisted and returned by the API (WebObject `details`,
 XHR/scraped data, collected-data details, attribute indexing and time-series
 selectors) follows the shared numerical compatibility policy. Ordinary
-representable numbers remain JSON numbers; integral values that cannot be
-represented exactly, high-precision fractions, and overflow/underflow tokens
-are preserved as their exact original strings. Existing response structures,
-pagination fields and typed application metrics/configuration are unchanged.
-See [JSON numerical precision policy](../json_numerical_precision.md).
+representable numbers remain JSON numbers. Integral values must pass both exact
+binary64 equality and decimal serialization equivalence, so exact integers
+whose shortest decimal spelling differs are preserved as strings; there is no
+fixed `MAX_SAFE_INTEGER` cutoff. High-precision fractions, overflow/underflow
+tokens and tokens that PostgreSQL JSONB numeric storage cannot represent
+safely (for example `0e9999999999`, `0e-20000`, fractional scales above 16,383
+digits or canceling long representations) are preserved as their exact original
+strings. See [JSON numerical precision policy](../json_numerical_precision.md).
+
+API plugin request data is normalized with the same policy before it reaches
+the JavaScript runtime: unsafe identifiers arrive in `params.jsonData` as
+strings, ordinary safe numbers as JavaScript numbers, and existing strings are
+never reparsed. Events keep their typed envelope while arbitrary event
+`details` are normalized across create, schedule, update and status/list
+readback; ordinary details remain numeric for existing consumers and unsafe
+details become exact strings. Existing response structures, pagination fields
+and typed application metrics/configuration are unchanged.
 
 ## HTTP security boundaries
 
@@ -779,7 +791,10 @@ See [JSON numerical precision policy](../json_numerical_precision.md).
   are restricted to authenticated administrators and rejected when
   authentication is disabled. Updates are authorized against both the existing
   and submitted event type/action; deletion and bulk `remove_before` protect
-  existing reserved events transactionally. Event remove and remove-before
+  existing reserved events transactionally. Reserved-type matching uses the
+  same lower/trim literal prefix semantics in SQL and Go, so underscores are
+  not treated as SQL `LIKE` wildcards and lookalikes such as
+  `crowlerXheartbeat` remain ordinary events. Event remove and remove-before
   mutations prefer POST while GET remains supported with `Deprecation` and
   `Warning` headers. Oversized event bodies, including oversized trailing
   content after a valid JSON document, return HTTP 413. Event list queries are

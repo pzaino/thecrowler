@@ -98,8 +98,11 @@ func isReservedEventAction(action string) bool {
 
 // reservedEventTypeSQLPredicate mirrors isReservedEventType for transactional
 // bulk-event authorization checks. The values are fixed literals, not user
-// input; LOWER/TRIM normalize legacy stored event types across DBMS dialects.
-const reservedEventTypeSQLPredicate = `(LOWER(TRIM(event_type)) LIKE 'crowler_heartbeat%' OR LOWER(TRIM(event_type)) IN ('system_event','crowler_system_info','new_agent','new_plugin','new_ruleset','db_maintenance','update_debug_level'))`
+// input. LOWER/TRIM normalize legacy stored event types, and SUBSTR performs a
+// literal prefix comparison so SQL LIKE does not treat underscores in
+// "crowler_heartbeat" as wildcards (which would match ordinary types such as
+// "crowlerXheartbeat" that the Go predicate does not reserve).
+const reservedEventTypeSQLPredicate = `(SUBSTR(LOWER(TRIM(event_type)), 1, LENGTH('crowler_heartbeat')) = 'crowler_heartbeat' OR LOWER(TRIM(event_type)) IN ('system_event','crowler_system_info','new_agent','new_plugin','new_ruleset','db_maintenance','update_debug_level'))`
 
 // requireEventScopeRequest enforces the Events operator scope at handler
 // boundaries as defense in depth alongside route middleware. Auth-disabled

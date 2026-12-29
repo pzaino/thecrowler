@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
@@ -193,25 +192,5 @@ func isEmptyPluginJSONDocument(data []byte) bool {
 // json.Number after normalization, so this cannot round a preserved identifier;
 // unsafe tokens are already strings.
 func scriptReadyJSONValue(value interface{}) interface{} {
-	switch typed := value.(type) {
-	case json.Number:
-		if parsed, err := strconv.ParseFloat(typed.String(), 64); err == nil {
-			return parsed
-		}
-		return typed.String()
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(typed))
-		for key, item := range typed {
-			out[key] = scriptReadyJSONValue(item)
-		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, len(typed))
-		for index, item := range typed {
-			out[index] = scriptReadyJSONValue(item)
-		}
-		return out
-	default:
-		return value
-	}
+	return cmn.NormalizeJSONValueForRuntime(value)
 }

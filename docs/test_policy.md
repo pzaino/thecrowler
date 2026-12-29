@@ -787,23 +787,33 @@ no dependency on optional JavaScript plugins or user-defined rulesets.
 
 Numerical compatibility tests must be table-driven and cover `0`, `-0`, `42`,
 `-42`, `0.1`, `12.5`, `9007199254740991` through `9007199254740994`,
-`-9007199254740993`, `18119920003820391`, `3399890918314978290`,
+`-9007199254740993`, `18119920003820391`, `18119920003820392`,
+`1000000000000000128`, `18446744073709549568`, `3399890918314978290`,
 `1000000000000000100`, `9007199254740993e0`, `18119920003820391.0`,
-`0.123456789012345678901`, `1e400`, `1e-400`, an 18,000-digit token, extremely
-large positive and negative exponents, leading-zero numeric strings, quoted
-large identifiers, nested arrays/objects, typed Go integers and `json.Number`,
-and invalid tokens. Every value converted to text must match the exact original
-token; ordinary representable numbers must remain JSON numbers.
+`0.123456789012345678901`, `1e400`, `1e-400`, `0e9999999999`, `0e-20000`,
+long fractional zero tokens, canceling scale/exponent representations,
+PostgreSQL boundary scale/integral/zero-exponent values, an 18,000-digit token,
+extremely large positive and negative exponents, leading-zero numeric strings,
+quoted large identifiers, nested arrays/objects, typed Go integers and
+`json.Number`, and invalid tokens. Every value converted to text must match the
+exact original token; ordinary representable numbers must remain JSON numbers.
+Integral acceptance must prove both exact binary64 equality and decimal
+serialization equivalence.
 
 Integration and regression tests must cover complete `scraper.ExecuteRule`
-execution, rule and rule-group post-processing, XHR decoding, WebObject
+execution, structured array scalar string preservation, rule and rule-group
+post-processing, legacy raw JSON-in-string expansion, XHR decoding, WebObject
 insertion and index association, actual PostgreSQL JSONB persistence and
 readback (SQL mock alone is insufficient), attribute indexing of large
 identifiers, collected-data API responses, distinct large identifiers
-remaining distinct, existing Unicode/UTF-8/NUL cleanup and JSON repair,
-unregistered sensitive paths, allowlisted sensitive-path plugins,
-concurrent independent-process uploads, reserved-event update/delete/bulk
-authorization, and oversized event bodies including trailing content.
+remaining distinct, plugin/Otto runtime boundaries (`params`, API plugin input,
+`fetch().json()`, `runQuery`, `externalDBQuery`, nested `callPlugin`, KVStore
+and VM exports), Event details precision across create/schedule/update/query,
+existing Unicode/UTF-8/NUL cleanup and JSON repair, unregistered sensitive
+paths, allowlisted sensitive-path plugins, concurrent independent-process
+uploads, reserved-event update/delete/bulk authorization on SQLite and
+PostgreSQL including literal-underscore lookalikes, and oversized event bodies
+including trailing content.
 
 ## Concurrency follow-up and HTTP security hardening tests (2.3.4)
 

@@ -188,6 +188,24 @@ var selector = params.selector;
 
 On top of that the current processed JSON document for the specific pipeline will be available in the `params` object as `json_data`. Already-collected XHR entries (if XHR collection has been enabled in the global configuration) are exposed separately as `params.xhr` rather than inside `params.json_data`, so engine plugins and agents can inspect those immutable captures without returning them as modified scraped data. And if there are pre-defined metadata for the pipeline, it will be available in the `params` object as `meta_data`.
 
+### Numerical precision in plugins
+
+The embedded JavaScript runtime uses IEEE-754 binary64 numbers and cannot
+represent all large external identifiers exactly. Before structured values are
+converted into JavaScript numbers, CROWler applies the shared numerical policy:
+ordinary safe numbers become JavaScript numbers, while unsafe `json.Number`
+tokens and native `int64`/`uint64` values become exact strings. This applies to
+`params`, API plugin request data, `fetch(...).json()`, `runQuery`,
+`externalDBQuery`, nested `callPlugin` calls, plugin VM exports and KVStore
+`getKV`/`setKV` values (including database driver integer results and arrays).
+Existing string values are never reparsed as JSON. Unsafe identifiers should
+therefore be handled as strings inside plugins (for example with string
+comparison instead of numeric arithmetic) so they cannot be rounded. Mutable
+`params` updates, `crowler_meta` synchronization, ordinary numeric values and
+special Go runtime objects remain compatible. See
+[JSON numerical precision policy](../json_numerical_precision.md) for the
+complete policy and PostgreSQL JSONB compatibility limits.
+
 ### Example Plugin: Data Transformer
 
 Below is an example plugin that demonstrates how to:

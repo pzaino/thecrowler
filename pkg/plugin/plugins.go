@@ -998,11 +998,14 @@ func execEnginePlugin(parent context.Context, p *JSPlugin, timeout int, params m
 		return result, err
 	}
 
-	// Pass params into the VM
-	if err := vm.Set("params", params); err != nil {
+	// Pass params into the VM. Structured Go values (including native database
+	// integers, json.Number, KVStore values and nested plugin arguments) must be
+	// normalized before Otto converts them into JavaScript Numbers.
+	vmParams := pluginJSONRuntimeValue(params)
+	if err := vm.Set("params", vmParams); err != nil {
 		return result, err
 	}
-	cmn.DebugMsg(cmn.DbgLvlDebug5, "Set params to the plugin `%s` VM successfully: %v", p.Name, params)
+	cmn.DebugMsg(cmn.DbgLvlDebug5, "Set params to the plugin `%s` VM successfully: %v", p.Name, vmParams)
 
 	// Normalize timeout (this is now a repetition of the earlier code, but we need to ensure that the timeout is valid for the VM execution)
 	//d := time.Duration(timeout) * time.Second
@@ -1585,13 +1588,32 @@ func syncVMParams(vm *otto.Otto, params map[string]interface{}) {
 	}
 }
 
+func pluginStringKeyedMap(value interface{}) map[string]interface{} {
+	if value == nil {
+		return nil
+	}
+	if typed, ok := value.(map[string]interface{}); ok {
+		return typed
+	}
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+		return nil
+	}
+	out := make(map[string]interface{}, rv.Len())
+	iterator := rv.MapRange()
+	for iterator.Next() {
+		out[iterator.Key().String()] = iterator.Value().Interface()
+	}
+	return out
+}
+
 func mergePluginCrowlerMeta(existing, updated interface{}) interface{} {
-	updatedMap, ok := updated.(map[string]interface{})
-	if !ok {
+	updatedMap := pluginStringKeyedMap(updated)
+	if updatedMap == nil {
 		return updated
 	}
 	merged := map[string]interface{}{}
-	if existingMap, ok := existing.(map[string]interface{}); ok {
+	if existingMap := pluginStringKeyedMap(existing); existingMap != nil {
 		for key, val := range existingMap {
 			merged[key] = val
 		}
@@ -1625,27 +1647,7 @@ func mergePluginCrowlerMeta(existing, updated interface{}) interface{} {
 // preserved as exact strings by pkg/common, so plugins never observe a silently
 // rounded large identifier.
 func pluginJSONRuntimeValue(value interface{}) interface{} {
-	switch typed := value.(type) {
-	case json.Number:
-		if parsed, err := typed.Float64(); err == nil {
-			return parsed
-		}
-		return typed.String()
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(typed))
-		for key, item := range typed {
-			out[key] = pluginJSONRuntimeValue(item)
-		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, len(typed))
-		for index, item := range typed {
-			out[index] = pluginJSONRuntimeValue(item)
-		}
-		return out
-	default:
-		return value
-	}
+	return cmn.NormalizeJSONValueForRuntime(value)
 }
 
 func normalizeVMExport(exported interface{}) (map[string]interface{}, error) {
@@ -1653,14 +1655,16 @@ func normalizeVMExport(exported interface{}) (map[string]interface{}, error) {
 
 	switch v := exported.(type) {
 	case map[string]interface{}:
-		// Directly use it
-		for k, val := range v {
-			result[k] = val
+		// Directly use it after runtime numeric normalization.
+		if normalized, ok := pluginJSONRuntimeValue(v).(map[string]interface{}); ok {
+			for k, val := range normalized {
+				result[k] = val
+			}
 		}
 
 	case []map[string]interface{}:
 		// Store the slice under a reserved key
-		result["items"] = v
+		result["items"] = pluginJSONRuntimeValue(v)
 
 	case []interface{}:
 		// Try to see if all items are maps
@@ -1675,9 +1679,9 @@ func normalizeVMExport(exported interface{}) (map[string]interface{}, error) {
 			}
 		}
 		if allMaps {
-			result["items"] = maps
+			result["items"] = pluginJSONRuntimeValue(maps)
 		} else {
-			result["items"] = v // just store raw slice
+			result["items"] = pluginJSONRuntimeValue(v) // just store raw slice
 		}
 
 	case string:
@@ -3190,8 +3194,10 @@ func addJSAPIRunQuery(ctx context.Context, vm *otto.Otto, db *cdb.Handler) error
 		}
 		cmn.DebugMsg(cmn.DbgLvlDebug5, "JSON result: %v", result)
 
-		// Convert the JSON string to a JavaScript-compatible value
-		jsResult, err := vm.ToValue(result)
+		// Convert the JSON string to a JavaScript-compatible value. Native
+		// integer driver values receive the same precision protection as JSON
+		// numeric tokens before they become JavaScript Numbers.
+		jsResult, err := vm.ToValue(pluginJSONRuntimeValue(result))
 		if err != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "converting JSON result to JS value:", err)
 			return otto.UndefinedValue()
@@ -4819,7 +4825,7 @@ func addJSAPIIncrDecrKV(vm *otto.Otto) error {
 		if err != nil {
 			return returnError(vm, err.Error())
 		}
-		jsVal, _ := vm.ToValue(val)
+		jsVal, _ := vm.ToValue(pluginJSONRuntimeValue(val))
 		return jsVal
 	})
 	if err != nil {
@@ -4835,7 +4841,7 @@ func addJSAPIIncrDecrKV(vm *otto.Otto) error {
 		if err != nil {
 			return returnError(vm, err.Error())
 		}
-		jsVal, _ := vm.ToValue(val)
+		jsVal, _ := vm.ToValue(pluginJSONRuntimeValue(val))
 		return jsVal
 	})
 }
@@ -4844,11 +4850,10 @@ func addJSAPIIncrDecrKV(vm *otto.Otto) error {
 func normalizeKVValues(value interface{}) interface{} {
 	switch v := value.(type) {
 	case nil:
-		// Treat nil as an empty array
+		// Treat nil as an empty array (legacy KVStore behavior).
 		return []interface{}{}
 
 	case []interface{}:
-		// Recursively normalize each element
 		for i, elem := range v {
 			v[i] = normalizeKVValues(elem)
 		}
@@ -4857,21 +4862,21 @@ func normalizeKVValues(value interface{}) interface{} {
 	case []int:
 		arr := make([]interface{}, len(v))
 		for i, elem := range v {
-			arr[i] = elem
+			arr[i] = pluginJSONRuntimeValue(elem)
 		}
 		return arr
 
 	case []int64:
 		arr := make([]interface{}, len(v))
 		for i, elem := range v {
-			arr[i] = elem
+			arr[i] = pluginJSONRuntimeValue(elem)
 		}
 		return arr
 
 	case []float64:
 		arr := make([]interface{}, len(v))
 		for i, elem := range v {
-			arr[i] = elem
+			arr[i] = pluginJSONRuntimeValue(elem)
 		}
 		return arr
 
@@ -4883,14 +4888,12 @@ func normalizeKVValues(value interface{}) interface{} {
 		return arr
 
 	case map[string]interface{}:
-		// Recursively normalize each map entry
 		for key, elem := range v {
 			v[key] = normalizeKVValues(elem)
 		}
 		return v
 
 	case map[interface{}]interface{}:
-		// This happens when unmarshalling YAML sometimes
 		m := make(map[string]interface{})
 		for key, elem := range v {
 			k := ""
@@ -4898,15 +4901,14 @@ func normalizeKVValues(value interface{}) interface{} {
 			case string:
 				k = key
 			default:
-				k = reflect.ValueOf(key).String()
+				k = fmt.Sprint(key)
 			}
 			m[k] = normalizeKVValues(elem)
 		}
 		return m
 
 	default:
-		// Primitive types (string, bool, int, float) stay as is
-		return v
+		return pluginJSONRuntimeValue(v)
 	}
 }
 

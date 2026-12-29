@@ -16,7 +16,10 @@ func TestNormalizeJSONNumberTokenPolicy(t *testing.T) {
 		{name: "zero", token: "0"},
 		{name: "negative zero", token: "-0"},
 		{name: "zero fraction", token: "-0.0"},
-		{name: "zero huge exponent", token: "0e9999999999"},
+		{name: "zero ordinary exponent", token: "0e10"},
+		{name: "zero huge exponent", token: "0e9999999999", wantString: true},
+		{name: "zero huge negative exponent", token: "0e-20000", wantString: true},
+		{name: "negative zero huge negative exponent", token: "-0e-20000", wantString: true},
 		{name: "positive integer", token: "42"},
 		{name: "negative integer", token: "-42"},
 		{name: "ordinary fraction", token: "0.1"},
@@ -248,5 +251,185 @@ func TestLegacyJSONMapHelpersKeepSafeFloatsAndStringifyUnsafeNumbers(t *testing.
 	converted := ConvertStringToMap(`{"age":30,"id":18119920003820391}`)
 	if converted["age"] != float64(30) || converted["id"] != "18119920003820391" {
 		t.Fatalf("ConvertStringToMap = %#v", converted)
+	}
+}
+
+func TestNormalizeJSONNumberTokenDecimalSerializationEquivalence(t *testing.T) {
+	tests := []struct {
+		name       string
+		token      string
+		wantString bool
+	}{
+		{name: "exact integer but unstable decimal serialization", token: "18119920003820392", wantString: true},
+		{name: "negative exact integer unstable serialization", token: "-18119920003820392", wantString: true},
+		{name: "decimal notation unstable serialization", token: "18119920003820392.0", wantString: true},
+		{name: "exponent notation unstable serialization", token: "18119920003820392e0", wantString: true},
+		{name: "exact integer serialization changes digits", token: "1000000000000000128", wantString: true},
+		{name: "uint64 max exact integer unstable serialization", token: "18446744073709549568", wantString: true},
+		{name: "max safe integer", token: "9007199254740991"},
+		{name: "two to fifty three", token: "9007199254740992"},
+		{name: "unsafe integer", token: "9007199254740993", wantString: true},
+		{name: "two to fifty three plus two", token: "9007199254740994"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeJSONNumberToken(tt.token)
+			if err != nil {
+				t.Fatalf("NormalizeJSONNumberToken(%q) error = %v", tt.token, err)
+			}
+			if tt.wantString {
+				asString, ok := got.(string)
+				if !ok || asString != tt.token {
+					t.Fatalf("NormalizeJSONNumberToken(%q) = %T(%v), want exact string", tt.token, got, got)
+				}
+				return
+			}
+			asNumber, ok := got.(json.Number)
+			if !ok || asNumber.String() != tt.token {
+				t.Fatalf("NormalizeJSONNumberToken(%q) = %T(%v), want json.Number with original token", tt.token, got, got)
+			}
+		})
+	}
+}
+
+func TestNormalizeJSONNumberTokenNativeIntegerSerializationEquivalence(t *testing.T) {
+	tests := []struct {
+		name       string
+		value      any
+		wantString string
+	}{
+		{name: "int64 unstable", value: int64(18119920003820392), wantString: "18119920003820392"},
+		{name: "negative int64 unstable", value: int64(-18119920003820392), wantString: "-18119920003820392"},
+		{name: "int64 changed decimal", value: int64(1000000000000000128), wantString: "1000000000000000128"},
+		{name: "uint64 unstable", value: uint64(18446744073709549568), wantString: "18446744073709549568"},
+		{name: "int64 unsafe odd", value: int64(9007199254740993), wantString: "9007199254740993"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeJSONValue(tt.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text, ok := got.(string); !ok || text != tt.wantString {
+				t.Fatalf("NormalizeJSONValue(%T(%v)) = %T(%v), want exact string %q", tt.value, tt.value, got, got, tt.wantString)
+			}
+		})
+	}
+	for _, tt := range []struct {
+		name  string
+		value any
+	}{
+		{name: "int64 safe max", value: int64(9007199254740991)},
+		{name: "int64 safe power", value: int64(9007199254740992)},
+		{name: "uint64 safe even", value: uint64(9007199254740994)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeJSONValue(tt.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.value {
+				t.Fatalf("NormalizeJSONValue(%T(%v)) = %T(%v), want original value", tt.value, tt.value, got, got)
+			}
+		})
+	}
+}
+
+func TestNormalizeJSONNumberTokenPostgreSQLJSONBCompatibility(t *testing.T) {
+	longFraction := "1." + strings.Repeat("0", 20000)
+	longZeroFraction := "0." + strings.Repeat("0", 20000)
+	canonicalCancel := "1" + strings.Repeat("0", 20000) + "e-20000"
+	boundaryFromExponent := "1" + strings.Repeat("0", 16383) + "e-16383"
+	boundaryOverExponent := "1" + strings.Repeat("0", 16384) + "e-16384"
+	tests := []struct {
+		name       string
+		token      string
+		wantString bool
+	}{
+		{name: "zero", token: "0"},
+		{name: "negative zero", token: "-0"},
+		{name: "zero decimal", token: "0.0"},
+		{name: "zero ordinary exponent", token: "0e10"},
+		{name: "zero negative ordinary exponent", token: "0e-10"},
+		{name: "zero huge positive exponent", token: "0e9999999999", wantString: true},
+		{name: "zero negative extreme exponent", token: "0e-20000", wantString: true},
+		{name: "negative zero negative extreme exponent", token: "-0e-20000", wantString: true},
+		{name: "long fraction trailing zeros", token: longFraction, wantString: true},
+		{name: "long zero fraction", token: longZeroFraction, wantString: true},
+		{name: "mathematically canceling exponent and coefficient", token: canonicalCancel, wantString: true},
+		{name: "scale boundary accepted", token: "0." + strings.Repeat("0", 16383)},
+		{name: "scale boundary plus one", token: "0." + strings.Repeat("0", 16384), wantString: true},
+		{name: "negative exponent scale boundary", token: "0e-16383"},
+		{name: "negative exponent scale boundary plus one", token: "0e-16384", wantString: true},
+		{name: "fraction scale boundary accepted", token: "1." + strings.Repeat("0", 16383)},
+		{name: "fraction scale boundary plus one", token: "1." + strings.Repeat("0", 16384), wantString: true},
+		{name: "canceling exponent scale boundary accepted", token: boundaryFromExponent},
+		{name: "canceling exponent scale boundary plus one", token: boundaryOverExponent, wantString: true},
+		{name: "zero exponent boundary accepted", token: "0e1073741823"},
+		{name: "zero exponent boundary plus one", token: "0e1073741824", wantString: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeJSONNumberToken(tt.token)
+			if err != nil {
+				t.Fatalf("NormalizeJSONNumberToken error = %v", err)
+			}
+			if tt.wantString {
+				text, ok := got.(string)
+				if !ok || text != tt.token {
+					t.Fatalf("got %T len=%d, want exact string len=%d", got, len(tt.token), len(tt.token))
+				}
+				return
+			}
+			number, ok := got.(json.Number)
+			if !ok || number.String() != tt.token {
+				t.Fatalf("got %T, want json.Number with original token", got)
+			}
+		})
+	}
+}
+
+func TestNormalizeJSONValueForRuntimePreservesUnsafeNativeIntegersAndStrings(t *testing.T) {
+	type specialObject struct{ Value int64 }
+	special := &specialObject{Value: 18119920003820392}
+	value := map[string]any{
+		"id":         int64(18119920003820392),
+		"uint_id":    uint64(18446744073709549568),
+		"json_id":    json.Number("18119920003820392"),
+		"small":      int64(42),
+		"fraction":   json.Number("0.1"),
+		"quoted":     "18119920003820392",
+		"leading":    "00123",
+		"json_small": json.Number("42"),
+		"nested":     []any{json.Number("18119920003820392"), json.Number("42")},
+		"labels":     []string{"product", "0021"},
+		"special":    special,
+	}
+	normalized := NormalizeJSONValueForRuntime(value).(map[string]any)
+	if normalized["id"] != "18119920003820392" {
+		t.Fatalf("id = %T(%v), want exact string", normalized["id"], normalized["id"])
+	}
+	if normalized["uint_id"] != "18446744073709549568" {
+		t.Fatalf("uint_id = %T(%v), want exact string", normalized["uint_id"], normalized["uint_id"])
+	}
+	if normalized["json_id"] != "18119920003820392" {
+		t.Fatalf("json_id = %T(%v), want exact string", normalized["json_id"], normalized["json_id"])
+	}
+	if normalized["small"] != float64(42) || normalized["fraction"] != float64(0.1) || normalized["json_small"] != float64(42) {
+		t.Fatalf("safe numbers = %#v %#v %#v", normalized["small"], normalized["fraction"], normalized["json_small"])
+	}
+	if normalized["quoted"] != "18119920003820392" || normalized["leading"] != "00123" {
+		t.Fatalf("strings changed: %#v %#v", normalized["quoted"], normalized["leading"])
+	}
+	nested := normalized["nested"].([]any)
+	if nested[0] != "18119920003820392" || nested[1] != float64(42) {
+		t.Fatalf("nested = %#v", nested)
+	}
+	labels, ok := normalized["labels"].([]string)
+	if !ok || len(labels) != 2 || labels[0] != "product" || labels[1] != "0021" {
+		t.Fatalf("labels = %#v", normalized["labels"])
+	}
+	if normalized["special"] != special {
+		t.Fatalf("special Go object changed: %#v", normalized["special"])
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
+	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
+	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
 
 func TestCollectedDataAPIResponsePreservesNumericalPrecision(t *testing.T) {
@@ -103,5 +106,46 @@ func TestWebObjectAPIReadbackDoesNotRoundStoredDetailsAgain(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAPIPluginRequestParamsPreserveUnsafeNumbersForJavaScript(t *testing.T) {
+	plugin := plg.NewJSPlugin(`// name: api_numeric_precision_test
+// type: engine_plugin
+result = {
+	id: params.jsonData.id,
+	id_type: typeof params.jsonData.id,
+	small: params.jsonData.small,
+	small_type: typeof params.jsonData.small,
+	items: params.jsonData.items,
+	nested_id: params.jsonData.nested.id,
+	quoted: params.jsonData.quoted,
+	http_method: params.http.method
+};
+`)
+	body := `{"id":18119920003820392,"small":42,"fraction":0.1,"items":["1234","true","null"],"nested":{"id":9007199254740993},"quoted":"18119920003820392"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/plugin/api_numeric_precision_test", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	var execute func(context.Context, *vdi.WebDriver, *cdb.Handler, int, map[string]interface{}) (map[string]interface{}, error) = plugin.ExecuteContext
+	handleNormalAPIPluginWithExecutor(rec, req, *plugin, execute)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v: %s", err, rec.Body.String())
+	}
+	if response["id"] != "18119920003820392" || response["id_type"] != "string" {
+		t.Fatalf("id/id_type = %#v/%#v", response["id"], response["id_type"])
+	}
+	if response["small"] != float64(42) || response["small_type"] != "number" {
+		t.Fatalf("small/small_type = %#v/%#v", response["small"], response["small_type"])
+	}
+	if response["nested_id"] != "9007199254740993" || response["quoted"] != "18119920003820392" || response["http_method"] != http.MethodPost {
+		t.Fatalf("response = %#v", response)
+	}
+	items, ok := response["items"].([]interface{})
+	if !ok || len(items) != 3 || items[0] != "1234" || items[1] != "true" || items[2] != "null" {
+		t.Fatalf("items = %#v", response["items"])
 	}
 }

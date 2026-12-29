@@ -35,23 +35,34 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 		_, _ = admin.Exec(`DELETE FROM SearchIndex WHERE index_id = $1`, indexID)
 	})
 
+	longFraction := "1." + strings.Repeat("0", 20000)
+	longZeroFraction := "0." + strings.Repeat("0", 20000)
+	canceling := "1" + strings.Repeat("0", 20000) + "e-20000"
+	scaleBoundary := "0." + strings.Repeat("0", 16383)
 	pageInfo := &PageInfo{
 		BodyText: "pg precision fixture " + unique,
 		ScrapedData: []ScrapedItem{{
-			"precision_marker": unique,
-			"primary":          json.Number("18119920003820391"),
-			"secondary":        json.Number("9007199254740993"),
-			"third":            int64(3399890918314978290),
-			"ordinary":         json.Number("42"),
-			"fraction":         json.Number("0.1"),
-			"nested":           []any{json.Number("9007199254740993"), map[string]any{"ok": true}, []any{}},
-			"empty":            []any{},
-			"none":             nil,
-			"unicode":          "café",
-			"invalid_utf8":     string([]byte{'a', 0xff, 'b'}),
-			"nul":              "before\x00after",
-			"quoted":           "18119920003820391",
-			"leading":          "00123",
+			"precision_marker":   unique,
+			"primary":            json.Number("18119920003820391"),
+			"secondary":          json.Number("9007199254740993"),
+			"third":              int64(3399890918314978290),
+			"ordinary":           json.Number("42"),
+			"fraction":           json.Number("0.1"),
+			"zero_huge":          json.Number("0e9999999999"),
+			"zero_negative":      json.Number("0e-20000"),
+			"long_fraction":      json.Number(longFraction),
+			"long_zero_fraction": json.Number(longZeroFraction),
+			"canceling":          json.Number(canceling),
+			"scale_boundary":     json.Number(scaleBoundary),
+			"pg_nested":          []any{json.Number("0e9999999999"), json.Number("0e-20000"), json.Number("42")},
+			"nested":             []any{json.Number("9007199254740993"), map[string]any{"ok": true}, []any{}},
+			"empty":              []any{},
+			"none":               nil,
+			"unicode":            "café",
+			"invalid_utf8":       string([]byte{'a', 0xff, 'b'}),
+			"nul":                "before\x00after",
+			"quoted":             "18119920003820391",
+			"leading":            "00123",
 		}},
 	}
 
@@ -78,13 +89,18 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 		`"third": "3399890918314978290"`,
 		`"ordinary": 42`,
 		`"fraction": 0.1`,
+		`"zero_huge": "0e9999999999"`,
+		`"zero_negative": "0e-20000"`,
 		`"quoted": "18119920003820391"`,
 		`"leading": "00123"`,
 		`"unicode": "café"`,
 	} {
 		if !strings.Contains(storedText, want) {
-			t.Fatalf("stored PostgreSQL JSONB missing %s: %s", want, storedText)
+			t.Fatalf("stored PostgreSQL JSONB missing %s", want)
 		}
+	}
+	if len(storedText) < len(scaleBoundary) {
+		t.Fatalf("stored PostgreSQL JSONB unexpectedly short: %d bytes", len(storedText))
 	}
 	if strings.ContainsRune(storedText, '\x00') {
 		t.Fatalf("stored PostgreSQL JSONB contains NUL: %q", storedText)
@@ -101,6 +117,29 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 	}
 	if scraped["primary"] == scraped["secondary"] {
 		t.Fatal("distinct large identifiers collapsed to the same value")
+	}
+	for key, want := range map[string]string{
+		"zero_huge":          "0e9999999999",
+		"zero_negative":      "0e-20000",
+		"long_fraction":      longFraction,
+		"long_zero_fraction": longZeroFraction,
+		"canceling":          canceling,
+	} {
+		got, ok := scraped[key].(string)
+		if !ok || got != want {
+			t.Fatalf("PostgreSQL readback %s = %T(len=%d), want exact string len=%d", key, scraped[key], len(got), len(want))
+		}
+	}
+	scaleNumber, ok := scraped["scale_boundary"].(json.Number)
+	if !ok || scaleNumber.String() != scaleBoundary {
+		t.Fatalf("PostgreSQL scale boundary readback = %T(len=%d), want numeric token len=%d", scraped["scale_boundary"], len(scaleNumber.String()), len(scaleBoundary))
+	}
+	pgNested := scraped["pg_nested"].([]interface{})
+	if pgNested[0] != "0e9999999999" || pgNested[1] != "0e-20000" {
+		t.Fatalf("PostgreSQL nested incompatible tokens = %#v", pgNested[:2])
+	}
+	if number, ok := pgNested[2].(json.Number); !ok || number.String() != "42" {
+		t.Fatalf("PostgreSQL nested ordinary number = %T(%v)", pgNested[2], pgNested[2])
 	}
 	if number, ok := scraped["ordinary"].(json.Number); !ok || number.String() != "42" {
 		t.Fatalf("ordinary readback = %T(%v)", scraped["ordinary"], scraped["ordinary"])

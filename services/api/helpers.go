@@ -511,27 +511,7 @@ func extractAPIPluginData(r *http.Request) (interface{}, map[string]interface{},
 // float64 for the JavaScript plugin runtime. Unsafe tokens have already been
 // preserved as exact strings by pkg/common.
 func pluginRuntimeJSONValue(value interface{}) interface{} {
-	switch typed := value.(type) {
-	case json.Number:
-		if parsed, err := strconv.ParseFloat(typed.String(), 64); err == nil {
-			return parsed
-		}
-		return typed.String()
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(typed))
-		for key, item := range typed {
-			out[key] = pluginRuntimeJSONValue(item)
-		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, len(typed))
-		for index, item := range typed {
-			out[index] = pluginRuntimeJSONValue(item)
-		}
-		return out
-	default:
-		return value
-	}
+	return cmn.NormalizeJSONValueForRuntime(value)
 }
 
 func getQTypeFromName(name string) int {

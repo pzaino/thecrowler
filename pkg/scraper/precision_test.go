@@ -268,3 +268,141 @@ func TestPostProcessingHTTPTransformPreservesPrecision(t *testing.T) {
 		}
 	}
 }
+
+type arrayPreservingPlugin struct {
+	value interface{}
+}
+
+func (p arrayPreservingPlugin) RunPlugin(context.Context, PluginRequest) (interface{}, error) {
+	return p.value, nil
+}
+
+func TestExecuteRuleHTTPTransformPreservesStructuredArrayStrings(t *testing.T) {
+	driver := vdi.WebDriver(&precisionPageDriver{source: `<html><body><p>alpha</p></body></html>`})
+	runtime := &Runtime{HTTP: staticHTTPTransform{body: []byte(`{
+		"items":["1234","true","null",18119920003820392,42],
+		"nested":[["42","null","9007199254740993"]],
+		"objects":[{"value":"1234","id":18119920003820392,"ok":true}],
+		"empty":[],
+		"none":null,
+		"flag":true
+	}`)}}
+	rule := &rs.ScrapingRule{
+		RuleName: "structured arrays",
+		Elements: []rs.Element{{
+			Key:       "text",
+			Selectors: []rs.Selector{{SelectorType: "css", Selector: "p", Extract: rs.ItemToExtract{Type: "text"}}},
+		}},
+		PostProcessing: []rs.PostProcessingStep{{
+			Type:    "external_api",
+			Details: map[string]interface{}{"api_url": "https://example.invalid/transform", "timeout": 1},
+		}},
+	}
+	fragment, err := ExecuteRule(context.Background(), runtime, rule, &driver)
+	if err != nil {
+		t.Fatalf("ExecuteRule error: %v", err)
+	}
+	document := "{" + fragment + "}"
+	for _, want := range []string{
+		`"items":["1234","true","null","18119920003820392",42]`,
+		`"nested":[["42","null","9007199254740993"]]`,
+		`"objects":[{"id":"18119920003820392","ok":true,"value":"1234"}]`,
+		`"empty":[]`,
+		`"none":null`,
+		`"flag":true`,
+	} {
+		if !strings.Contains(document, want) {
+			t.Fatalf("HTTP transform structured data missing %s: %s", want, document)
+		}
+	}
+}
+
+func TestExecuteRulePluginPostProcessingPreservesStructuredArrayStrings(t *testing.T) {
+	driver := vdi.WebDriver(&precisionPageDriver{source: `<html><body><p>alpha</p></body></html>`})
+	runtime := &Runtime{Plugins: arrayPreservingPlugin{value: map[string]interface{}{
+		"items":  []interface{}{"1234", "true", "null"},
+		"nested": []interface{}{[]interface{}{"42", "false"}},
+		"id":     "18119920003820392",
+	}}}
+	rule := &rs.ScrapingRule{
+		RuleName: "plugin post-processing arrays",
+		Elements: []rs.Element{{
+			Key:       "text",
+			Selectors: []rs.Selector{{SelectorType: "css", Selector: "p", Extract: rs.ItemToExtract{Type: "text"}}},
+		}},
+		PostProcessing: []rs.PostProcessingStep{{
+			Type:    "plugin_call",
+			Details: map[string]interface{}{"plugin_name": "array-plugin"},
+		}},
+	}
+	fragment, err := ExecuteRule(context.Background(), runtime, rule, &driver)
+	if err != nil {
+		t.Fatalf("ExecuteRule error: %v", err)
+	}
+	document := "{" + fragment + "}"
+	for _, want := range []string{
+		`"items":["1234","true","null"]`,
+		`"nested":[["42","false"]]`,
+		`"id":"18119920003820392"`,
+	} {
+		if !strings.Contains(document, want) {
+			t.Fatalf("plugin post-processing structured data missing %s: %s", want, document)
+		}
+	}
+}
+
+func TestExecuteRuleAgentPostProcessingPreservesStructuredArrayStrings(t *testing.T) {
+	driver := vdi.WebDriver(&precisionPageDriver{source: `<html><body><p>alpha</p></body></html>`})
+	runtime := &Runtime{Agents: staticPrecisionAgent{value: map[string]interface{}{
+		"items": []interface{}{"1234", "true", "null"},
+		"count": 42,
+	}}}
+	rule := &rs.ScrapingRule{
+		RuleName: "agent post-processing arrays",
+		Elements: []rs.Element{{
+			Key:       "text",
+			Selectors: []rs.Selector{{SelectorType: "css", Selector: "p", Extract: rs.ItemToExtract{Type: "text"}}},
+		}},
+		PostProcessing: []rs.PostProcessingStep{{
+			Type:      "agent_call",
+			AgentCall: &rs.AgentCall{AgentName: "array-agent", MergeStrategy: "merge"},
+		}},
+	}
+	fragment, err := ExecuteRule(context.Background(), runtime, rule, &driver)
+	if err != nil {
+		t.Fatalf("ExecuteRule error: %v", err)
+	}
+	document := "{" + fragment + "}"
+	for _, want := range []string{`"items":["1234","true","null"]`, `"count":42`} {
+		if !strings.Contains(document, want) {
+			t.Fatalf("agent post-processing structured data missing %s: %s", want, document)
+		}
+	}
+}
+
+func TestExecuteRuleLegacyJSONInStringStillExpands(t *testing.T) {
+	payload := `{"items":["1234","true","null"],"nested":[["42","null"]],"id":18119920003820392,"small":42}`
+	driver := vdi.WebDriver(&precisionPageDriver{source: `<html><body><div id="payload">` + payload + `</div></body></html>`})
+	rule := &rs.ScrapingRule{
+		RuleName: "legacy json-in-string",
+		Elements: []rs.Element{{
+			Key:       "payload",
+			Selectors: []rs.Selector{{SelectorType: "css", Selector: "#payload", Extract: rs.ItemToExtract{Type: "text"}}},
+		}},
+	}
+	fragment, err := ExecuteRule(context.Background(), NoopRuntime(), rule, &driver)
+	if err != nil {
+		t.Fatalf("ExecuteRule error: %v", err)
+	}
+	document := "{" + fragment + "}"
+	for _, want := range []string{
+		`"items":["1234","true","null"]`,
+		`"nested":[["42","null"]]`,
+		`"id":"18119920003820392"`,
+		`"small":42`,
+	} {
+		if !strings.Contains(document, want) {
+			t.Fatalf("legacy JSON-in-string expansion regressed missing %s: %s", want, document)
+		}
+	}
+}
