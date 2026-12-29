@@ -83,6 +83,7 @@ database:
 crawler:                     # This is the CROWler Engine's crawler configuration section
   workers: 5                 # Required, this is the number of workers the crawler will use
   max_depth: 1               # Optional, this is the maximum depth the crawler will reach (0 for no limit)
+  max_links: 0               # Optional, maximum successfully collected pages per source crawl attempt, including the initial page (0 = unlimited)
   delay: "2"                 # Optional, this is the delay between two requests (this is important to avoid being banned by the target website, you can also use remote(x,y) to use a random delay between x and y seconds)
   cdp_delay: 100             # Optional, delay in milliseconds applied before each CDP request
   timeout: 10                # Optional, this is the timeout for a request

@@ -517,7 +517,7 @@
       "properties": {
         "crawler": {
           "title": "Per-Source Crawler Overrides",
-          "description": "Optional overrides for the global crawler settings. Omitted keys inherit the global configuration. This block accepts the crawler settings supported by the source merge, including change_useragent and browser_setup_policy.",
+          "description": "Optional overrides for the global crawler settings. Omitted keys inherit the global configuration. This block accepts the crawler settings supported by the source merge, including change_useragent, browser_setup_policy and max_links.",
           "type": "object",
           "additionalProperties": true,
           "properties": {
@@ -541,6 +541,12 @@
                 "on_session_start",
                 ""
               ]
+            },
+            "max_links": {
+              "title": "Per-Source Maximum Collected Pages",
+              "description": "Overrides crawler.max_links for this source crawl attempt. Successful pages, including the initial collected page, consume the budget; filtered, visited and duplicate candidates do not. Zero means unlimited.",
+              "type": "integer",
+              "minimum": 0
             }
           }
         },

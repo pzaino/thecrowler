@@ -66,25 +66,56 @@ func (ctx *ProcessContext) hasVisitedLinkMatching(raw string) bool {
 // claimed by another worker; in that case claimed is false and no state is
 // changed.
 func (ctx *ProcessContext) claimVisitedLink(raw string) (claimed, duplicate bool) {
+	claimed, visited, pending := ctx.claimVisitedLinkDetailed(raw)
+	return claimed, visited || pending
+}
+
+// claimVisitedLinkDetailed atomically distinguishes an already-visited
+// destination from one only temporarily claimed by an in-flight worker. The
+// distinction lets the worker defer an alternative LinkItem occurrence instead
+// of permanently discarding it while the first occurrence may still fail,
+// roll back admission and permit a retry.
+func (ctx *ProcessContext) claimVisitedLinkDetailed(raw string) (claimed, visited, pending bool) {
 	if ctx == nil {
-		return false, true
+		return false, true, false
 	}
 	key := normalizeVisitedLink(raw)
 	ctx.visitedLinksMutex.Lock()
 	defer ctx.visitedLinksMutex.Unlock()
 	if ctx.visitedLinks != nil && ctx.visitedLinks[key] {
-		return false, true
+		return false, true, false
 	}
 	if ctx.pendingVisitedLinks != nil {
-		if _, pending := ctx.pendingVisitedLinks[key]; pending {
-			return false, true
+		if _, inFlight := ctx.pendingVisitedLinks[key]; inFlight {
+			return false, false, true
 		}
 	}
 	if ctx.pendingVisitedLinks == nil {
 		ctx.pendingVisitedLinks = make(map[string]struct{})
 	}
 	ctx.pendingVisitedLinks[key] = struct{}{}
-	return true, false
+	return true, false, false
+}
+
+// isVisitedOrPendingLink reports whether raw is already visited or currently
+// admitted by a worker. Reporting helpers use it to avoid counting previously
+// visited destinations or in-flight duplicate occurrences as omitted work.
+func (ctx *ProcessContext) isVisitedOrPendingLink(raw string) bool {
+	if ctx == nil {
+		return false
+	}
+	key := normalizeVisitedLink(raw)
+	ctx.visitedLinksMutex.RLock()
+	defer ctx.visitedLinksMutex.RUnlock()
+	if ctx.visitedLinks != nil && ctx.visitedLinks[key] {
+		return true
+	}
+	if ctx.pendingVisitedLinks != nil {
+		if _, pending := ctx.pendingVisitedLinks[key]; pending {
+			return true
+		}
+	}
+	return false
 }
 
 // rollbackVisitedClaim releases an in-flight admission that ended in a

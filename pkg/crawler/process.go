@@ -52,8 +52,9 @@ type ProcessContext struct {
 	config                 cfg.Config                // The configuration object (from the config package)
 	db                     *cdb.Handler              // The database handler
 	wd                     vdi.WebDriver             // The Selenium WebDriver
-	linksMutex             sync.Mutex                // Mutex to protect the newLinks slice
-	newLinks               []LinkItem                // The new links found during the crawling process
+	linksMutex             sync.Mutex                // Mutex to protect the newLinks and deferredLinks slices
+	newLinks               []LinkItem                // The new links found during the crawling process (next-depth frontier)
+	deferredLinks          []LinkItem                // Same-depth candidates deferred for a retry due to in-flight claims or page-budget admission
 	source                 *cdb.Source               // The source to crawl
 	srcCfg                 map[string]interface{}    // Will store the source Config in an Unmarshaled format
 	enforceFinalURLScope   bool                      // Source opted into final-document scope acceptance
@@ -87,6 +88,13 @@ type ProcessContext struct {
 	visitedLinksMutex      sync.RWMutex              // Guards visitedLinks and pendingVisitedLinks
 	visitedLinks           map[string]bool           // Map to keep track of visited links
 	pendingVisitedLinks    map[string]struct{}       // In-flight normalized URL admissions
+	pageBudget             pageBudgetState           // Attempt-local successful-page budget reservations
+	pageAttempts           atomic.Int64              // Internal count of jobs admitted past local policy/duplicate checks
+	admissionFiltered      atomic.Int64              // Internal count of locally policy-rejected candidates (not status counters)
+	admissionDuplicates    atomic.Int64              // Internal count of already-visited/database duplicate candidates (not status counters)
+	crawlOutcomeMu         sync.Mutex                // Guards crawlOutcome
+	crawlOutcome           crawlLoopOutcome          // Final stop-reason/omission outcome for completion diagnostics
+	maxLinksLogOnce        sync.Once                 // Emits at most one capped-crawl completion diagnostic log
 	userURLPatterns        []string                  // User-defined URL patterns
 	userURLBlockPatterns   []string                  // User-defined URL block patterns
 	Status                 *Status                   // Status of the crawling process
@@ -100,6 +108,11 @@ type ProcessContext struct {
 	performanceLogs        performanceLogStore       // Temporary Perf Log storage per page
 	currentDocument        *DocumentOutcome          // Main-document outcome for the current navigation
 	currentDocumentMu      sync.Mutex                // Guards currentDocument
+
+	userPatternsMu          sync.RWMutex     // Guards compiled user URL pattern cache
+	compiledUserURLPatterns []userURLPattern // Validated compiled user URL patterns
+	userURLPatternsReady    bool             // Cache has been compiled for current patterns
+	userURLPatternsInvalid  bool             // A configured pattern failed validation (fail closed)
 
 	sessionCertificateMu             sync.Mutex // Guards the tracked session certificate policy
 	sessionCertificateID             string     // WebDriver session ID for the tracked policy
@@ -452,8 +465,8 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 	}
 
 	// Extract URL patterns and block patterns from execution_plan
-	ctx.userURLPatterns = []string{}
-	ctx.userURLBlockPatterns = []string{}
+	userURLPatterns := []string{}
+	userURLBlockPatterns := []string{}
 
 	if executionPlanRaw, ok := sourceConfig["execution_plan"]; ok {
 		if executionPlan, ok := executionPlanRaw.([]interface{}); ok {
@@ -465,7 +478,7 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 								if urlPatterns, ok := urlPatternsRaw.([]interface{}); ok {
 									for _, pattern := range urlPatterns {
 										if strPattern, ok := pattern.(string); ok {
-											ctx.userURLPatterns = append(ctx.userURLPatterns, strPattern)
+											userURLPatterns = append(userURLPatterns, strPattern)
 										}
 									}
 								}
@@ -474,7 +487,7 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 								if urlBlockPatterns, ok := urlBlockPatternsRaw.([]interface{}); ok {
 									for _, pattern := range urlBlockPatterns {
 										if strPattern, ok := pattern.(string); ok {
-											ctx.userURLBlockPatterns = append(ctx.userURLBlockPatterns, strPattern)
+											userURLBlockPatterns = append(userURLBlockPatterns, strPattern)
 										}
 									}
 								}
@@ -485,6 +498,8 @@ func (ctx *ProcessContext) LoadSourceConfiguration() error {
 			}
 		}
 	}
+	ctx.setUserURLPatterns(userURLPatterns)
+	ctx.userURLBlockPatterns = userURLBlockPatterns
 
 	if err := ctx.loadRuleParameters(); err != nil {
 		return err

@@ -95,7 +95,7 @@ type Crawler struct {
 	ScreenshotMaxHeight   int             `json:"screenshot_max_height" yaml:"screenshot_max_height"`                       // Maximum height of the screenshot
 	ScreenshotSectionWait int             `json:"screenshot_section_wait" yaml:"screenshot_section_wait"`                   // Time to wait before taking a screenshot of a section in seconds
 	MaxDepth              int             `json:"max_depth" yaml:"max_depth"`                                               // Maximum depth to crawl
-	MaxLinks              int             `json:"max_links" yaml:"max_links"`                                               // Maximum number of links to crawl per Source
+	MaxLinks              int             `json:"max_links" yaml:"max_links"`                                               // Maximum successfully collected pages per source crawl attempt, including the initial page (0 = unlimited)
 	MaxSources            int             `json:"max_sources" yaml:"max_sources"`                                           // Maximum number of sources to crawl
 	InitialRampUp         int             `json:"initial_ramp_up" yaml:"initial_ramp_up"`                                   // Initial ramp-up time for the crawler (in seconds) (to help proxies to warm up) 0 = no ramp-up, -1 = automatic ramp-up
 	Delay                 string          `json:"delay" yaml:"delay"`                                                       // Delay between requests (in seconds)

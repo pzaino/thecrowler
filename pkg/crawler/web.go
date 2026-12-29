@@ -1847,8 +1847,8 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		return err
 	}
 	if processCtx.wd == nil || processCtx.VDIReturned {
-		// If the VDI has returned, stop the worker
-		return nil
+		// If the VDI has returned, no new page document can be collected.
+		return errNoPageCollected
 	}
 
 	var err error
@@ -2135,6 +2135,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	}
 
 	// Index the effective absolute document.
+	if processCtx.VDIReturned {
+		return errNoPageCollected
+	}
 	pageCache.Config = &processCtx.config
 	_, indexErr := indexPage(processCtx, currentURL, &pageCache)
 	if indexErr != nil {
@@ -2161,7 +2164,10 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		if backErr := goBackTo(processCtx, pageURL); backErr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating back: %v\n", id, backErr)
 			if retErr == nil {
-				retErr = backErr
+				// The clicked/right-clicked page document was already indexed.
+				// Preserve that successful page collection and report the
+				// restoration failure as a post-collection error.
+				retErr = markPostCollectionError(backErr)
 			}
 		}
 	}
@@ -2459,8 +2465,8 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		return err
 	}
 	if processCtx.wd == nil || processCtx.VDIReturned {
-		// If the VDI has returned, we need to stop the worker
-		return nil
+		// If the VDI has returned, no new page document can be collected.
+		return errNoPageCollected
 	}
 
 	// Check if we are on the parent page that should contain url.Link. The
@@ -2737,6 +2743,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 
 	// Index the effective clicked document. This keeps the authoritative page
 	// URL absolute when the extracted href was relative.
+	if processCtx.VDIReturned {
+		return errNoPageCollected
+	}
 	pageCache.Config = &processCtx.config
 	_, indexErr := indexPage(processCtx, currentURL, &pageCache)
 	if indexErr != nil {
@@ -2759,7 +2768,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		if backErr := goBackTo(processCtx, pageURL); backErr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating back: %v\n", id, backErr)
 			if retErr == nil {
-				retErr = backErr
+				// The clicked page document was already indexed. Preserve that
+				// successful page collection across a later restoration error.
+				retErr = markPostCollectionError(backErr)
 			}
 		}
 	}
@@ -2780,8 +2791,8 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 	}
 
 	if processCtx.VDIReturned {
-		// If the VDI session has been returned we need to stop the worker
-		return nil, "", nil
+		// If the VDI session has been returned no page document can be collected.
+		return nil, "", errNoPageCollected
 	}
 
 	// Get the HTML content of the page
@@ -2792,6 +2803,9 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 		cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error getting HTML content for '%s': %v. Moving to next Link if any.\n", id, url, err)
 		return nil, "", err
 	}
+	if processCtx.VDIReturned {
+		return nil, "", errNoPageCollected
+	}
 	elapsed := time.Since(startTime)
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Successfully retrieved HTML content for '%s' in %v\n", id, url, elapsed)
 
@@ -2801,6 +2815,9 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 	pageCache, currentURL, _, err := collectLoadedWebPage(processCtx, htmlContent, url, docType)
 	if err != nil {
 		return pageCache, currentURL, err
+	}
+	if processCtx.VDIReturned {
+		return nil, "", errNoPageCollected
 	}
 	pageCache.Links = append(pageCache.Links, skippedURLs...)
 	elapsed = time.Since(startTime)

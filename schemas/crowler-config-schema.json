@@ -573,11 +573,12 @@
           ]
         },
         "max_links": {
-          "title": "CROWler Engine Crawling Maximum Number of Links",
-          "description": "This is the maximum number of links that the CROWler Engine will crawl per each Source. If zero, no limit.",
+          "title": "CROWler Engine Crawling Maximum Number of Collected Pages",
+          "description": "Maximum successfully collected pages per source crawl attempt, including the initial collected page. Policy-rejected, previously visited and duplicate candidates do not consume the successful-page budget. Zero means unlimited.",
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "examples": [
+            0,
             3,
             5
           ]

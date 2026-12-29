@@ -533,6 +533,67 @@ Actual `navigation_failed` event details for that failure:
 }
 ```
 
+### `max_links`
+
+`crawler.max_links` (or the per-source override `custom.crawler.max_links`)
+limits the number of successfully collected pages for one source crawl attempt.
+A positive limit counts the initial collected page. Policy-rejected candidates
+(source restriction boundaries, external URLs, unwanted URLs, positive/negative
+`url_patterns`, robots policy, final-URL scope and click no-document outcomes),
+previously visited destinations and duplicate candidates do not consume the
+successful-page budget. `max_links` is not an HTTP request limit and is not a
+per-page link-extraction limit; `0` means unlimited. Removing the old
+pre-admission frontier slice means the `TotalLinks` counter reflects the
+untruncated discovered frontier queued to the next depth and can therefore be
+higher than in earlier releases for capped crawls; it is not a count of
+successfully collected pages.
+
+Discovered candidates are kept independently from the page budget. A worker
+performs local and database duplicate admission checks first, then atomically
+reserves one attempt-local page slot (`successful_pages + reserved_slots <
+max_links`) before page-producing work. A successful collection commits the
+reservation into `TotalPages`; navigation/indexing/policy failures and
+no-document outcomes release it so same-depth candidates can use the capacity.
+Candidates temporarily blocked by in-flight reservations wait
+cancellation-aware; candidates blocked by a genuinely exhausted limit are
+retained in the same-depth frontier for accurate completion reporting. Click
+modes preserve alternative raw link occurrences when a first occurrence is
+refused or produces no document and its claim is rolled back.
+
+Completion diagnostics are emitted as one structured operator-visible log line
+per capped crawl attempt (`crawl completion diagnostics: {...}`). Example:
+
+```json
+{
+  "event": "crawl_completion",
+  "source_id": 42,
+  "attempt_id": "attempt-42",
+  "max_links": 40,
+  "successful_pages": 40,
+  "max_links_reached": true,
+  "truncated_by_max_links": true,
+  "eligible_unattempted_destinations": 12,
+  "crawl_depth": 2,
+  "stop_reason": "max_links_truncated",
+  "eligibility_basis": "local_admission_only",
+  "prevent_duplicate_urls": false,
+  "database_duplicate_eligibility_checked": false
+}
+```
+
+`eligible_unattempted_destinations` counts distinct normalized destinations in
+the unattempted frontier that pass local admission checks and are not already
+visited/pending. It is a local-admission count, not a guarantee that every
+destination would yield a page; when `prevent_duplicate_urls` is enabled the
+report explicitly leaves `database_duplicate_eligibility_checked` false because
+no reporting-only database queries are issued. `stop_reason` distinguishes
+`frontier_exhausted`, `max_links_reached` (limit reached with no additional
+eligible candidates), `max_links_truncated` (eligible candidates were omitted by
+the limit), `max_depth_reached`, `policy_exhausted`, `cancelled` and
+`terminal_failure`. Links discovered on pages remain in `PageInfo.Links` and
+persisted `WebObjects.details.links` regardless of whether they are filtered,
+outside the crawl depth or beyond the page limit.
+
 ### Relative URLs, redirects and effective document identity
 
 `LinkItem.Link` remains the raw `href` extracted from the document, and the

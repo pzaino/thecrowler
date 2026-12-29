@@ -39,7 +39,7 @@ The POST request should be in the following format:
       "crawler": {                                  //
         "browsing_mode": "recursive",               //            Browsing mode, so far recursive seems to work best for most sources
         "max_depth": 2,                             //            Maximum depth of crawling for this source
-        "max_links": 15                             //            Maximum number of total links to collect and crawl for this source
+        "max_links": 15                             //            Maximum successfully collected pages for this source crawl attempt, including the initial page (0 = unlimited)
                                                     // ... more options, check the "crawler" documentation for more details
       }
     }
