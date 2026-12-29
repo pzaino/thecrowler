@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	rs "github.com/pzaino/thecrowler/v2/pkg/ruleset"
 	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
@@ -117,32 +118,56 @@ func renameOutputFields(data map[string]interface{}, mappings map[string]string)
 	return data, nil
 }
 
+// cleanJSONDocument normalizes supported JSON values (strings, booleans, null,
+// empty arrays, nested arrays/objects, json.Number and native Go numbers)
+// while applying the shared numerical compatibility policy. Unsupported
+// non-JSON values are omitted rather than poisoning the final document.
 func cleanJSONDocument(doc map[string]interface{}) map[string]interface{} {
-	cleaned := make(map[string]interface{})
+	normalized, err := cmn.NormalizeJSONValue(doc)
+	if err == nil {
+		if cleaned, ok := normalized.(map[string]interface{}); ok {
+			return cleaned
+		}
+	}
+	cleaned := make(map[string]interface{}, len(doc))
 	for key, value := range doc {
-		switch value := value.(type) {
-		case map[string]interface{}:
-			cleaned[key] = cleanJSONDocument(value)
-		case []interface{}:
-			var valid []interface{}
-			for _, item := range value {
-				switch item := item.(type) {
-				case map[string]interface{}:
-					valid = append(valid, cleanJSONDocument(item))
-				case string, float64, bool, nil:
-					valid = append(valid, item)
-				}
-			}
-			cleaned[key] = valid
-		case string, float64, bool, nil:
-			cleaned[key] = value
+		if clean, ok := cleanJSONValue(value); ok {
+			cleaned[key] = clean
 		}
 	}
 	return cleaned
 }
 
+func cleanJSONValue(value interface{}) (interface{}, bool) {
+	if normalized, err := cmn.NormalizeJSONValue(value); err == nil {
+		return normalized, true
+	}
+	switch typed := value.(type) {
+	case nil, bool, string, json.Number:
+		return typed, true
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, uintptr:
+		return typed, true
+	case float32:
+		return typed, true
+	case float64:
+		return typed, true
+	case map[string]interface{}:
+		return cleanJSONDocument(typed), true
+	case []interface{}:
+		cleaned := make([]interface{}, 0, len(typed))
+		for _, item := range typed {
+			if clean, ok := cleanJSONValue(item); ok {
+				cleaned = append(cleaned, clean)
+			}
+		}
+		return cleaned, true
+	default:
+		return nil, false
+	}
+}
+
 func processExtractedData(extracted map[string]interface{}) map[string]interface{} {
-	processed := make(map[string]interface{})
+	processed := make(map[string]interface{}, len(extracted))
 	for key, data := range extracted {
 		if key == "false" || key == "true" {
 			continue
@@ -150,39 +175,40 @@ func processExtractedData(extracted map[string]interface{}) map[string]interface
 		if key == "" {
 			return extracted
 		}
-		switch value := data.(type) {
-		case string:
-			if json.Valid([]byte(value)) {
-				var decoded interface{}
-				if json.Unmarshal([]byte(value), &decoded) == nil {
-					processed[key] = decoded
-					continue
-				}
-			}
-			entity := value
-			if stringIsHTML(value) {
-				if converted, err := processHTMLToJSON(value); err == nil {
-					entity = converted
-				}
-			}
-			processed[key] = entity
-		case map[string]interface{}:
-			processed[key] = processExtractedData(value)
-		case []interface{}:
-			items := make([]interface{}, 0, len(value))
-			for _, item := range value {
-				if nested, ok := item.(map[string]interface{}); ok {
-					items = append(items, processExtractedData(nested))
-				} else {
-					items = append(items, item)
-				}
-			}
-			processed[key] = items
-		default:
-			processed[key] = value
-		}
+		processed[key] = processExtractedValue(data)
 	}
 	return processed
+}
+
+func processExtractedValue(data interface{}) interface{} {
+	switch value := data.(type) {
+	case string:
+		if json.Valid([]byte(value)) {
+			if decoded, err := cmn.DecodeJSONStringUseNumber(value); err == nil {
+				return decoded
+			}
+		}
+		entity := value
+		if stringIsHTML(value) {
+			if converted, err := processHTMLToJSON(value); err == nil {
+				entity = converted
+			}
+		}
+		return entity
+	case map[string]interface{}:
+		return processExtractedData(value)
+	case []interface{}:
+		items := make([]interface{}, 0, len(value))
+		for _, item := range value {
+			items = append(items, processExtractedValue(item))
+		}
+		return items
+	default:
+		if normalized, err := cmn.NormalizeJSONValue(value); err == nil {
+			return normalized
+		}
+		return value
+	}
 }
 
 func stringIsHTML(value string) bool {

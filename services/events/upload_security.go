@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,12 +27,18 @@ var (
 	// Upload destinations are variables so hermetic tests can redirect them.
 	rulesetsUploadDir = "./rulesets"
 	pluginsUploadDir  = "./plugins"
+
+	// linkUploadFile is the atomic no-replace installation primitive. It is a
+	// variable so tests can verify fail-safe behavior when hard links are
+	// unavailable without ever falling back to an overwriting rename.
+	linkUploadFile = os.Link
 )
 
 var (
-	errUploadBodyTooLarge = errors.New("request body too large")
-	errUploadCollision    = errors.New("upload destination already exists")
-	errUploadUnsafePath   = errors.New("unsafe upload path")
+	errUploadBodyTooLarge      = errors.New("request body too large")
+	errUploadCollision         = errors.New("upload destination already exists")
+	errUploadUnsafePath        = errors.New("unsafe upload path")
+	errUploadAtomicUnavailable = errors.New("atomic no-replace upload installation is unavailable")
 )
 
 func isUploadTooLarge(err error) bool {
@@ -163,8 +170,12 @@ func ensureUploadDirAndTarget(dir, name string) (string, error) {
 	return destination, nil
 }
 
-// installUploadFile writes data atomically into dir/name, refusing symlink or
-// existing destinations and cleaning up its temp file on every failure path.
+// installUploadFile writes data into dir/name with an atomic no-replace
+// installation. The temporary file is created in the destination directory,
+// flushed and chmod 0600, then hard-linked into place: link(2) atomically fails
+// with EEXIST instead of replacing an existing entry, and it is safe across
+// independent Events processes sharing storage. If hard links are unavailable
+// the operation fails safely rather than falling back to an overwriting rename.
 func installUploadFile(dir, name string, data []byte) (string, error) {
 	destination, err := ensureUploadDirAndTarget(dir, name)
 	if err != nil {
@@ -195,18 +206,22 @@ func installUploadFile(dir, name string, data []byte) (string, error) {
 		_ = os.Remove(tmpName)
 		return "", err
 	}
-	// Re-check immediately before rename to narrow external races; rename is
-	// same-directory and therefore atomic on supported filesystems.
-	if _, err := os.Lstat(destination); err == nil {
+	if err := linkUploadFile(tmpName, destination); err != nil {
 		_ = os.Remove(tmpName)
-		return "", errUploadCollision
-	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(tmpName)
-		return "", err
+		if errors.Is(err, fs.ErrExist) {
+			// Distinguish a racing symlink destination from an ordinary
+			// collision so callers keep reporting unsafe paths as 400.
+			if info, lstatErr := os.Lstat(destination); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("%w: upload destination must not be a symlink", errUploadUnsafePath)
+			}
+			return "", errUploadCollision
+		}
+		return "", fmt.Errorf("%w: %v", errUploadAtomicUnavailable, err)
 	}
-	if err := os.Rename(tmpName, destination); err != nil {
-		_ = os.Remove(tmpName)
-		return "", err
+	if err := os.Remove(tmpName); err != nil {
+		// Roll back only the link created by this operation.
+		_ = os.Remove(destination)
+		return "", fmt.Errorf("cleaning upload temporary file: %w", err)
 	}
 	return destination, nil
 }

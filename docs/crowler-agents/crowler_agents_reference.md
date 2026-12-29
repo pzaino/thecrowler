@@ -1908,8 +1908,14 @@ bearer token with the `events:*` scope; `/v1/agent/run` also accepts
 `events:agent:run`. Reserved control-plane event types/actions (`system_event`,
 `crowler_heartbeat*`, `new_agent`, `new_plugin`, `new_ruleset`,
 `db_maintenance`, `update_debug_level`) are restricted to authenticated
-administrators and are rejected when authentication is disabled.
-`GET /v1/event/list` is bounded with a default limit of 100 and maximum of
+administrators and are rejected when authentication is disabled. Updates are
+authorized against both the stored event and the submitted replacement;
+deletion and bulk `remove_before` protect existing reserved events in the same
+transaction as the mutation (mixed bulk removals are rejected atomically for
+non-administrators). Internal event generation is unaffected because it does
+not go through the HTTP mutation handlers. Oversized event request bodies,
+including oversized trailing content after a valid JSON document, return HTTP
+413. `GET /v1/event/list` is bounded with a default limit of 100 and maximum of
 1000. `remove` and `remove_before` accept POST; GET remains available with
 `Deprecation` and `Warning` headers.
 
@@ -1926,7 +1932,9 @@ allow-listed extensions (`.yaml`, `.yml` or `.json` for agents and rulesets;
 `.js` for plugins). Hidden names, path separators, traversal, symlinks and
 existing destination collisions are rejected. Agent manifests are strictly
 validated, rulesets are schema validated, and plugins are syntax/metadata
-validated without executing them. Installation is atomic and rolls back the
+validated without executing them. Installation uses an atomic no-replace
+hard-link operation (safe across independent Events processes sharing storage
+and failing safely if the filesystem lacks the guarantee) and rolls back the
 file and registry entry if registration or announcement fails. Announcement
 events contain filename/type metadata only, never the full file content.
 

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
@@ -44,16 +45,18 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 		return fmt.Errorf("plugin '%s' not found", pluginName)
 	}
 
-	// Convert the jsonData byte slice to a map
+	// Convert the jsonData byte slice to a map without losing numeric tokens.
 	jsonData := *data
-	var jsonDataMap map[string]interface{}
-	if err = json.Unmarshal(jsonData, &jsonDataMap); err != nil {
+	jsonDataMap, err := decodeJSONObject(jsonData)
+	if err != nil {
 		return fmt.Errorf("error unmarshalling jsonData for plugin `%s`: %v", pluginName, err)
 	}
 
-	// Prepare script parameters
+	// Prepare script parameters. Safe json.Number values are converted to
+	// float64 for the JavaScript runtime; unsafe identifiers were already
+	// preserved as exact strings by the shared numerical policy.
 	params := make(map[string]interface{})
-	params["json_data"] = jsonDataMap
+	params["json_data"] = scriptReadyJSONValue(jsonDataMap)
 
 	// Check if we have a valid webdriver
 	params["currentURL"] = ""
@@ -67,18 +70,16 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 	}
 
 	// Get JSON object "meta_data" from ctx.source.Config raw JSON object (*json.RawMessage)
-	var configMap map[string]interface{}
 	var metaData map[string]interface{}
-	if err := json.Unmarshal(*ctx.source.Config, &configMap); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin `%s`: %v", pluginName, err)
-		metaData = nil
-	} else {
-		if configMap["meta_data"] != nil {
+	if ctx != nil && ctx.source != nil && ctx.source.Config != nil {
+		if configMap, decodeErr := decodeJSONObject(*ctx.source.Config); decodeErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin `%s`: %v", pluginName, decodeErr)
+		} else if configMap["meta_data"] != nil {
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin `%s`: %v", pluginName, configMap["meta_data"])
-			metaData = configMap["meta_data"].(map[string]interface{})
+			metaData, _ = configMap["meta_data"].(map[string]interface{})
 		}
 	}
-	params["meta_data"] = metaData
+	params["meta_data"] = scriptReadyJSONValue(metaData)
 	if ctx.crowlerMeta == nil {
 		ctx.crowlerMeta = NewCrowlerMetaFromSource(ctx.source, ctx.srcCfg)
 	}
@@ -148,8 +149,11 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 		if len(v) == 0 {
 			return nil
 		}
-		// Serialize map to JSON and assign to *data
-		jsonResult, err := json.Marshal(v)
+		normalized, normalizeErr := cmn.NormalizeJSONValue(v)
+		if normalizeErr != nil {
+			return fmt.Errorf("marshalling plugin `%s` output to JSON: %v", pluginName, normalizeErr)
+		}
+		jsonResult, err := json.Marshal(normalized)
 		if err != nil {
 			return fmt.Errorf("marshalling plugin `%s` output to JSON: %v", pluginName, err)
 		}
@@ -159,12 +163,12 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 
 	case string:
 		// Validate if the string is JSON
-		if !json.Valid([]byte(v)) {
+		jsonResult, normalizeErr := cmn.NormalizeJSONDocumentString(strings.TrimSpace(v))
+		if normalizeErr != nil {
 			return fmt.Errorf("plugin `%s` returned an invalid JSON string", pluginName)
 		}
-		v = strings.TrimSpace(v)
-		if !isEmptyPluginJSONDocument([]byte(v)) {
-			*data = []byte(v)
+		if !isEmptyPluginJSONDocument([]byte(jsonResult)) {
+			*data = []byte(jsonResult)
 		}
 
 	default:
@@ -180,9 +184,34 @@ func isEmptyPluginJSONDocument(data []byte) bool {
 	if trimmed == "" || trimmed == "null" {
 		return true
 	}
-	var document map[string]interface{}
-	if err := json.Unmarshal([]byte(trimmed), &document); err == nil {
-		return len(document) == 0
+	document, err := decodeJSONObject([]byte(trimmed))
+	return err == nil && len(document) == 0
+}
+
+// scriptReadyJSONValue converts normalized json.Number values to float64 for
+// the embedded JavaScript runtime. Only exactly representable tokens remain
+// json.Number after normalization, so this cannot round a preserved identifier;
+// unsafe tokens are already strings.
+func scriptReadyJSONValue(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case json.Number:
+		if parsed, err := strconv.ParseFloat(typed.String(), 64); err == nil {
+			return parsed
+		}
+		return typed.String()
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(typed))
+		for key, item := range typed {
+			out[key] = scriptReadyJSONValue(item)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(typed))
+		for index, item := range typed {
+			out[index] = scriptReadyJSONValue(item)
+		}
+		return out
+	default:
+		return value
 	}
-	return false
 }

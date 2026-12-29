@@ -18,7 +18,6 @@ package crawler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -185,11 +184,20 @@ func executeScrapingRulesInRuleGroup(ctx *ProcessContext, rg *rules.RuleGroup, w
 	// Apply the post-processing steps to the extracted data
 	if len(rg.PostProcessing) != 0 {
 		cmn.DebugMsg(cmn.DbgLvlDebug2, "Applying Rulesgroup's post-processing steps to the extracted data")
-		// Convert the JSON data to a map
+		// Convert the JSON data to a map without a lossy float64 decode.
+		documentText := "{" + scrapedDataDoc + "}"
 		var extractedData map[string]interface{}
-		scrapedDataDoc = cmn.SanitizeJSON(scrapedDataDoc)
-		err = json.Unmarshal([]byte("{"+scrapedDataDoc+"}"), &extractedData)
-		if err != nil {
+		if decoded, ok := decodeJSONDocument(documentText); ok {
+			extractedData, _ = decoded.(map[string]interface{})
+		}
+		if extractedData == nil {
+			sanitized := cmn.SanitizeJSON(documentText)
+			extractedData, err = decodeJSONObject([]byte(sanitized))
+		}
+		if err != nil || extractedData == nil {
+			if err == nil {
+				err = fmt.Errorf("post-processing input is not a JSON object")
+			}
 			cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling JSON: %v, for JSON: %v", err, scrapedDataDoc)
 			return scrapedDataDoc, fmt.Errorf("unmarshalling JSON: %v", err)
 		}
@@ -208,8 +216,20 @@ func executeScrapingRulesInRuleGroup(ctx *ProcessContext, rg *rules.RuleGroup, w
 			data = data[:len(data)-1]
 		}
 
-		// Unmarshal the JSON data back into a map
-		err = json.Unmarshal(data, &extractedData)
+		// Unmarshal the JSON data back into a map without float64 rounding.
+		var decoded any
+		if decoded, err = cmn.DecodeJSONUseNumber(data); err != nil {
+			if repaired, ok := decodeJSONDocument(string(data)); ok {
+				decoded, err = repaired, nil
+			}
+		}
+		if err == nil {
+			if processed, ok := decoded.(map[string]interface{}); ok {
+				extractedData = processed
+			} else {
+				err = fmt.Errorf("post-processing returned a non-object result")
+			}
+		}
 		if err != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling JSON: %v, for JSON: %v", err, data)
 		}

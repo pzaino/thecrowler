@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -1032,6 +1033,10 @@ func CORSHeadersMiddleware(next http.Handler) http.Handler {
 }
 
 func healthCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/health" && r.URL.Path != "/v1/health/" {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1047,6 +1052,10 @@ func healthCheckHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func readyCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/ready" && r.URL.Path != "/v1/ready/" {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1269,19 +1278,48 @@ func removeEventHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Deprecation", "true")
 		w.Header().Set("Warning", `299 - "GET mutation is deprecated; use POST"`)
 	}
-	eventID := eventRequestParameter(r, "event_id")
+	eventID, paramErr := eventRequestParameterChecked(r, "event_id")
+	if paramErr != nil {
+		handleErrorAndRespond(w, paramErr, nil, "Invalid request", eventBodyErrorStatus(paramErr), http.StatusOK)
+		return
+	}
 	if eventID == "" {
 		handleErrorAndRespond(w, errors.New("No event ID"), nil, "Missing event_id parameter: ", http.StatusBadRequest, http.StatusOK)
 		return
 	}
 
-	result, err := dbHandler.Exec(`DELETE FROM Events WHERE event_sha256 = $1`, eventID)
+	tx, err := dbHandler.BeginTx(r.Context(), nil)
+	if err != nil {
+		handleErrorAndRespond(w, err, nil, "Failed to remove event: ", http.StatusInternalServerError, http.StatusOK)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	selectQuery := `SELECT event_type FROM Events WHERE event_sha256 = $1` + eventSelectForUpdateSuffix(dbHandler.DBMS())
+	var existingType string
+	if err = tx.QueryRowContext(r.Context(), selectQuery, eventID).Scan(&existingType); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			handleErrorAndRespond(w, errors.New("event not found"), nil, "Event not found", http.StatusNotFound, http.StatusOK)
+		} else {
+			handleErrorAndRespond(w, err, nil, "Failed to remove event: ", http.StatusInternalServerError, http.StatusOK)
+		}
+		return
+	}
+	if !authorizeEventControlWrite(r, existingType, "") {
+		handleErrorAndRespond(w, errors.New("forbidden"), nil, "Forbidden", http.StatusForbidden, http.StatusOK)
+		return
+	}
+	result, err := tx.ExecContext(r.Context(), `DELETE FROM Events WHERE event_sha256 = $1`, eventID)
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "Failed to remove event: ", http.StatusInternalServerError, http.StatusOK)
 		return
 	}
 	if affected, affErr := result.RowsAffected(); affErr == nil && affected == 0 {
 		handleErrorAndRespond(w, errors.New("event not found"), nil, "Event not found", http.StatusNotFound, http.StatusOK)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		handleErrorAndRespond(w, err, nil, "Failed to remove event: ", http.StatusInternalServerError, http.StatusOK)
 		return
 	}
 
@@ -1309,7 +1347,11 @@ func removeEventsBeforeHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Deprecation", "true")
 		w.Header().Set("Warning", `299 - "GET mutation is deprecated; use POST"`)
 	}
-	before := eventRequestParameter(r, "timestamp")
+	before, paramErr := eventRequestParameterChecked(r, "timestamp")
+	if paramErr != nil {
+		handleErrorAndRespond(w, paramErr, nil, "Invalid request", eventBodyErrorStatus(paramErr), http.StatusOK)
+		return
+	}
 	if before == "" {
 		handleErrorAndRespond(w, errors.New("No 'timestamp' parameter"), nil, "Missing 'timestamp' parameter: ", http.StatusBadRequest, http.StatusOK)
 		return
@@ -1335,8 +1377,61 @@ func removeEventsBeforeHandler(w http.ResponseWriter, r *http.Request) {
 	// Convert parsed time to RFC3339 for consistency
 	before = parsedTime.Format(time.RFC3339)
 
-	err = cdb.RemoveEventsBeforeTime(&dbHandler, before)
+	tx, err := dbHandler.BeginTx(r.Context(), nil)
 	if err != nil {
+		handleErrorAndRespond(w, err, nil, "Failed to remove events: ", http.StatusInternalServerError, http.StatusOK)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Authorization and bulk deletion share one transaction. If any reserved
+	// control-plane event would be removed, the caller must be authorized for
+	// that reserved type (administrators only); mixed batches are rejected
+	// atomically rather than partially deleting ordinary events.
+	lockSuffix := eventSelectForUpdateSuffix(dbHandler.DBMS())
+	selectQuery := `SELECT DISTINCT event_type FROM Events WHERE event_timestamp < $1 AND ` + reservedEventTypeSQLPredicate
+	if lockSuffix != "" {
+		selectQuery = `SELECT event_type FROM Events WHERE event_timestamp < $1 AND ` + reservedEventTypeSQLPredicate + lockSuffix
+	}
+	rows, err := tx.QueryContext(r.Context(), selectQuery, before)
+	if err != nil {
+		handleErrorAndRespond(w, err, nil, "Failed to remove events: ", http.StatusInternalServerError, http.StatusOK)
+		return
+	}
+	forbidden := false
+	for rows.Next() {
+		var reservedType string
+		if scanErr := rows.Scan(&reservedType); scanErr != nil {
+			_ = rows.Close()
+			handleErrorAndRespond(w, scanErr, nil, "Failed to remove events: ", http.StatusInternalServerError, http.StatusOK)
+			return
+		}
+		if !authorizeEventControlWrite(r, reservedType, "") {
+			forbidden = true
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		handleErrorAndRespond(w, rowsErr, nil, "Failed to remove events: ", http.StatusInternalServerError, http.StatusOK)
+		return
+	}
+	_ = rows.Close()
+	if forbidden {
+		handleErrorAndRespond(w, errors.New("forbidden"), nil, "Forbidden", http.StatusForbidden, http.StatusOK)
+		return
+	}
+	deleteQuery := `DELETE FROM Events WHERE event_timestamp < $1`
+	if !canWriteReservedControlEvents(r) {
+		// Defense in depth against a concurrent reserved insert between the
+		// authorization query and deletion: non-administrators can never
+		// delete a reserved control-plane row in this transaction.
+		deleteQuery += ` AND NOT ` + reservedEventTypeSQLPredicate
+	}
+	if _, err = tx.ExecContext(r.Context(), deleteQuery, before); err != nil {
+		handleErrorAndRespond(w, err, nil, "Failed to remove events: ", http.StatusInternalServerError, http.StatusOK)
+		return
+	}
+	if err = tx.Commit(); err != nil {
 		handleErrorAndRespond(w, err, nil, "Failed to remove events: ", http.StatusInternalServerError, http.StatusOK)
 		return
 	}
@@ -1454,7 +1549,11 @@ func updateEventHandler(w http.ResponseWriter, r *http.Request) {
 	if !requireEventScopeRequest(w, r, "events:*") {
 		return
 	}
-	eventID := eventRequestParameter(r, "event_id")
+	eventID, paramErr := eventRequestParameterChecked(r, "event_id")
+	if paramErr != nil {
+		handleErrorAndRespond(w, paramErr, nil, "Invalid request body", eventBodyErrorStatus(paramErr), http.StatusOK)
+		return
+	}
 	if eventID == "" {
 		handleErrorAndRespond(w, errors.New("Missing event_id parameter"), nil, "Invalid request: ", http.StatusBadRequest, http.StatusOK)
 		return
@@ -1479,12 +1578,37 @@ func updateEventHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := dbHandler.Exec(`UPDATE Events SET event_type = $1, event_severity = $2, event_timestamp = $3, details = $4 WHERE event_sha256 = $5`, event.Type, event.Severity, event.Timestamp, cmn.ConvertMapToString(event.Details), eventID)
+	tx, err := dbHandler.BeginTx(r.Context(), nil)
+	if err != nil {
+		handleErrorAndRespond(w, err, nil, "Error updating event: ", http.StatusInternalServerError, http.StatusOK)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	selectQuery := `SELECT event_type FROM Events WHERE event_sha256 = $1` + eventSelectForUpdateSuffix(dbHandler.DBMS())
+	var existingType string
+	if err = tx.QueryRowContext(r.Context(), selectQuery, eventID).Scan(&existingType); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			handleErrorAndRespond(w, errors.New("event not found"), nil, "Event not found", http.StatusNotFound, http.StatusOK)
+		} else {
+			handleErrorAndRespond(w, err, nil, "Error updating event: ", http.StatusInternalServerError, http.StatusOK)
+		}
+		return
+	}
+	if !authorizeEventControlWrite(r, existingType, "") {
+		handleErrorAndRespond(w, errors.New("forbidden"), nil, "Forbidden", http.StatusForbidden, http.StatusOK)
+		return
+	}
+
+	result, err := tx.ExecContext(r.Context(), `UPDATE Events SET event_type = $1, event_severity = $2, event_timestamp = $3, details = $4 WHERE event_sha256 = $5`, event.Type, event.Severity, event.Timestamp, cmn.ConvertMapToString(event.Details), eventID)
 	if err == nil {
 		if affected, affErr := result.RowsAffected(); affErr == nil && affected == 0 {
 			handleErrorAndRespond(w, errors.New("event not found"), nil, "Event not found", http.StatusNotFound, http.StatusOK)
 			return
 		}
+	}
+	if err == nil {
+		err = tx.Commit()
 	}
 
 	response := EventUpdateResponse{
@@ -2620,8 +2744,9 @@ func uploadAgentHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Atomic durable write: temp file in the destination directory, then
-	// rename. No partial file is ever visible under the final name.
+	// Atomic durable write: temp file in the destination directory, then an
+	// atomic no-replace hard link. No partial file is ever visible under the
+	// final name and an existing destination is never overwritten.
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
 	// Re-check duplicate registration under the upload lock.

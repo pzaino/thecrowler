@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
@@ -509,8 +510,8 @@ func resolveIndexedArtifactSelector(selector map[string]interface{}, input Index
 	}
 	if path := stringValue(selector["path"]); path != "" {
 		if text, ok := root.(string); ok {
-			var decoded interface{}
-			if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+			decoded, err := cmn.DecodeJSONStringUseNumber(text)
+			if err != nil {
 				return nil, false, fmt.Errorf("selector path %q requires JSON: %w", path, err)
 			}
 			root = decoded

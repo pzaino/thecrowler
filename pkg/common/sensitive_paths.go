@@ -26,11 +26,20 @@ import (
 // the final mux (and every route-level middleware chain) so plugins,
 // authentication, CORS and rate limiting never process a protected request.
 func SensitivePathMiddleware(next http.Handler) http.Handler {
+	return SensitivePathMiddlewareAllow(next, nil)
+}
+
+// SensitivePathMiddlewareAllow rejects sensitive paths unless allow returns
+// true for the request. It is used by the API dispatcher so explicitly
+// configured, enabled and allowlisted API plugin routes may serve intentional
+// synthetic sensitive-looking paths while every other sensitive request still
+// returns 404 before authentication, CORS, rate limiting or plugins run.
+func SensitivePathMiddlewareAllow(next http.Handler, allow func(*http.Request) bool) http.Handler {
 	if next == nil {
 		next = http.NotFoundHandler()
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if IsSensitiveRequest(r) {
+		if IsSensitiveRequest(r) && (allow == nil || !allow(r)) {
 			http.NotFound(w, r)
 			return
 		}

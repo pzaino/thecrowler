@@ -72,6 +72,12 @@ var (
 	allowedAPINetworks []*net.IPNet
 	apiWSHub           *ws.Hub
 
+	// sensitivePluginRoutes records the sensitive-looking endpoints that were
+	// actually installed from enabled, allowlisted API plugins. The top-level
+	// dispatcher exempts only these paths from the sensitive-path 404 filter.
+	sensitivePluginRoutesMu sync.RWMutex
+	sensitivePluginRoutes   = map[string]struct{}{}
+
 	mcpAuthorityMtx   sync.Mutex
 	mcpAuthorityReady bool
 )
@@ -338,7 +344,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: cmn.SensitivePathMiddleware(http.DefaultServeMux),
+		Handler: cmn.SensitivePathMiddlewareAllow(http.DefaultServeMux, isRegisteredSensitiveAPIPluginRequest),
 
 		// ReadHeaderTimeout is the amount of time allowed to read
 		// request headers. The connection's read deadline is reset
@@ -1107,6 +1113,9 @@ func openapiHandler(w http.ResponseWriter, r *http.Request) {
 
 func initAllowedAPIPlugins() {
 	allowedAPIPlugins = make(map[string]bool)
+	sensitivePluginRoutesMu.Lock()
+	sensitivePluginRoutes = map[string]struct{}{}
+	sensitivePluginRoutesMu.Unlock()
 
 	if !config.API.Plugins.Enabled {
 		return
@@ -1180,6 +1189,7 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 		)
 
 		mux.Handle(api.EndPoint, handler)
+		recordSensitiveAPIPluginEndpoint(api.EndPoint)
 		(*currentRegisteredPlugins) = append((*currentRegisteredPlugins), name)
 		cmn.RegisterAPIPluginRoute(
 			api.EndPoint,
@@ -1194,8 +1204,46 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 	}
 }
 
+func recordSensitiveAPIPluginEndpoint(endpoint string) {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return
+	}
+	sensitivePluginRoutesMu.Lock()
+	sensitivePluginRoutes[endpoint] = struct{}{}
+	sensitivePluginRoutesMu.Unlock()
+}
+
+func isRegisteredSensitiveAPIPluginRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	requestPath := r.URL.Path
+	sensitivePluginRoutesMu.RLock()
+	defer sensitivePluginRoutesMu.RUnlock()
+	for endpoint := range sensitivePluginRoutes {
+		if strings.ContainsAny(endpoint, "{}") {
+			continue
+		}
+		if strings.HasSuffix(endpoint, "/") {
+			if strings.HasPrefix(requestPath, endpoint) {
+				return true
+			}
+			continue
+		}
+		if requestPath == endpoint {
+			return true
+		}
+	}
+	return false
+}
+
 func withAPIPluginMiddlewares(h http.HandlerFunc) http.Handler {
-	return cmn.SensitivePathMiddleware(RecoverMiddleware(
+	// Sensitive-path filtering for plugin requests is enforced by the
+	// top-level dispatcher, which exempts only registered allowlisted plugin
+	// endpoints. All normal authorization, CIDR, CORS, method, rate-limit and
+	// recovery middleware still wraps the plugin handler.
+	return RecoverMiddleware(
 		CIDRFilterMiddleware(
 			CORSHeadersMiddleware(
 				SecurityHeadersMiddleware(
@@ -1205,7 +1253,7 @@ func withAPIPluginMiddlewares(h http.HandlerFunc) http.Handler {
 				),
 			),
 		),
-	))
+	)
 }
 
 // CIDRFilterMiddleware filters requests based on allowed CIDR ranges
@@ -1355,6 +1403,10 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 }
 
 func healthCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/health" && r.URL.Path != "/v1/health/" {
+		http.NotFound(w, r)
+		return
+	}
 	if !requireHTTPMethods(w, r, http.MethodGet) {
 		return
 	}
@@ -1368,6 +1420,10 @@ func healthCheckHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func readyCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/ready" && r.URL.Path != "/v1/ready/" {
+		http.NotFound(w, r)
+		return
+	}
 	if !requireHTTPMethods(w, r, http.MethodGet) {
 		return
 	}

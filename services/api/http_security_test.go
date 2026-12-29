@@ -37,7 +37,6 @@ func TestAPIRouteWrappersBlockSensitivePaths(t *testing.T) {
 	wrappers := map[string]func(http.HandlerFunc) http.Handler{
 		"public":                 withPublicMiddlewares,
 		"authenticated_public":   withAuthenticatedPublicMiddlewares,
-		"plugin":                 withAPIPluginMiddlewares,
 		"authenticated_internal": func(h http.HandlerFunc) http.Handler { return withMiddlewares(h) },
 	}
 	for name, wrap := range wrappers {

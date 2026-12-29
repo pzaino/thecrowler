@@ -74,3 +74,24 @@ func TestIsSensitiveRequestRejectsMalformedRequest(t *testing.T) {
 		t.Fatal("nil URL must fail closed")
 	}
 }
+
+func TestSensitivePathMiddlewareAllowCanExemptExactPluginPaths(t *testing.T) {
+	allowedPath := "/.env"
+	h := SensitivePathMiddlewareAllow(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), func(r *http.Request) bool {
+		return r.URL.Path == allowedPath
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.env", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("exempt sensitive path status = %d, want 204", rec.Code)
+	}
+	for _, path := range []string{"/v1/.env", "/v1/api/.env", "/v1/event/.env"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("non-exempt sensitive path %s status = %d, want 404", path, rec.Code)
+		}
+	}
+}

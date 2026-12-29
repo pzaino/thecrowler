@@ -56,7 +56,13 @@ operators should keep enabled:
   encoded or normalized variants such as `/.env`, `/v1/.env`,
   `/v1/api/.env`, `/v1/event/.env`, certificate/key files and database files)
   return HTTP 404 at the dispatch boundary before authentication, rate
-  limiting, CORS, plugins or docs/console handlers.
+  limiting, CORS, plugins or docs/console handlers, unless an explicitly
+  configured, enabled and allowlisted API plugin registered that exact
+  sensitive-looking endpoint for a synthetic response. Exempted plugin
+  endpoints still run the normal auth, authorization, CIDR, rate-limit, method
+  checks and recovery middleware. Unknown paths remain 404, and prefix health
+  and readiness routes reject arbitrary descendants while retaining their
+  trailing-slash aliases.
 - **API and Events surfaces:** unsupported methods return 405, request bodies
   and event lists are bounded, internal error details are redacted from 5xx
   responses, CORS preflight does not bypass authentication/rate controls, and
@@ -64,7 +70,9 @@ operators should keep enabled:
   ownership or administrative roles/scopes.
 - **Uploads:** ruleset, plugin and agent uploads are bounded, validate content
   and filenames before installation, refuse traversal, hidden names, symlinks
-  and collisions, install atomically with rollback, and never include full
+  and collisions, install atomically with a no-replace hard-link operation
+  (failing safely when the filesystem cannot provide that guarantee), roll
+  back only files created by the current upload, and never include full
   uploaded content in announcement events.
 - **Secrets in responses:** source configuration, information-seed provider
   configuration and diagnostics redact credentials and secret references.

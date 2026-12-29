@@ -739,14 +739,32 @@ applicable contracts and law. Prefer official APIs. Automated tests must remain
 credential-free and use controlled fixtures rather than live public search
 engines.
 
+## Numerical precision
+
+Unstructured JSON persisted and returned by the API (WebObject `details`,
+XHR/scraped data, collected-data details, attribute indexing and time-series
+selectors) follows the shared numerical compatibility policy. Ordinary
+representable numbers remain JSON numbers; integral values that cannot be
+represented exactly, high-precision fractions, and overflow/underflow tokens
+are preserved as their exact original strings. Existing response structures,
+pagination fields and typed application metrics/configuration are unchanged.
+See [JSON numerical precision policy](../json_numerical_precision.md).
+
 ## HTTP security boundaries
 
 - Sensitive paths containing dotfiles, secret-bearing filenames or traversal
-  segments always return a generic HTTP 404 at the dispatch boundary, before
+  segments return a generic HTTP 404 at the dispatch boundary, before
   authentication, rate limiting, CORS, plugins, docs/console handlers or
-  `api.return_404` handling. This includes dotfile environment paths such as
-  `/.env`, the API and Events environment-path variants, and repeatedly
-  encoded or normalized secret/traversal variants.
+  `api.return_404` handling. This includes unregistered dotfile environment
+  paths such as /.env and the /v1/.env, /v1/api/.env and /v1/event/.env
+  variants, plus repeatedly encoded or normalized secret/traversal variants.
+  As a deliberate extension point, an explicitly
+  configured, enabled and allowlisted API plugin may register an exact
+  sensitive-looking endpoint for a synthetic response; that endpoint still
+  runs the normal authentication/authorization, CIDR, rate-limit, method and
+  recovery middleware. Unknown paths still return 404. Health and readiness
+  endpoints retain their `/v1/health/` and `/v1/ready/` trailing-slash aliases
+  but return 404 for arbitrary descendants.
 - Unsupported methods return HTTP 405 with an `Allow` header. Request bodies
   are bounded (`api.max_request_body_size`; structured JSON and upload bodies
   use bounded defaults), and internal 5xx error details are redacted from
@@ -759,17 +777,23 @@ engines.
 - Events operations require the `events:*` operator scope (manual agent runs
   also accept `events:agent:run`). Reserved control-plane event types/actions
   are restricted to authenticated administrators and rejected when
-  authentication is disabled. Event remove and remove-before mutations prefer
-  POST while GET remains supported with `Deprecation` and `Warning` headers.
-  Event list queries are paginated with a default limit of 100 and maximum of
-  1000. See the Events API and agent reference guides for endpoint details.
+  authentication is disabled. Updates are authorized against both the existing
+  and submitted event type/action; deletion and bulk `remove_before` protect
+  existing reserved events transactionally. Event remove and remove-before
+  mutations prefer POST while GET remains supported with `Deprecation` and
+  `Warning` headers. Oversized event bodies, including oversized trailing
+  content after a valid JSON document, return HTTP 413. Event list queries are
+  paginated with a default limit of 100 and maximum of 1000. See the Events API
+  and agent reference guides for endpoint details.
 - Events ruleset, plugin and agent uploads are bounded to 1 MiB file payloads,
   accept only bare filenames with allow-listed extensions (`.yaml`/`.yml`/`.json`
   for rulesets and agents, `.js` for plugins), reject traversal, hidden names,
   symlinks and destination collisions, validate rulesets/plugins/agent
-  manifests before installation, and install atomically with rollback on
-  registration or event failure. Upload announcements never contain the full
-  file content.
+  manifests before installation, and install atomically with a no-replace
+  hard-link operation and rollback on registration or event failure. The
+  installation fails safely when the filesystem cannot provide atomic
+  no-replace semantics and is safe across independent Events processes sharing
+  storage. Upload announcements never contain the full file content.
 - CORS preflight is handled before method/authentication/rate limiting.
   WebSocket upgrades require an explicitly allowed origin when one is present
   and fail closed when allowed origins are not configured. Events per-client

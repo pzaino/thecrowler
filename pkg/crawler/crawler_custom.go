@@ -156,22 +156,22 @@ func processCCActionRules(ctx *ProcessContext, url string, dataDoc *[]byte) erro
 
 				// If data is not empty, merge it to data_doc as JSON and using the top-level keys
 				if len(data) > 0 {
-					var dataMap map[string]interface{}
-					if err := json.Unmarshal(data, &dataMap); err != nil {
-						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, err)
+					dataMap, decodeErr := decodeJSONObject(data)
+					if decodeErr != nil {
+						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, decodeErr)
 					} else {
-						var dataDocMap map[string]interface{}
-						if err := json.Unmarshal(*dataDoc, &dataDocMap); err != nil {
-							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", err)
+						dataDocMap, docErr := decodeJSONObject(*dataDoc)
+						if docErr != nil {
+							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", docErr)
 						} else {
 							// Merge dataMap into dataDocMap
 							for k, v := range dataMap {
 								dataDocMap[k] = v
 							}
-							// Marshal back to JSON
-							mergedData, err := json.Marshal(dataDocMap)
-							if err != nil {
-								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data: %v", err)
+							// Marshal back to JSON without floating-point rounding
+							mergedData := cmn.ConvertMapToJSON(dataDocMap)
+							if len(mergedData) == 0 {
+								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data")
 							} else {
 								*dataDoc = mergedData
 							}
@@ -210,22 +210,22 @@ func processCCActionRules(ctx *ProcessContext, url string, dataDoc *[]byte) erro
 
 				// If data is not empty, merge it to data_doc as JSON and using the top-level keys
 				if len(data) > 0 {
-					var dataMap map[string]interface{}
-					if err := json.Unmarshal(data, &dataMap); err != nil {
-						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, err)
+					dataMap, decodeErr := decodeJSONObject(data)
+					if decodeErr != nil {
+						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, decodeErr)
 					} else {
-						var dataDocMap map[string]interface{}
-						if err := json.Unmarshal(*dataDoc, &dataDocMap); err != nil {
-							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", err)
+						dataDocMap, docErr := decodeJSONObject(*dataDoc)
+						if docErr != nil {
+							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", docErr)
 						} else {
 							// Merge dataMap into dataDocMap
 							for k, v := range dataMap {
 								dataDocMap[k] = v
 							}
-							// Marshal back to JSON
-							mergedData, err := json.Marshal(dataDocMap)
-							if err != nil {
-								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data: %v", err)
+							// Marshal back to JSON without floating-point rounding
+							mergedData := cmn.ConvertMapToJSON(dataDocMap)
+							if len(mergedData) == 0 {
+								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data")
 							} else {
 								*dataDoc = mergedData
 							}
@@ -454,29 +454,27 @@ func processCCCustomJSStep(ctx *ProcessContext, step *rules.PostProcessingStep, 
 func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string]interface{}, data *[]byte) error {
 	var err error
 
-	// Convert the jsonData byte slice to a map
+	// Convert the jsonData byte slice to a map without losing numeric tokens.
 	jsonData := *data
-	var jsonDataMap map[string]interface{}
-	if err = json.Unmarshal(jsonData, &jsonDataMap); err != nil {
+	jsonDataMap, err := decodeJSONObject(jsonData)
+	if err != nil {
 		return fmt.Errorf("error unmarshalling jsonData: %v", err)
 	}
 
 	// Prepare script parameters
-	params["json_data"] = jsonDataMap
+	params["json_data"] = scriptReadyJSONValue(jsonDataMap)
 
 	// Get JSON object "meta_data" from ctx.source.Config raw JSON object (*json.RawMessage)
-	var configMap map[string]interface{}
 	var metaData map[string]interface{}
-	if err := json.Unmarshal(*ctx.source.Config, &configMap); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config: %v", err)
-		metaData = nil
-	} else {
-		if configMap["meta_data"] != nil {
+	if ctx != nil && ctx.source != nil && ctx.source.Config != nil {
+		if configMap, decodeErr := decodeJSONObject(*ctx.source.Config); decodeErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config: %v", decodeErr)
+		} else if configMap["meta_data"] != nil {
 			cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing custom JS with meta_data: %v", configMap["meta_data"])
-			metaData = configMap["meta_data"].(map[string]interface{})
+			metaData, _ = configMap["meta_data"].(map[string]interface{})
 		}
 	}
-	params["meta_data"] = metaData
+	params["meta_data"] = scriptReadyJSONValue(metaData)
 
 	plugin, exists := ctx.re.JSPlugins.GetPlugin(pluginName)
 	if !exists {
@@ -496,8 +494,11 @@ func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string
 		if len(v) == 0 {
 			return nil
 		}
-		// Serialize map to JSON and assign to *data
-		jsonResult, err := json.Marshal(v)
+		normalized, normalizeErr := cmn.NormalizeJSONValue(v)
+		if normalizeErr != nil {
+			return fmt.Errorf("error marshalling plugin '%s' output to JSON: %v", pluginName, normalizeErr)
+		}
+		jsonResult, err := json.Marshal(normalized)
 		if err != nil {
 			return fmt.Errorf("error marshalling plugin '%s' output to JSON: %v", pluginName, err)
 		}
@@ -507,12 +508,12 @@ func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string
 
 	case string:
 		// Validate if the string is JSON
-		if !json.Valid([]byte(v)) {
+		jsonResult, normalizeErr := cmn.NormalizeJSONDocumentString(strings.TrimSpace(v))
+		if normalizeErr != nil {
 			return fmt.Errorf("plugin '%s' returned an invalid JSON string", pluginName)
 		}
-		v = strings.TrimSpace(v)
-		if !isEmptyPluginJSONDocument([]byte(v)) {
-			*data = []byte(v)
+		if !isEmptyPluginJSONDocument([]byte(jsonResult)) {
+			*data = []byte(jsonResult)
 		}
 
 	default:

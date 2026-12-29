@@ -1179,10 +1179,10 @@ func CreateCrawlCompletedEvent(db cdb.Handler, sourceID uint64, status *Status) 
 	if err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "marshalling status to JSON: %v", err)
 	}
-	var statusMap map[string]interface{}
-	err = json.Unmarshal(statusJSON, &statusMap)
-	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling status to map: %v", err)
+	statusDecoded, decodeErr := cmn.DecodeJSONUseNumber(statusJSON)
+	statusMap, _ := statusDecoded.(map[string]interface{})
+	if decodeErr != nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling status to map: %v", decodeErr)
 	}
 
 	// Create a new event
@@ -1987,8 +1987,8 @@ func indexObjectAttributes(
 		return nil
 	}
 
-	var data map[string]interface{}
-	if err := json.Unmarshal(detailsJSON, &data); err != nil {
+	data, err := decodeJSONObject(detailsJSON)
+	if err != nil {
 		return err
 	}
 
@@ -2366,8 +2366,7 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 			if err != nil {
 				return 0, nil, "", err
 			}
-			doc2 := make(map[string]interface{})
-			err = json.Unmarshal(scrapedItemJSON, &doc2)
+			doc2, err := decodeJSONObject(scrapedItemJSON)
 			if err != nil {
 				return 0, nil, "", err
 			}
@@ -2386,14 +2385,11 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 
 		// Combine the scraped data and the details
 		if len(scrapedDataJSON) > 0 {
-			var doc1 map[string]any
-			var doc2 map[string]any
-
-			err := json.Unmarshal(detailsJSON, &doc1)
+			doc1, err := decodeJSONObject(detailsJSON)
 			if err != nil {
 				return 0, nil, "", err
 			}
-			err = json.Unmarshal(scrapedDataJSON, &doc2)
+			doc2, err := decodeJSONObject(scrapedDataJSON)
 			if err != nil {
 				return 0, nil, "", err
 			}
@@ -2425,8 +2421,8 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 
 	// Rebuild the complete document after value-level cleanup. PostgreSQL JSONB
 	// rejects U+0000 and malformed Unicode escapes even when Go can marshal them.
-	var finalDetails any
-	if err := json.Unmarshal(detailsJSON, &finalDetails); err != nil {
+	finalDetails, err := cmn.DecodeJSONUseNumber(detailsJSON)
+	if err != nil {
 		return 0, nil, "", fmt.Errorf("decoding WebObject details before insert: %w", err)
 	}
 	detailsJSON, err = normalizeJSON(finalDetails)

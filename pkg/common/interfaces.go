@@ -133,23 +133,41 @@ func ConvertInfMapToStrMap(input map[interface{}]interface{}) map[string]interfa
 	return output
 }
 
-// ConvertMapToJSON converts a map[string]interface{} to a JSON document
+// ConvertMapToJSON converts a map[string]interface{} to a JSON document,
+// applying the shared numerical compatibility policy to nested values.
 func ConvertMapToJSON(input map[string]interface{}) []byte {
-	output, err := json.Marshal(input)
+	normalized, err := NormalizeJSONValue(input)
+	if err != nil {
+		DebugMsg(DbgLvlError, fmt.Sprintf("Error normalizing map to JSON: %s", err.Error()))
+		normalized = input
+	}
+	output, err := json.Marshal(normalized)
 	if err != nil {
 		DebugMsg(DbgLvlError, fmt.Sprintf("Error converting map to JSON: %s", err.Error()))
 	}
 	return output
 }
 
-// ConvertJSONToMap converts a JSON document to a map[string]interface{}
+// ConvertJSONToMap converts a JSON document to a map[string]interface{}.
+// Unsafe numerical tokens are preserved as strings while ordinary representable
+// numbers keep the legacy float64 representation.
 func ConvertJSONToMap(input []byte) map[string]interface{} {
 	output := make(map[string]interface{})
-	err := json.Unmarshal(input, &output)
+	decoded, err := DecodeJSONUseNumber(input)
 	if err != nil {
 		DebugMsg(DbgLvlError, fmt.Sprintf("Error converting JSON to map: %s", err.Error()))
+		return output
 	}
-	return output
+	if decoded == nil {
+		return nil
+	}
+	object, ok := decoded.(map[string]interface{})
+	if !ok {
+		DebugMsg(DbgLvlError, "Error converting JSON to map: JSON value is not an object")
+		return output
+	}
+	converted, _ := legacyJSONMapValue(object).(map[string]interface{})
+	return converted
 }
 
 // ConvertMapToString converts a map[string]interface{} to a string

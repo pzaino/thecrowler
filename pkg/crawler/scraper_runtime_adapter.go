@@ -2,7 +2,6 @@ package crawler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -188,8 +187,7 @@ func (a *scraperRuntimeAdapter) paramsWithPageInfo(parameters map[string]interfa
 		}
 	}
 	if len(data) > 0 {
-		var dataMap map[string]interface{}
-		if err := json.Unmarshal(data, &dataMap); err == nil {
+		if dataMap, decodeErr := decodeJSONObject(data); decodeErr == nil {
 			for k, v := range dataMap {
 				if strings.EqualFold(k, "xhr") {
 					extraXHR = appendXHRValue(extraXHR, v)
@@ -206,7 +204,10 @@ func (a *scraperRuntimeAdapter) paramsWithPageInfo(parameters map[string]interfa
 		merged["xhr"] = extraXHR
 	}
 	if len(jsonData) > 0 {
-		merged["json_data"] = jsonData
+		merged["json_data"] = scriptReadyJSONValue(jsonData)
+	}
+	if scriptParams, ok := scriptReadyJSONValue(merged).(map[string]interface{}); ok {
+		return scriptParams
 	}
 	return merged
 }
@@ -308,8 +309,8 @@ func (a *scraperRuntimeAdapter) LookupConfiguration(_ context.Context, key strin
 		}
 	case "source.meta_data":
 		if a.ctx.source != nil && a.ctx.source.Config != nil {
-			var configMap map[string]interface{}
-			if err := json.Unmarshal(*a.ctx.source.Config, &configMap); err == nil {
+			configMap := cmn.ConvertJSONToMap(*a.ctx.source.Config)
+			if configMap != nil {
 				value, ok := configMap["meta_data"]
 				return value, ok
 			}

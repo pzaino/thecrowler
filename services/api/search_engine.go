@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 	search "github.com/pzaino/thecrowler/v2/pkg/search"
 )
@@ -31,6 +32,18 @@ const noQueryProvided = "no query provided"
 
 func searchEngine(db *cdb.Handler) *search.Searcher {
 	return search.NewSearcher(db, config)
+}
+
+// decodeStoredJSONInto normalizes stored PostgreSQL JSONB before decoding it
+// into a typed API response structure. Unsafe numerical identifiers become
+// exact strings so arbitrary map fields never round through float64 while
+// typed scalar fields keep their established representations.
+func decodeStoredJSONInto(raw []byte, dst any) error {
+	normalized, err := cmn.NormalizeJSONDocument(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(normalized, dst)
 }
 
 // requestSearchQuery retains the historical helper contract for legacy
@@ -390,9 +403,15 @@ func performScrapedDataSearch(ctx context.Context, query string, qType int, db *
 		row.URL = pageURL.String
 		row.CollectedAt = collectedAt.String
 		if len(details) > 0 {
-			if err := json.Unmarshal(details, &row.Details); err != nil {
-				return ScrapedDataResponse{}, err
+			decoded, decodeErr := cmn.DecodeJSONUseNumber(details)
+			if decodeErr != nil {
+				return ScrapedDataResponse{}, decodeErr
 			}
+			object, ok := decoded.(map[string]interface{})
+			if !ok {
+				return ScrapedDataResponse{}, fmt.Errorf("collected-data details is not a JSON object")
+			}
+			row.Details = object
 		}
 		response.Items = append(response.Items, row)
 	}
@@ -430,12 +449,12 @@ func performCorrelatedSitesSearch(ctx context.Context, query string, qType int, 
 			return CorrelatedSitesResponse{}, err
 		}
 		if whois != nil {
-			if err := json.Unmarshal(whois, &row.WHOIS); err != nil {
+			if err := decodeStoredJSONInto(whois, &row.WHOIS); err != nil {
 				return CorrelatedSitesResponse{}, err
 			}
 		}
 		if ssl != nil {
-			if err := json.Unmarshal(ssl, &row.SSLInfo); err != nil {
+			if err := decodeStoredJSONInto(ssl, &row.SSLInfo); err != nil {
 				return CorrelatedSitesResponse{}, err
 			}
 		}
@@ -474,7 +493,7 @@ func performNetInfoSearch(ctx context.Context, query string, qType int, db *cdb.
 			return NetInfoResponse{}, err
 		}
 		if details != nil {
-			if err := json.Unmarshal(details, &row.Details); err != nil {
+			if err := decodeStoredJSONInto(details, &row.Details); err != nil {
 				return NetInfoResponse{}, err
 			}
 		}
@@ -513,7 +532,7 @@ func performHTTPInfoSearch(ctx context.Context, query string, qType int, db *cdb
 			return HTTPInfoResponse{}, err
 		}
 		if details != nil {
-			if err := json.Unmarshal(details, &row.Details); err != nil {
+			if err := decodeStoredJSONInto(details, &row.Details); err != nil {
 				return HTTPInfoResponse{}, err
 			}
 		}

@@ -1620,6 +1620,34 @@ func mergePluginCrowlerMeta(existing, updated interface{}) interface{} {
 	return merged
 }
 
+// pluginJSONRuntimeValue converts safe normalized json.Number tokens to
+// float64 for the JavaScript runtime. Unsafe identifiers have already been
+// preserved as exact strings by pkg/common, so plugins never observe a silently
+// rounded large identifier.
+func pluginJSONRuntimeValue(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			return parsed
+		}
+		return typed.String()
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(typed))
+		for key, item := range typed {
+			out[key] = pluginJSONRuntimeValue(item)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(typed))
+		for index, item := range typed {
+			out[index] = pluginJSONRuntimeValue(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 func normalizeVMExport(exported interface{}) (map[string]interface{}, error) {
 	result := make(map[string]interface{})
 
@@ -1653,11 +1681,17 @@ func normalizeVMExport(exported interface{}) (map[string]interface{}, error) {
 		}
 
 	case string:
-		// Try to parse as JSON
-		var m map[string]interface{}
-		if err := json.Unmarshal([]byte(v), &m); err == nil {
-			for k, val := range m {
-				result[k] = val
+		// Try to parse as JSON while preserving large numerical identifiers.
+		if decoded, err := cmn.DecodeJSONStringUseNumber(v); err == nil {
+			if decoded == nil {
+				return result, nil
+			}
+			if m, ok := decoded.(map[string]interface{}); ok {
+				for k, val := range m {
+					result[k] = pluginJSONRuntimeValue(val)
+				}
+			} else {
+				result["value"] = v
 			}
 		} else {
 			// Not JSON → store as value
@@ -2904,13 +2938,12 @@ func addJSAPIFetch(vm *otto.Otto) error {
 
 		// Implement json() method
 		err = respObject.Set("json", func(otto.FunctionCall) otto.Value {
-			var jsonData interface{}
-			err := json.Unmarshal(respBody, &jsonData)
+			jsonData, err := cmn.DecodeJSONUseNumber(respBody)
 			if err != nil {
 				cmn.DebugMsg(cmn.DbgLvlError, "EngineJS: parsing JSON response:", err)
 				return otto.UndefinedValue()
 			}
-			result, err := vm.ToValue(jsonData)
+			result, err := vm.ToValue(pluginJSONRuntimeValue(jsonData))
 			if err != nil {
 				cmn.DebugMsg(cmn.DbgLvlError, "EngineJS: converting JSON data to value:", err)
 				return otto.UndefinedValue()

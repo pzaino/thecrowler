@@ -783,6 +783,28 @@ Unit and regression tests must remain hermetic: no external network access and
 no dependency on optional JavaScript plugins or user-defined rulesets.
 
 
+## JSON numerical precision tests (2.3.4)
+
+Numerical compatibility tests must be table-driven and cover `0`, `-0`, `42`,
+`-42`, `0.1`, `12.5`, `9007199254740991` through `9007199254740994`,
+`-9007199254740993`, `18119920003820391`, `3399890918314978290`,
+`1000000000000000100`, `9007199254740993e0`, `18119920003820391.0`,
+`0.123456789012345678901`, `1e400`, `1e-400`, an 18,000-digit token, extremely
+large positive and negative exponents, leading-zero numeric strings, quoted
+large identifiers, nested arrays/objects, typed Go integers and `json.Number`,
+and invalid tokens. Every value converted to text must match the exact original
+token; ordinary representable numbers must remain JSON numbers.
+
+Integration and regression tests must cover complete `scraper.ExecuteRule`
+execution, rule and rule-group post-processing, XHR decoding, WebObject
+insertion and index association, actual PostgreSQL JSONB persistence and
+readback (SQL mock alone is insufficient), attribute indexing of large
+identifiers, collected-data API responses, distinct large identifiers
+remaining distinct, existing Unicode/UTF-8/NUL cleanup and JSON repair,
+unregistered sensitive paths, allowlisted sensitive-path plugins,
+concurrent independent-process uploads, reserved-event update/delete/bulk
+authorization, and oversized event bodies including trailing content.
+
 ## Concurrency follow-up and HTTP security hardening tests (2.3.4)
 
 The 2.3.4 concurrency and API/Events hardening changes require deterministic
@@ -799,14 +821,19 @@ coverage for:
   active release deletes the engine's Pushgateway group, pushes use the
   `engine_id` grouping label, and metrics network I/O never blocks status
   acquisition.
-- **Sensitive paths and HTTP boundaries.** Test `/.env`, `/v1/.env`,
-  `/v1/api/.env` and `/v1/event/.env` plus encoded/normalized/dot-segment
-  variants across HTTP methods and API/Events wrappers, plugins, docs/console
+- **Sensitive paths and HTTP boundaries.** Test unregistered `/.env`,
+  `/v1/.env`, `/v1/api/.env` and `/v1/event/.env` plus
+  encoded/normalized/dot-segment variants across HTTP methods, docs/console
   settings and `api.return_404`; all must return generic 404 before protected
-  middleware runs. Test 405 method guards and `Allow` headers, bounded bodies,
-  event list pagination default/maximum, deprecated GET mutation headers,
-  CORS preflight ordering, rate-limiter retention bounds, WebSocket origin
-  rejection and generic 5xx error redaction.
+  middleware runs. Separately prove that explicitly configured, enabled and
+  allowlisted API plugins can register exact synthetic sensitive-looking
+  endpoints and remain subject to authentication, authorization, CIDR,
+  rate-limit, method and recovery middleware; unknown paths stay 404, and
+  health/readiness descendants return 404 while trailing-slash aliases remain
+  valid. Test 405 method guards and `Allow` headers, bounded bodies, event list
+  pagination default/maximum, deprecated GET mutation headers, CORS preflight
+  ordering, rate-limiter retention bounds, WebSocket origin rejection and
+  generic 5xx error redaction.
 - **Authentication and authorization.** Test startup rejection of missing,
   short or placeholder signing secrets, disabled-auth compatibility, HS256
   algorithm enforcement, mandatory claims, issuer/audience matching, expiry
@@ -814,12 +841,18 @@ coverage for:
   unavailable storage, current-account/grant reloads, administrative role
   requirements for console/configuration routes, source-status owner/admin
   scoping, Events `events:*`/`events:agent:run` scopes and reserved
-  control-plane event restrictions.
+  control-plane event restrictions. Reserved-event coverage must include updates
+  authorized against both existing and submitted event types, deletion of
+  existing reserved events, atomic mixed bulk removal, internal generation
+  remaining functional, and oversized event bodies with trailing content
+  consistently returning HTTP 413.
 - **Uploads.** Test valid uploads, oversize 413 responses, extension and
   hidden/traversal filename rejection, invalid ruleset/plugin/agent content,
-  symlink and destination collision safeguards, concurrent upload collision,
-  atomic installation and rollback on registration/announcement failure, and
-  absence of full file content from announcement events.
+  symlink and destination collision safeguards, concurrent upload collision
+  across independent processes, atomic no-replace installation (including
+  fail-safe behavior when hard links are unavailable), rollback on
+  registration/announcement failure, and absence of full file content from
+  announcement events.
 - **Validation tooling.** Run targeted tests and race tests, `go vet`,
   `go test ./...`, `govulncheck ./...`, a static security analyzer such as
   `gosec`, and a local dynamic HTTP security assessment against disposable

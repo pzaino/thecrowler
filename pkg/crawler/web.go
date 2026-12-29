@@ -3983,12 +3983,16 @@ func deepConvertJSONFields(data map[string]interface{}) map[string]interface{} {
 			// Recursively process nested maps
 			data[key] = deepConvertJSONFields(nestedMap)
 		} else if nestedArray, ok := value.([]interface{}); ok {
-			// Recursively process arrays
+			// Recursively process arrays, including nested arrays and values
+			// embedded as JSON strings.
 			for i, item := range nestedArray {
-				if itemMap, ok := item.(map[string]interface{}); ok {
-					nestedArray[i] = deepConvertJSONFields(itemMap)
-				} else if itemStr, ok := item.(string); ok {
-					if arrayJSON, ok := decodeJSONDocument(itemStr); ok {
+				switch typed := item.(type) {
+				case map[string]interface{}:
+					nestedArray[i] = deepConvertJSONFields(typed)
+				case []interface{}:
+					nestedArray[i] = deepConvertJSON(typed)
+				case string:
+					if arrayJSON, ok := decodeJSONDocument(typed); ok {
 						nestedArray[i] = deepConvertJSON(arrayJSON)
 					}
 				}
@@ -4168,17 +4172,16 @@ func extractPageInfo(webPage *vdi.WebDriver, ctx *ProcessContext, docType string
 		}
 		if scrapedData != "" {
 			scrapedData = cmn.SanitizeJSON(scrapedData)
-			// put ScrapedData into a map
-			scrapedMap := make(map[string]interface{})
-			//cmn.DebugMsg(cmn.DbgLvlDebug3, "Scraped Data: %v", scrapedData)
-			err = json.Unmarshal([]byte(scrapedData), &scrapedMap)
-			if err != nil {
-				cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-ExtractPageInfo] Discovered some JSON impurities while unmarshalling scraped data: '%v', full data: %v, so removing impurities", err, scrapedData)
+			// put ScrapedData into a map preserving numerical tokens
+			scrapedMap, decodeErr := decodeJSONObject([]byte(scrapedData))
+			if decodeErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-ExtractPageInfo] Discovered some JSON impurities while unmarshalling scraped data: '%v', full data: %v, so removing impurities", decodeErr, scrapedData)
 				// Try to remove impurities from the scraped data
 				scrapedData = removeImpurities(scrapedData)
-				err = json.Unmarshal([]byte(scrapedData), &scrapedMap)
-				if err != nil {
-					cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling scraped data: %v, full data: %v", err, scrapedData)
+				scrapedMap, decodeErr = decodeJSONObject([]byte(scrapedData))
+				if decodeErr != nil {
+					cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling scraped data: %v, full data: %v", decodeErr, scrapedData)
+					scrapedMap = make(map[string]interface{})
 				}
 			}
 

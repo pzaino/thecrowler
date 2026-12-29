@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
@@ -334,8 +335,8 @@ func extractMetaDataFromMap(cfg map[string]interface{}) map[string]interface{} {
 }
 
 func extractMetaDataFromJSON(raw []byte) map[string]interface{} {
-	var cfg map[string]interface{}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	cfg := cmn.ConvertJSONToMap(raw)
+	if cfg == nil {
 		return map[string]interface{}{}
 	}
 	return extractMetaData(cfg)
@@ -367,8 +368,8 @@ func normalizeMap(value interface{}) map[string]interface{} {
 	if err != nil {
 		return map[string]interface{}{}
 	}
-	var out map[string]interface{}
-	if err := json.Unmarshal(encoded, &out); err != nil {
+	out := cmn.ConvertJSONToMap(encoded)
+	if out == nil {
 		return map[string]interface{}{}
 	}
 	return out

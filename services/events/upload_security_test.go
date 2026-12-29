@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -330,5 +332,104 @@ func TestUploadAgentRejectsHiddenNameAndUnsafeDirectory(t *testing.T) {
 		if entries, _ := os.ReadDir(target); len(entries) != 0 {
 			t.Fatalf("agent upload followed symlink directory: %v", entries)
 		}
+	}
+}
+
+func TestUploadHelperProcess(t *testing.T) {
+	dir := os.Getenv("CROWLER_UPLOAD_HELPER_DIR")
+	if dir == "" {
+		return
+	}
+	source := os.Getenv("CROWLER_UPLOAD_HELPER_SOURCE")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read helper source: %v\n", err)
+		os.Exit(2)
+	}
+	if _, err := installUploadFile(dir, "same.json", data); err != nil {
+		if errors.Is(err, errUploadCollision) {
+			os.Exit(17)
+		}
+		fmt.Fprintf(os.Stderr, "install: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func TestUploadRulesetConcurrentIndependentProcesses(t *testing.T) {
+	dir := t.TempDir()
+	data := validUploadRulesetBytes(t)
+	source := filepath.Join(t.TempDir(), "payload.json")
+	if err := os.WriteFile(source, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 6
+	commands := make([]*exec.Cmd, workers)
+	for i := range commands {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestUploadHelperProcess$")
+		cmd.Env = append(os.Environ(),
+			"CROWLER_UPLOAD_HELPER_DIR="+dir,
+			"CROWLER_UPLOAD_HELPER_SOURCE="+source,
+		)
+		commands[i] = cmd
+	}
+	for i, cmd := range commands {
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start helper %d: %v", i, err)
+		}
+	}
+	created, conflicts := 0, 0
+	for i, cmd := range commands {
+		err := cmd.Wait()
+		if err == nil {
+			created++
+			continue
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 17 {
+			conflicts++
+			continue
+		}
+		t.Fatalf("helper %d failed: %v", i, err)
+	}
+	if created != 1 || conflicts != workers-1 {
+		t.Fatalf("created=%d conflicts=%d, want 1/%d", created, conflicts, workers-1)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "same.json" {
+		t.Fatalf("upload directory contains unexpected entries: %v", entries)
+	}
+	stored, err := os.ReadFile(filepath.Join(dir, "same.json"))
+	if err != nil || !bytes.Equal(stored, data) {
+		t.Fatalf("stored upload mismatch: err=%v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "same.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("installed mode = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestUploadFailsSafelyWhenAtomicLinkUnavailable(t *testing.T) {
+	dir, _, _ := installEventUploadSeams(t)
+	oldLink := linkUploadFile
+	linkUploadFile = func(string, string) error { return errors.New("operation not supported") }
+	t.Cleanup(func() { linkUploadFile = oldLink })
+
+	rec := serveUploadHandler(t, uploadRulesetHandler, multipartUploadRequest(t, "/v1/upload/ruleset", "ruleset", "probe.json", validUploadRulesetBytes(t)))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unsupported link status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("failed atomic install left files behind: %v", entries)
 	}
 }
