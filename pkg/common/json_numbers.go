@@ -112,9 +112,14 @@ func NormalizeJSONNumberToken(token string) (any, error) {
 			return token, nil
 		}
 		exact := new(big.Rat).SetFloat64(value)
-		if exact == nil || !exact.IsInt() || exact.Num().Cmp(integer) != 0 {
+
+		if exact == nil ||
+			!exact.IsInt() ||
+			exact.Num().Cmp(integer) != 0 ||
+			strconv.FormatFloat(value, 'f', -1, 64) != integer.String() {
 			return token, nil
 		}
+
 		return json.Number(token), nil
 	}
 
