@@ -689,3 +689,44 @@ func TestNormalizeJSONValueForRuntimeConvertsExtremeSafeExponentTokens(t *testin
 		t.Fatalf("runtime nested boundary = %#v", nested[0])
 	}
 }
+
+func TestDecodeJSONUseNumberStrictDocumentBoundariesAndPrecision(t *testing.T) {
+	valid := `{"integer":42,"fraction":0.1,"large":18119920003820391,"extreme":1` + strings.Repeat("0", 16383) + `e-16383,"quoted":"18119920003820391","leading_zero":"00123"}`
+	decoded, err := DecodeJSONStringUseNumber(valid + " \n\t")
+	if err != nil {
+		t.Fatalf("DecodeJSONUseNumber valid document with trailing whitespace: %v", err)
+	}
+	object := decoded.(map[string]interface{})
+	if number, ok := object["integer"].(json.Number); !ok || number.String() != "42" {
+		t.Fatalf("integer = %T(%v), want json.Number(42)", object["integer"], object["integer"])
+	}
+	if number, ok := object["fraction"].(json.Number); !ok || number.String() != "0.1" {
+		t.Fatalf("fraction = %T(%v), want json.Number(0.1)", object["fraction"], object["fraction"])
+	}
+	if object["large"] != "18119920003820391" || object["quoted"] != "18119920003820391" ||
+		object["leading_zero"] != "00123" {
+		t.Fatalf("precision/string values = %#v", object)
+	}
+	if number, ok := object["extreme"].(json.Number); !ok || number.String() != "1" {
+		t.Fatalf("extreme exponent = %T(%v), want canonical json.Number(1)", object["extreme"], object["extreme"])
+	}
+
+	invalid := []string{
+		``,
+		`{"unterminated":`,
+		`{"missing_value":,"ok":true}`,
+		`{"value":42} trailing`,
+		`{"value":42}{"second":1}`,
+		`{"value":42} null`,
+		`[1, 2, ]`,
+		`{"bad_number":01}`,
+	}
+	for _, input := range invalid {
+		if value, err := DecodeJSONUseNumber([]byte(input)); err == nil {
+			t.Fatalf("DecodeJSONUseNumber(%q) = %#v, want error", input, value)
+		}
+		if value, err := DecodeJSONStringUseNumber(input); err == nil {
+			t.Fatalf("DecodeJSONStringUseNumber(%q) = %#v, want error", input, value)
+		}
+	}
+}

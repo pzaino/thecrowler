@@ -785,3 +785,31 @@ func TestKeyValueStore_ToJSON(t *testing.T) {
 		t.Errorf("Expected JSON %s, got %s", expectedJSON, jsonResult)
 	}
 }
+
+func TestKeyValueStore_GetPreservesApostropheKeysAndNotFoundErrors(t *testing.T) {
+	kvStore := NewKeyValueStore()
+	key := "o'reilly's_key"
+	ctxID := "context'with'quotes"
+	props := NewKVStoreProperty(false, false, true, false, "security-test", ctxID, "string")
+	if err := kvStore.Set(key, "stored-value", props); err != nil {
+		t.Fatalf("KVStore.Set(%q): %v", key, err)
+	}
+	value, gotProps, err := kvStore.Get(key, ctxID)
+	if err != nil {
+		t.Fatalf("KVStore.Get(%q): %v", key, err)
+	}
+	if value != "stored-value" || gotProps.CtxID != ctxID {
+		t.Fatalf("KVStore.Get(%q) = %T(%v), properties=%#v", key, value, value, gotProps)
+	}
+	if _, _, err := kvStore.Get(key, "other'context"); err == nil || !KVSErrorIsKeyNotFound(err) {
+		t.Fatalf("KVStore.Get wrong context error = %v, want key-not-found", err)
+	}
+	missingKey := "missing'key"
+	_, _, err = kvStore.Get(missingKey, ctxID)
+	if err == nil || !KVSErrorIsKeyNotFound(err) {
+		t.Fatalf("KVStore.Get missing key error = %v, want key-not-found", err)
+	}
+	if !strings.Contains(err.Error(), missingKey) || !strings.Contains(err.Error(), ctxID) {
+		t.Fatalf("KVStore.Get missing key error = %q, want original key and context compatibility", err.Error())
+	}
+}

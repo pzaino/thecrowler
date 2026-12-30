@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	errExecutingScraping = "executing scraping rule: %v"
+	errExecutingScraping = "executing scraping rule: %q"
 	strFalse             = "false"
 	strTrue              = "true"
 )
@@ -50,7 +50,7 @@ func processScrapingRules(wd *vdi.WebDriver, ctx *ProcessContext, url string, pa
 			addScrapedDataToDocument(&scrapedDataDoc, runDefaultScrapingRules(wd, ctx, pageCache))
 		} else {
 			configStr := string((*ctx.source.Config))
-			cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-ProcScrapingRules] Source custom configuration detected: %v", configStr)
+			cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-ProcScrapingRules] Source custom configuration detected: %d bytes", len(configStr))
 		}
 	}
 
@@ -66,8 +66,8 @@ func processScrapingRules(wd *vdi.WebDriver, ctx *ProcessContext, url string, pa
 		scrapedDataDoc = scrapedDataDoc[:len(scrapedDataDoc)-1]
 	}
 
-	// log scraped data for debugging purposes
-	cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-ProcScrapingRules] Scraped data (at processScrapingRules level): {%v}", scrapedDataDoc)
+	// log bounded scraped data size for debugging purposes
+	cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-ProcScrapingRules] Scraped data (at processScrapingRules level): %d bytes", len(scrapedDataDoc))
 
 	return "{" + scrapedDataDoc + "}", err
 }
@@ -126,8 +126,8 @@ func executeScrapingRulesByURL(wd *vdi.WebDriver, ctx *ProcessContext, url strin
 		errList = append(errList, fmt.Errorf("%v", err))
 	}
 
-	// log scraped data for debugging purposes
-	cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-FindRules] Scraped data (at executeScrapingRulesByURL level): {%v}", scrapedDataDoc)
+	// log bounded scraped data size for debugging purposes
+	cmn.DebugMsg(cmn.DbgLvlDebug5, "[DEBUG-FindRules] Scraped data (at executeScrapingRulesByURL level): %d bytes", len(scrapedDataDoc))
 
 	// Join all errors
 	errStr := ""
@@ -155,7 +155,7 @@ func executeScrapingRulesInRuleset(ctx *ProcessContext, rs *rules.Ruleset, wd *v
 			if strings.Contains(err.Error(), "Critical") {
 				return "", fmt.Errorf("%v", err)
 			}
-			cmn.DebugMsg(cmn.DbgLvlError, errExecutingScraping, err)
+			cmn.DebugMsg(cmn.DbgLvlError, errExecutingScraping, err.Error())
 		}
 		addScrapedDataToDocument(&scrapedDataDoc, scrapedData)
 	}
@@ -198,7 +198,7 @@ func executeScrapingRulesInRuleGroup(ctx *ProcessContext, rg *rules.RuleGroup, w
 			if err == nil {
 				err = fmt.Errorf("post-processing input is not a JSON object")
 			}
-			cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling JSON: %v, for JSON: %v", err, scrapedDataDoc)
+			cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling JSON: %q (input %d bytes)", err.Error(), len(scrapedDataDoc))
 			return scrapedDataDoc, fmt.Errorf("unmarshalling JSON: %v", err)
 		}
 		// Convert the map to JSON
@@ -231,7 +231,7 @@ func executeScrapingRulesInRuleGroup(ctx *ProcessContext, rg *rules.RuleGroup, w
 			}
 		}
 		if err != nil {
-			cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling JSON: %v, for JSON: %v", err, data)
+			cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling JSON: %q (input %d bytes)", err.Error(), len(data))
 		}
 		// Convert the map back to JSON string
 		scrapedDataDoc = string(cmn.ConvertMapToJSON(extractedData))
@@ -308,10 +308,10 @@ func executeRulesInExecutionPlan(epi cfg.ExecutionPlanItem, wd *vdi.WebDriver, c
 			// Execute the rule
 			scrapedData, err := executeScrapingRule(ctx, rule, wd, pageCache)
 			if err != nil {
-				cmn.DebugMsg(cmn.DbgLvlError, errExecutingScraping, err)
+				cmn.DebugMsg(cmn.DbgLvlError, errExecutingScraping, err.Error())
 			} else {
 				scrapedDataDoc += scrapedData
-				cmn.DebugMsg(cmn.DbgLvlDebug3, "Scraped data: %v", scrapedDataDoc)
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Scraped data: %d bytes", len(scrapedDataDoc))
 			}
 		}
 	}

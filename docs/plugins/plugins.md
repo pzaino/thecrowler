@@ -229,6 +229,57 @@ var selector = params.selector;
 
 On top of that the current processed JSON document for the specific pipeline will be available in the `params` object as `json_data`. Already-collected XHR entries (if XHR collection has been enabled in the global configuration) are exposed separately as `params.xhr` rather than inside `params.json_data`, so engine plugins and agents can inspect those immutable captures without returning them as modified scraped data. And if there are pre-defined metadata for the pipeline, it will be available in the `params` object as `meta_data`.
 
+### Parameter interpolation isolation, static-analysis disposition and diagnostics
+
+Explicitly configured top-level plugin parameters support two deliberate
+interpolation forms: `{{key}}` resolves a context-scoped KVStore value and
+`${ENV_VAR}` resolves an environment variable. Surrounding whitespace is
+trimmed before the reference is recognized, plain strings are passed through
+unchanged, missing references retain their established behavior, and resolved
+values are single-pass substitutions: a value such as `{{other_key}}` or
+`${OTHER_VAR}` returned by a lookup is not recursively interpreted. KVStore
+keys are opaque text and may contain apostrophes and other ordinary characters;
+lookup semantics and the plain-text `KeyValueStore.Get` not-found error are
+unchanged.
+
+Collected data is isolated from that interpolation boundary by construction:
+
+- Collected JSON is carried in the `params.json_data` map, collected XHR entries
+  are accumulated by `appendXHRValue` into the `params.xhr` slice (a scalar XHR
+  value becomes a one-element slice; a directly supplied XHR object becomes a
+  slice entry), and collected fields whose names match `plugin_name`,
+  `parameters`, `json_data` or `xhr` remain data inside their original
+  container. XHR extraction remains case-insensitive for existing payloads.
+- `ConvertInfToMap`, `decodeJSONObject`, `NormalizeJSONValue`,
+  `NormalizeJSONValueForRuntime` and `scriptReadyJSONValue` preserve map and
+  slice structure and do not promote nested collected keys into top-level
+  plugin parameters. Only explicitly configured top-level string parameter
+  values are considered for interpolation; the `if str, ok := v.(string); ok`
+  branch cannot match the collected-data map or XHR slice.
+- The `KeyValueStore.Get` not-found error is a Go `errors.New` string assembled
+  with `fmt.Sprintf`. Single quotes in keys or context identifiers are
+  punctuation inside a plain-text error value; they are never embedded into an
+  expression, SQL statement or command. CROWler does not rewrite or reject
+  keys containing apostrophes.
+
+Consequently, the static-analysis path that connected
+`ConvertMapToJSON` -> scraping post-processing -> plugin invocation ->
+`json_data` -> KVStore lookup -> `KeyValueStore.Get` error construction does not
+provide untrusted collected data control over interpolation or execution. That
+specific finding is a false positive, and regression tests pin the isolation
+boundary as well as the supported explicit interpolation behavior.
+
+Plugin parameter diagnostics were nevertheless hardened as a defense-in-depth
+measure. Diagnostic messages report parameter counts, metadata presence/entry
+counts and safely escaped plugin or parameter names instead of complete
+parameter maps, resolved KVStore values, resolved environment variables,
+collected JSON, XHR contents or source metadata. Strings written into modified
+diagnostic records are quoted/escaped at the logging boundary, so newlines,
+carriage returns, tabs and terminal control characters cannot forge additional
+log lines. Only log arguments are escaped; the underlying plugin parameters,
+KVStore values, environment variables, metadata objects and JSON documents are
+never modified for logging.
+
 ### Numerical precision in plugins
 
 The embedded JavaScript runtime uses IEEE-754 binary64 numbers and cannot

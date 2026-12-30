@@ -92,8 +92,14 @@ operators should keep enabled:
   uploaded content in announcement events.
 - **Secrets in responses:** source configuration, information-seed provider
   configuration and diagnostics redact credentials and secret references.
-  Report any suspected leak according to the vulnerability disclosure process
-  above.
+  Plugin parameter interpolation applies only to explicitly configured
+  top-level string parameters; collected `json_data` maps, `xhr` slices and
+  nested collected strings are never automatically interpolated. Plugin
+  parameter-processing diagnostics report counts and safely escaped names, not
+  parameter values, resolved KVStore or environment-variable values, collected
+  JSON/XHR contents or complete source metadata, and escape control characters
+  at the logging boundary without modifying plugin inputs. Report any suspected
+  leak according to the vulnerability disclosure process above.
 
 ## Supported Versions
 
