@@ -57,12 +57,28 @@ operators should keep enabled:
   `/v1/api/.env`, `/v1/event/.env`, certificate/key files and database files)
   return HTTP 404 at the dispatch boundary before authentication, rate
   limiting, CORS, plugins or docs/console handlers, unless an explicitly
-  configured, enabled and allowlisted API plugin registered that exact
-  sensitive-looking endpoint for a synthetic response. Exempted plugin
-  endpoints still run the normal auth, authorization, CIDR, rate-limit, method
-  checks and recovery middleware. Unknown paths remain 404, and prefix health
-  and readiness routes reject arbitrary descendants while retaining their
-  trailing-slash aliases.
+  configured, enabled and allowlisted API plugin (including when authorized by
+  the literal `"*"` wildcard) registered that exact sensitive-looking endpoint
+  for a synthetic response. Exempted plugin endpoints still run the normal
+  auth, authorization, CIDR, rate-limit, method checks and recovery middleware.
+  Unknown paths remain 404, and prefix health and readiness routes reject
+  arbitrary descendants while retaining their trailing-slash aliases.
+- **API plugins:** API plugin route registration is fail-closed. Disabled API
+  plugins are never registered, and `api.plugins.allow` must explicitly name
+  each plugin or contain the literal `"*"` to authorize all otherwise eligible
+  installed plugins; an omitted or empty list denies all API plugin routes.
+  Matching is exact, so partial wildcard strings and regular expressions are
+  not supported. Wildcard authorization does not bypass plugin loading or
+  endpoint metadata validation, authentication, authorization, CIDR
+  restrictions, method restrictions, rate limiting, execution timeouts or
+  recovery middleware. It does not extend to unrelated allowlists such as
+  Information Seed providers. API plugin endpoints must be concrete exact
+  paths; root or trailing-slash catch-all patterns, invalid route patterns,
+  endpoint collisions and explicit non-`api_plugin` plugin types are skipped
+  rather than crashing startup or broadening sensitive-path exemptions. SIGHUP
+  reloads rebuild API routes, authorization and CIDR restrictions so removed
+  plugins, an emptied allowlist, disabled plugins or removed CIDRs stop being
+  active.
 - **API and Events surfaces:** unsupported methods return 405, request bodies
   and event lists are bounded, internal error details are redacted from 5xx
   responses, CORS preflight does not bypass authentication/rate controls, and

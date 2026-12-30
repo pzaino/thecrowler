@@ -328,3 +328,33 @@ func TestProviderFailuresArePermanentOnlyWhenAllFailuresAreNonRetryable(t *testi
 		t.Fatal("mixed permanent/transient failures must remain retryable")
 	}
 }
+
+func TestInformationSeedProviderAllowListDoesNotTreatWildcardAsWildcard(t *testing.T) {
+	providers := BuildProviders(cfg.InformationSeedConfig{
+		ProviderAllowList: []string{"*"},
+		Providers: map[string]cfg.InformationSeedProviderConfig{
+			"allowed": {Provider: "http_json"},
+			"*":       {Provider: "http_json"},
+		},
+	})
+	if providers["allowed"] != nil {
+		t.Fatal("API plugin wildcard semantics must not authorize other Information Seed providers")
+	}
+	if providers["*"] == nil || len(providers) != 1 {
+		t.Fatalf("literal '*' provider allowlist entry = %#v, want only literal '*' provider", providers)
+	}
+
+	parsed, err := cfg.ParseConfig([]byte(`
+information_seed:
+  provider_allow_list: ["*"]
+  providers:
+    allowed:
+      provider: http_json
+`))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if len(parsed.InformationSeed.Providers) != 0 {
+		t.Fatalf("wildcard expanded unrelated Information Seed provider allowlist: %#v", parsed.InformationSeed.Providers)
+	}
+}

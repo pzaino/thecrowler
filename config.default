@@ -415,8 +415,13 @@ api:
     enabled: false
     # Per-plugin timeout (seconds)
     timeout: 30
-    # Allowed plugin IDs (empty = all)
+    # Canonical API plugin allowlist. Omit or leave empty to deny all plugin
+    # routes. Use ["*"] to explicitly authorize all eligible installed API
+    # plugins; partial patterns such as "plugin_*" are literal names.
     allow: []
+    # Legacy alias for "allow". If both are set, "allowed" takes precedence
+    # (including an explicit empty list) and a configuration warning is logged.
+    #allowed: []
   # Enable Google Cloud Run mode
   use_google_cloud_run: false
 

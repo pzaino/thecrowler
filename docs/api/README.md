@@ -30,6 +30,50 @@ As mentioned the General API can be customized via the plugin system, which allo
 
 The Event API can also be customized via the plugin system, however, given that events are always events, the customization is more focused on allowing users to add their own event types and handlers. So, the API itself is always the same, but the events can be handled by custom plugins. Not only that but the event type is fundamentally a string and so the user can creates all types of event types and therefore all kinds of events handlers too.
 
+## API plugins
+
+API plugin routes are registered only when `api.plugins.enabled` is true and
+the plugin is authorized by `api.plugins.allow`. An omitted or empty allowlist
+denies all API plugin routes. Use the literal `"*"` to explicitly authorize all
+installed, otherwise eligible API plugins without enumerating each name:
+
+```yaml
+api:
+  plugins:
+    enabled: true
+    timeout: 30
+    allow: ["*"]
+```
+
+Matching is exact, so partial wildcard strings such as `"plugin_*"` are
+literal plugin names, not globs or regular expressions. Whitespace around
+entries is trimmed, duplicate entries do not register the same plugin twice,
+and named allowlists continue to work. Disabled plugins remain disabled, and
+wildcard authorization does not bypass plugin loading or endpoint metadata
+validation, authentication, authorization, CIDR restrictions, HTTP method
+checks, rate limiting, execution timeouts or recovery middleware. API plugin
+routes still pass through the normal API security middleware; synthetic
+sensitive-path routes remain available only when actually installed from an
+authorized plugin, and unregistered sensitive paths remain HTTP 404.
+
+The canonical configuration property is `allow`. The legacy `allowed` alias
+remains accepted for backward compatibility; when both are present, `allowed`
+takes precedence (including an explicit empty list), the lists are never
+merged, and a configuration warning is logged. Wildcard authorization applies
+only to API plugin route registration and does not extend to unrelated
+allowlists such as Information Seed providers.
+
+API plugin endpoints must be concrete exact paths starting with `/`; root or
+trailing-slash catch-all patterns, invalid route patterns, colliding endpoints
+(including built-in API routes) and explicit non-`api_plugin` plugin types are
+skipped with a diagnostic instead of replacing existing routes or panicking.
+SIGHUP reloads rebuild the active API router from the reloaded configuration
+and plugin registry, so added plugins become routable and removed plugins, an
+empty allowlist or disabled plugins stop being routable without a restart.
+The live WebSocket hub is retained across reloads so connected clients are not
+dropped; changes to `api.websocket` settings (`enabled`, `allowed_origins`,
+heartbeat/queue settings, or timeouts) require a process restart.
+
 ## Operational and documentation endpoints
 
 | Method | Endpoint | Purpose |
@@ -771,12 +815,13 @@ and typed application metrics/configuration are unchanged.
   paths such as /.env and the /v1/.env, /v1/api/.env and /v1/event/.env
   variants, plus repeatedly encoded or normalized secret/traversal variants.
   As a deliberate extension point, an explicitly
-  configured, enabled and allowlisted API plugin may register an exact
-  sensitive-looking endpoint for a synthetic response; that endpoint still
-  runs the normal authentication/authorization, CIDR, rate-limit, method and
-  recovery middleware. Unknown paths still return 404. Health and readiness
-  endpoints retain their `/v1/health/` and `/v1/ready/` trailing-slash aliases
-  but return 404 for arbitrary descendants.
+  configured, enabled and allowlisted API plugin (including when authorized by
+  the literal `"*"` wildcard) may register an exact sensitive-looking endpoint
+  for a synthetic response; that endpoint still runs the normal
+  authentication/authorization, CIDR, rate-limit, method and recovery
+  middleware. Unknown paths still return 404. Health and readiness endpoints
+  retain their `/v1/health/` and `/v1/ready/` trailing-slash aliases but return
+  404 for arbitrary descendants.
 - Unsupported methods return HTTP 405 with an `Allow` header. Request bodies
   are bounded (`api.max_request_body_size`; structured JSON and upload bodies
   use bounded defaults), and internal 5xx error details are redacted from

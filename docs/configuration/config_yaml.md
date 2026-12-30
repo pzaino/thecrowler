@@ -141,6 +141,10 @@ api:                         # This is the API configuration (this is the Genera
   cert_file: ""              # Optional, this is the SSL certificate for the API
   key_file: ""               # Optional, this is the SSL key for the API
   enable_console: true       # Optional, this (if set to true) will enable the extra end points for adding and removing sources etc.
+  plugins:
+    enabled: false           # Optional, enable API plugins and route registration
+    timeout: 30              # Optional, per-plugin execution timeout in seconds
+    allow: []                # Optional, explicit API plugin allowlist; omitted or empty denies all (use ["*"] to authorize all eligible plugins)
 
 vdi:                         # This is the VDI configuration (Selenium/browser container(s) and optional sticky-session data plane)
   - name: thecrowler_vdi_1   # Optional, This field allow you to specify a name for the VDI container
@@ -867,6 +871,47 @@ Setting `auth.enabled: false` (or using `mode: disabled`) intentionally
 preserves unauthenticated compatibility for existing deployments. Such
 deployments must restrict the API, Events and console services to a trusted
 network; they must not be exposed directly to the public Internet.
+
+## API plugin allowlist
+
+API plugin route registration is disabled by default and remains fail-closed
+when `api.plugins.enabled` is true but `api.plugins.allow` is omitted or empty.
+Use the literal `"*"` to explicitly authorize all currently installed,
+otherwise eligible API plugins without enumerating every name:
+
+```yaml
+api:
+  plugins:
+    enabled: true
+    timeout: 30
+    allow: ["*"]
+```
+
+An empty or omitted `allow` list permits no API plugin routes. The wildcard
+authorizes only installed API plugins that pass plugin loading and endpoint
+metadata validation; it is matched literally and is not a glob or regular
+expression (`"plugin_*"` matches only a plugin literally named `plugin_*`).
+Named lists continue to work, entries are whitespace-trimmed, and duplicates
+do not register a plugin twice. Adding wildcard authorization does not bypass
+authentication, authorization, CIDR restrictions, HTTP method checks,
+rate-limiting, execution timeouts or recovery middleware, and disabled plugins
+remain disabled.
+
+The canonical property is `allow`. Existing configurations using the legacy
+`allowed` property continue to load. If both are present, `allowed` keeps its
+historical precedence (including an explicit empty list), the lists are never
+merged, and a configuration warning is logged.
+
+API plugin endpoints must be concrete exact paths starting with `/`; root or
+trailing-slash catch-all patterns, invalid route patterns, colliding routes and
+explicit non-`api_plugin` plugin types are skipped rather than replacing
+existing routes or crashing startup. On a `SIGHUP` reload the active API router
+is rebuilt from the new configuration and loaded plugin registry, so newly
+loaded plugins become routable and removed plugins, an empty allowlist or
+`enabled: false` remove old plugin routes on reload. API CIDR restrictions are
+also rebuilt from the reloaded configuration. The live WebSocket hub is kept
+across reloads so connected clients are not dropped; `api.websocket` setting
+changes require a process restart.
 
 ## MCP operator mutation policy
 

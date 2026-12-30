@@ -486,7 +486,7 @@ type API struct {
 type APIPlugins struct {
 	Enabled bool     `yaml:"enabled"` // Whether to enable the plugins or not
 	Timeout int      `yaml:"timeout"` // Timeout for plugin execution (in seconds)
-	Allowed []string `yaml:"allowed"` // List of allowed plugins
+	Allowed []string `yaml:"allow"`   // Canonical API plugin allowlist; legacy "allowed" alias is handled by UnmarshalYAML
 }
 
 /////////////////////////////////////////////////

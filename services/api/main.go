@@ -67,10 +67,16 @@ var (
 	totalErrors   atomic.Int64
 	totalSuccess  atomic.Int64
 
-	apiPlugins         *plg.JSPluginRegister
-	allowedAPIPlugins  map[string]bool
-	allowedAPINetworks []*net.IPNet
-	apiWSHub           *ws.Hub
+	apiPlugins           *plg.JSPluginRegister
+	initAllForReload     = initAll // Test seam for the SIGHUP reload sequence
+	allowedAPIPlugins    map[string]bool
+	allowedAPINetworks   []*net.IPNet
+	allowedAPINetworksMu sync.RWMutex // Guards allowedAPINetworks during configuration reload
+	apiWSHub             *ws.Hub
+
+	apiMuxMu             sync.RWMutex // Guards activeAPIMux during configuration reload
+	activeAPIMux         = http.DefaultServeMux
+	apiRoutesInitialized atomic.Bool
 
 	// sensitivePluginRoutes records the sensitive-looking endpoints that were
 	// actually installed from enabled, allowlisted API plugins. The top-level
@@ -233,22 +239,40 @@ func initAll(configFile *string, config *cfg.Config, lmt **rate.Limiter) error {
 }
 
 func initAllowedAPICIDRs() error {
-	for _, cidr := range config.API.AllowedIPs {
+	count := replaceAllowedAPICIDRs(config.API.AllowedIPs)
+	cmn.DebugMsg(
+		cmn.DbgLvlInfo,
+		"API CIDR filter enabled (%d networks)",
+		count,
+	)
+	return nil
+}
+
+func replaceAllowedAPICIDRs(cidrs []string) int {
+	networks := make([]*net.IPNet, 0, len(cidrs))
+	for _, cidr := range cidrs {
 		_, netw, err := net.ParseCIDR(strings.TrimSpace(cidr))
 		if err != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "invalid CIDR in API config: '%s' skipping.", cidr)
 			continue
 		}
-		allowedAPINetworks = append(allowedAPINetworks, netw)
+		networks = append(networks, netw)
 	}
+	allowedAPINetworksMu.Lock()
+	allowedAPINetworks = networks
+	allowedAPINetworksMu.Unlock()
+	return len(networks)
+}
 
-	cmn.DebugMsg(
-		cmn.DbgLvlInfo,
-		"API CIDR filter enabled (%d networks)",
-		len(allowedAPINetworks),
-	)
-
-	return nil
+func allowedAPINetworkSnapshot() []*net.IPNet {
+	allowedAPINetworksMu.RLock()
+	defer allowedAPINetworksMu.RUnlock()
+	if len(allowedAPINetworks) == 0 {
+		return nil
+	}
+	networks := make([]*net.IPNet, len(allowedAPINetworks))
+	copy(networks, allowedAPINetworks)
+	return networks
 }
 
 func main() {
@@ -318,7 +342,7 @@ func main() {
 				cmn.DebugMsg(cmn.DbgLvlInfo, "SIGHUP received, will reload configuration as soon as all pending jobs are completed...")
 				updateMetrics()
 				configMutex.Lock()
-				err := initAll(configFile, &config, &limiter)
+				err := reloadAPIAfterConfigSignal(configFile, &config, &limiter)
 				if err != nil {
 					configMutex.Unlock()
 					cmn.DebugMsg(cmn.DbgLvlFatal, "Error initializing the crawler: %v", err)
@@ -344,7 +368,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: cmn.SensitivePathMiddlewareAllow(http.DefaultServeMux, isRegisteredSensitiveAPIPluginRequest),
+		Handler: newAPIServerHandler(),
 
 		// ReadHeaderTimeout is the amount of time allowed to read
 		// request headers. The connection's read deadline is reset
@@ -382,6 +406,7 @@ func main() {
 
 	// Set the handlers
 	initAPIv1()
+	setActiveAPIMux(http.DefaultServeMux)
 
 	// ---------------------------------------------------------
 	// Start Event Listener (Search API participates in heartbeats)
@@ -955,14 +980,20 @@ func initAPIv1() {
 		cmn.RegisterAPIRoute("/v1/category/remove", []string{"POST"}, "Remove category endpoint (console)", tagsNone, true, false, 204, map[string]int64{}, nil, nil)
 	}
 
-	apiWSHub = ws.NewHub("api", ws.Config(config.API.WebSocket))
+	// Keep the live WebSocket hub across route rebuilds so connected clients
+	// and event broadcasts are not orphaned by a configuration reload.
+	if apiWSHub == nil {
+		apiWSHub = ws.NewHub("api", ws.Config(config.API.WebSocket))
+	}
 	http.Handle("/v1/ws", withMiddlewares(http.HandlerFunc(apiWSHub.Handler)))
 	cmn.RegisterAPIRoute("/v1/ws", []string{"GET"}, "WebSocket live API updates endpoint", tagsNone, false, false, 101, nil, nil, nil)
 
-	// Register API plugin routes
-	registeredPlugins := []string{}
+	// Always refresh plugin authorization state before registering routes so a
+	// reload that disables plugins also clears stale allowlist/sensitive-path
+	// exemptions from the previous configuration.
+	initAllowedAPIPlugins()
 	if config.API.Plugins.Enabled {
-		initAllowedAPIPlugins()
+		registeredPlugins := []string{}
 		registerAPIPluginRoutes(http.DefaultServeMux, &registeredPlugins)
 	}
 
@@ -1111,6 +1142,61 @@ func openapiHandler(w http.ResponseWriter, r *http.Request) {
 	handleErrorAndRespond(w, nil, spec, "", http.StatusInternalServerError, http.StatusOK)
 }
 
+func newAPIServerHandler() http.Handler {
+	return cmn.SensitivePathMiddlewareAllow(activeAPIMuxHandler{}, isRegisteredSensitiveAPIPluginRequest)
+}
+
+type activeAPIMuxHandler struct{}
+
+func (activeAPIMuxHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	apiMuxMu.RLock()
+	mux := activeAPIMux
+	apiMuxMu.RUnlock()
+	if mux == nil {
+		http.NotFound(w, r)
+		return
+	}
+	mux.ServeHTTP(w, r)
+}
+
+func setActiveAPIMux(mux *http.ServeMux) {
+	apiMuxMu.Lock()
+	activeAPIMux = mux
+	apiRoutesInitialized.Store(true)
+	apiMuxMu.Unlock()
+}
+
+func reloadAPIRoutes() (err error) {
+	next := http.NewServeMux()
+	previousMux := http.DefaultServeMux
+	cmn.BeginAPIRoutes()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			http.DefaultServeMux = previousMux
+			cmn.AbortAPIRoutes()
+			err = fmt.Errorf("rebuilding API routes: %v", recovered)
+			cmn.DebugMsg(cmn.DbgLvlError, "reloading API routes failed: %v", recovered)
+		}
+	}()
+	http.DefaultServeMux = next
+	initAPIv1()
+	// Publish the new route metadata and mux together so OpenAPI/docs readers
+	// never observe an empty or partially rebuilt route list.
+	cmn.CommitAPIRoutes()
+	setActiveAPIMux(next)
+	return nil
+}
+
+func reloadAPIAfterConfigSignal(configFile *string, config *cfg.Config, lmt **rate.Limiter) error {
+	if err := initAllForReload(configFile, config, lmt); err != nil {
+		return err
+	}
+	if apiRoutesInitialized.Load() {
+		return reloadAPIRoutes()
+	}
+	return nil
+}
+
 func initAllowedAPIPlugins() {
 	allowedAPIPlugins = make(map[string]bool)
 	sensitivePluginRoutesMu.Lock()
@@ -1129,27 +1215,67 @@ func initAllowedAPIPlugins() {
 		allowedAPIPlugins[name] = true
 	}
 
-	cmn.DebugMsg(
-		cmn.DbgLvlInfo,
-		"API PLUGINS: allowlist loaded (%d plugins)",
-		len(allowedAPIPlugins),
-	)
+	if allowedAPIPlugins["*"] {
+		cmn.DebugMsg(
+			cmn.DbgLvlInfo,
+			"API PLUGINS: operator explicitly authorized all eligible API plugins with wildcard \"*\" (named plugins also configured: %d)",
+			len(allowedAPIPlugins)-1,
+		)
+	} else {
+		cmn.DebugMsg(
+			cmn.DbgLvlInfo,
+			"API PLUGINS: allowlist loaded (%d plugins)",
+			len(allowedAPIPlugins),
+		)
+	}
 }
 
 func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]string) {
+	if mux == nil || currentRegisteredPlugins == nil || !config.API.Plugins.Enabled || apiPlugins == nil {
+		return
+	}
+	registeredEndpoints := make(map[string]struct{}, len(*currentRegisteredPlugins))
 	for _, name := range apiPlugins.Order {
 		plugin := apiPlugins.Registry[name]
+		if !apiPluginTypeEligible(plugin.PType) {
+			cmn.DebugMsg(
+				cmn.DbgLvlInfo,
+				"API PLUGIN SKIPPED (not api_plugin): %s (%s)",
+				plugin.Name,
+				plugin.PType,
+			)
+			continue
+		}
 		api := plugin.API
 		if api == nil {
 			continue
 		}
-		if api.EndPoint == "" || len(api.Methods) == 0 {
+		endpoint := strings.TrimSpace(api.EndPoint)
+		if !validAPIPluginEndpoint(endpoint) {
+			cmn.DebugMsg(
+				cmn.DbgLvlInfo,
+				"API PLUGIN SKIPPED (invalid endpoint metadata): %s endpoint=%q",
+				plugin.Name,
+				api.EndPoint,
+			)
+			continue
+		}
+		methods, ok := normalizeAPIPluginMethods(api.Methods)
+		if !ok {
+			cmn.DebugMsg(
+				cmn.DbgLvlInfo,
+				"API PLUGIN SKIPPED (invalid methods metadata): %s endpoint=%s",
+				plugin.Name,
+				endpoint,
+			)
 			continue
 		}
 
 		// Enforce the configured allowlist fail-closed: when plugins are
-		// enabled an empty allowlist permits no plugin routes.
-		if !allowedAPIPlugins[plugin.Name] && !allowedAPIPlugins[name] {
+		// enabled an omitted or empty allowlist permits no plugin routes,
+		// while the literal "*" explicitly authorizes all otherwise eligible
+		// installed plugins.
+		if !allowedAPIPlugins["*"] && !allowedAPIPlugins[plugin.Name] && !allowedAPIPlugins[name] {
 			cmn.DebugMsg(
 				cmn.DbgLvlInfo,
 				"API PLUGIN SKIPPED (not allowed): %s",
@@ -1161,21 +1287,12 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 		cmn.DebugMsg(cmn.DbgLvlDebug2, "API PLUGIN FOUND: name=%s type=%s endpoint=%v",
 			name,
 			plugin.PType,
-			func() string {
-				if plugin.API == nil {
-					return "<nil>"
-				}
-				return plugin.API.EndPoint
-			}())
-
-		if len(api.Methods) == 0 {
-			api.Methods = []string{"GET"}
-		}
+			endpoint)
 
 		// Check if the plugin is already registered
 		alreadyRegistered := false
 		for _, registered := range *currentRegisteredPlugins {
-			if registered == name {
+			if registered == name || (plugin.Name != "" && registered == plugin.Name) {
 				alreadyRegistered = true
 				break
 			}
@@ -1183,17 +1300,34 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 		if alreadyRegistered {
 			continue
 		}
+		if _, exists := registeredEndpoints[endpoint]; exists {
+			cmn.DebugMsg(
+				cmn.DbgLvlInfo,
+				"API PLUGIN SKIPPED (duplicate endpoint): %s endpoint=%s",
+				plugin.Name,
+				endpoint,
+			)
+			continue
+		}
 		cmn.DebugMsg(cmn.DbgLvlDebug2, "Registering API plugin routes")
+		handlerPlugin := plugin
+		apiCopy := *api
+		apiCopy.EndPoint = endpoint
+		apiCopy.Methods = append([]string(nil), methods...)
+		handlerPlugin.API = &apiCopy
 		handler := withAPIPluginMiddlewares(
-			makeAPIPluginHandler(plugin),
+			makeAPIPluginHandler(handlerPlugin),
 		)
 
-		mux.Handle(api.EndPoint, handler)
-		recordSensitiveAPIPluginEndpoint(api.EndPoint)
+		if !registerAPIPluginRouteSafely(mux, plugin.Name, endpoint, handler) {
+			continue
+		}
+		registeredEndpoints[endpoint] = struct{}{}
+		recordSensitiveAPIPluginEndpoint(endpoint)
 		(*currentRegisteredPlugins) = append((*currentRegisteredPlugins), name)
 		cmn.RegisterAPIPluginRoute(
-			api.EndPoint,
-			api.Methods,
+			endpoint,
+			methods,
 			fmt.Sprintf("API plugin endpoint '%s': %s", plugin.Name, plugin.Description),
 			true,
 			200,
@@ -1202,6 +1336,72 @@ func registerAPIPluginRoutes(mux *http.ServeMux, currentRegisteredPlugins *[]str
 			plugin.API.OpenAPIResponseJSON,
 		)
 	}
+}
+
+func apiPluginTypeEligible(pluginType string) bool {
+	pluginType = strings.ToLower(strings.TrimSpace(pluginType))
+	// Loaded plugins always carry a parsed type; explicit non-API types such
+	// as lib_plugin are rejected even when they carry API metadata. An empty
+	// type is retained only for legacy programmatically constructed fixtures.
+	return pluginType == "" || pluginType == "api_plugin"
+}
+
+func validAPIPluginEndpoint(endpoint string) bool {
+	if endpoint == "" || !strings.HasPrefix(endpoint, "/") {
+		return false
+	}
+	if endpoint == "/" || strings.HasSuffix(endpoint, "/") {
+		return false
+	}
+	for _, r := range endpoint {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeAPIPluginMethods(methods []string) ([]string, bool) {
+	normalized := make([]string, 0, len(methods))
+	seen := make(map[string]struct{}, len(methods))
+	for _, method := range methods {
+		normalizedMethod := strings.ToUpper(strings.TrimSpace(method))
+		switch normalizedMethod {
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+			http.MethodPatch, http.MethodHead, http.MethodOptions:
+		default:
+			return nil, false
+		}
+		if _, exists := seen[normalizedMethod]; exists {
+			continue
+		}
+		seen[normalizedMethod] = struct{}{}
+		normalized = append(normalized, normalizedMethod)
+	}
+	if len(normalized) == 0 {
+		return nil, false
+	}
+	return normalized, true
+}
+
+func registerAPIPluginRouteSafely(mux *http.ServeMux, pluginName, endpoint string, handler http.Handler) (registered bool) {
+	if mux == nil || handler == nil {
+		return false
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			cmn.DebugMsg(
+				cmn.DbgLvlError,
+				"API PLUGIN SKIPPED (route registration failed): %s endpoint=%s: %v",
+				pluginName,
+				endpoint,
+				recovered,
+			)
+			registered = false
+		}
+	}()
+	mux.Handle(endpoint, handler)
+	return true
 }
 
 func recordSensitiveAPIPluginEndpoint(endpoint string) {
@@ -1223,12 +1423,6 @@ func isRegisteredSensitiveAPIPluginRequest(r *http.Request) bool {
 	defer sensitivePluginRoutesMu.RUnlock()
 	for endpoint := range sensitivePluginRoutes {
 		if strings.ContainsAny(endpoint, "{}") {
-			continue
-		}
-		if strings.HasSuffix(endpoint, "/") {
-			if strings.HasPrefix(requestPath, endpoint) {
-				return true
-			}
 			continue
 		}
 		if requestPath == endpoint {
@@ -1260,7 +1454,8 @@ func withAPIPluginMiddlewares(h http.HandlerFunc) http.Handler {
 func CIDRFilterMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// If no CIDRs configured, allow all
-		if len(allowedAPINetworks) == 0 {
+		allowedNetworks := allowedAPINetworkSnapshot()
+		if len(allowedNetworks) == 0 {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1276,7 +1471,7 @@ func CIDRFilterMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		for _, netw := range allowedAPINetworks {
+		for _, netw := range allowedNetworks {
 			if netw.Contains(ip) {
 				next.ServeHTTP(w, r)
 				return

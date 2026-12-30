@@ -168,6 +168,8 @@ const (
 
 var apiRegistry []APIRoute
 var apiRegistryMutex sync.Mutex
+var pendingAPIRoutes []APIRoute
+var pendingAPIRoutesActive bool
 
 // RegisterAPIRoute registers a new API route with the given parameters.
 func RegisterAPIRoute(
@@ -186,10 +188,7 @@ func RegisterAPIRoute(
 		successStatus = 200
 	}
 
-	apiRegistryMutex.Lock()
-	defer apiRegistryMutex.Unlock()
-
-	apiRegistry = append(apiRegistry, APIRoute{
+	route := APIRoute{
 		Path:          path,
 		Methods:       methods,
 		Description:   description,
@@ -200,7 +199,10 @@ func RegisterAPIRoute(
 		BodyType:      hasBody,
 		QueryType:     hasQuery,
 		ResponseType:  hasResponse,
-	})
+	}
+	apiRegistryMutex.Lock()
+	defer apiRegistryMutex.Unlock()
+	appendAPIRouteLocked(route)
 }
 
 // RegisterAPIPluginRoute is a helper function to register an API route for a plugin, which includes additional metadata for the plugin's API. The hasBody and hasQuery parameters can be used to specify the expected structure of the request body and query parameters, respectively, which can be used for generating OpenAPI documentation and validating incoming requests.
@@ -219,9 +221,7 @@ func RegisterAPIPluginRoute(
 		successStatus = 200
 	}
 
-	apiRegistryMutex.Lock()
-	defer apiRegistryMutex.Unlock()
-	apiRegistry = append(apiRegistry, APIRoute{
+	route := APIRoute{
 		Path:              path,
 		Methods:           methods,
 		Description:       description,
@@ -234,7 +234,61 @@ func RegisterAPIPluginRoute(
 		QuerySchemaRef:    "", // not used directly, but can be set to a reference in components if needed
 		BodySchemaRef:     "", // not used directly, but can be set to a reference in components if needed
 		ResponseSchemaRef: "", // not used directly, but can be set to a reference in components if needed
-	})
+	}
+	apiRegistryMutex.Lock()
+	defer apiRegistryMutex.Unlock()
+	appendAPIRouteLocked(route)
+}
+
+// appendAPIRouteLocked appends to the pending route snapshot while a reload
+// transaction is active, otherwise to the live registry.
+func appendAPIRouteLocked(route APIRoute) {
+	if pendingAPIRoutesActive {
+		pendingAPIRoutes = append(pendingAPIRoutes, route)
+		return
+	}
+	apiRegistry = append(apiRegistry, route)
+}
+
+// BeginAPIRoutes starts an isolated route-metadata rebuild. Registrations made
+// until CommitAPIRoutes or AbortAPIRoutes are collected in a pending snapshot
+// so readers of the live registry never observe an empty or partial list.
+func BeginAPIRoutes() {
+	apiRegistryMutex.Lock()
+	pendingAPIRoutes = nil
+	pendingAPIRoutesActive = true
+	apiRegistryMutex.Unlock()
+}
+
+// CommitAPIRoutes atomically publishes routes collected since BeginAPIRoutes.
+func CommitAPIRoutes() {
+	apiRegistryMutex.Lock()
+	if pendingAPIRoutesActive {
+		apiRegistry = pendingAPIRoutes
+	}
+	pendingAPIRoutes = nil
+	pendingAPIRoutesActive = false
+	apiRegistryMutex.Unlock()
+}
+
+// AbortAPIRoutes discards an in-progress route-metadata rebuild.
+func AbortAPIRoutes() {
+	apiRegistryMutex.Lock()
+	pendingAPIRoutes = nil
+	pendingAPIRoutesActive = false
+	apiRegistryMutex.Unlock()
+}
+
+// ReplaceAPIRoutes atomically replaces the route metadata registry. It is
+// used by services that rebuild their HTTP router during configuration reload
+// so OpenAPI and documentation metadata reflects only the newly active routes.
+func ReplaceAPIRoutes(routes []APIRoute) {
+	copied := append([]APIRoute(nil), routes...)
+	apiRegistryMutex.Lock()
+	apiRegistry = copied
+	pendingAPIRoutes = nil
+	pendingAPIRoutesActive = false
+	apiRegistryMutex.Unlock()
 }
 
 // GetAPIRoutes returns the list of registered API routes.

@@ -126,6 +126,47 @@ The CROWler supports three types of plugins:
     result; // This will be the return value to the CROWler
     ```
 
+### API plugin allowlist
+
+API plugins register routes on the General API only when
+`api.plugins.enabled` is true and the plugin is authorized. Route registration
+is fail-closed: an omitted or empty `api.plugins.allow` list permits no API
+plugin routes. List eligible plugin names explicitly, or use the literal `"*"`
+to explicitly authorize all installed, otherwise eligible API plugins:
+
+```yaml
+api:
+  plugins:
+    enabled: true
+    timeout: 30
+    allow: ["*"]
+```
+
+`"*"` is an exact allowlist entry, not a glob or regular expression; for
+example `"plugin_*"` only matches a plugin literally named `plugin_*`.
+Whitespace around entries is trimmed and duplicate entries do not register a
+plugin twice. Disabled plugins remain disabled, and wildcard authorization does
+not bypass plugin loading or endpoint metadata validation, authentication,
+authorization, CIDR restrictions, HTTP method restrictions, rate limiting,
+execution timeouts or route-registration safeguards. Sensitive-looking endpoints
+registered by an authorized API plugin still pass through the normal API
+security middleware; unregistered sensitive paths remain HTTP 404.
+
+`allow` is the canonical configuration property. The deprecated `allowed`
+alias remains supported for existing deployments; if both are present,
+`allowed` takes precedence (including an explicitly empty list), the lists are
+never merged, and a configuration warning is logged.
+
+API plugin endpoints must be concrete exact paths starting with `/`; root or
+trailing-slash catch-all endpoints, invalid route patterns, endpoint collisions
+(including with built-in API routes) and explicit non-`api_plugin` plugin types
+are skipped with diagnostics rather than replacing routes or panicking at
+startup. On
+`SIGHUP`, the API router is rebuilt from the reloaded configuration and plugin
+registry, applying updated allowlists and newly loaded (or removed) API
+plugins. The live WebSocket hub is retained across reloads; changes to
+`api.websocket` settings require a process restart.
+
 ## The Engine and Event Plugin's API
 
 CROWler exposes a rich set of helper functions in the JS environment for both the engine's plugins and the event plugins to facilitate ETL tasks. All data is normalized to JSON, so plugins always work with JSON documents. Key helper functions include:
