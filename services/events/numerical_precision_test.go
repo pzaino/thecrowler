@@ -48,6 +48,9 @@ func TestEventDetailsDecodingPreservesNumericalPrecision(t *testing.T) {
 	longFraction := "1." + strings.Repeat("0", 20000)
 	longZeroFraction := "0." + strings.Repeat("0", 20000)
 	canceling := "1" + strings.Repeat("0", 20000) + "e-20000"
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractionalBoundary := "15" + strings.Repeat("0", 16382) + "e-16383"
+	overBoundary := "1" + strings.Repeat("0", 16384) + "e-16384"
 	body := fmt.Sprintf(`{
 		"event_type":"ordinary_event",
 		"event_severity":"info",
@@ -64,10 +67,14 @@ func TestEventDetailsDecodingPreservesNumericalPrecision(t *testing.T) {
 			"long_fraction":%s,
 			"long_zero_fraction":%s,
 			"canceling":%s,
+			"boundary":%s,
+			"negative_boundary":-%s,
+			"fractional_boundary":%s,
+			"boundary_over":%s,
 			"nested":{"id":9007199254740993,"list":[18119920003820392,"1234",true,null]},
 			"explicit":"00123"
 		}
-	}`, longFraction, longZeroFraction, canceling)
+	}`, longFraction, longZeroFraction, canceling, boundary, boundary, fractionalBoundary, overBoundary)
 	var event cdb.Event
 	err := decodeEventJSONBody(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/event/create", strings.NewReader(body)), &event)
 	if err != nil {
@@ -86,6 +93,7 @@ func TestEventDetailsDecodingPreservesNumericalPrecision(t *testing.T) {
 		"long_fraction":      longFraction,
 		"long_zero_fraction": longZeroFraction,
 		"canceling":          canceling,
+		"boundary_over":      overBoundary,
 		"explicit":           "00123",
 	} {
 		got, ok := details[key].(string)
@@ -93,8 +101,26 @@ func TestEventDetailsDecodingPreservesNumericalPrecision(t *testing.T) {
 			t.Fatalf("details[%q] = %T len=%d, want exact string len=%d", key, details[key], len(want), len(want))
 		}
 	}
-	if details["small"] != float64(42) || details["fraction"] != float64(0.1) {
-		t.Fatalf("ordinary numbers changed: small=%T(%v) fraction=%T(%v)", details["small"], details["small"], details["fraction"], details["fraction"])
+	if details["small"] != float64(42) || details["fraction"] != float64(0.1) ||
+		details["boundary"] != float64(1) || details["negative_boundary"] != float64(-1) ||
+		details["fractional_boundary"] != float64(1.5) {
+		t.Fatalf("safe numbers changed: small=%T(%v) fraction=%T(%v) boundary=%T(%v) negative=%T(%v) fractional=%T(%v)",
+			details["small"], details["small"], details["fraction"], details["fraction"],
+			details["boundary"], details["boundary"], details["negative_boundary"], details["negative_boundary"],
+			details["fractional_boundary"], details["fractional_boundary"])
+	}
+	encodedEvent, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal decoded event: %v", err)
+	}
+	var decodedEvent map[string]any
+	if err := json.Unmarshal(encodedEvent, &decodedEvent); err != nil {
+		t.Fatalf("ordinary decode marshaled event: %v", err)
+	}
+	encodedDetails := decodedEvent["details"].(map[string]any)
+	if encodedDetails["boundary"] != float64(1) || encodedDetails["negative_boundary"] != float64(-1) ||
+		encodedDetails["fractional_boundary"] != float64(1.5) || encodedDetails["boundary_over"] != overBoundary {
+		t.Fatalf("ordinary decoded event details = %#v", encodedDetails)
 	}
 	nested := details["nested"].(map[string]interface{})
 	if nested["id"] != "9007199254740993" {
@@ -110,15 +136,21 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 	handler := setupEventsFullSQLiteDB(t)
 	withEventsConfig(t, func(c *cfg.Config) { c.Events.Auth = cfg.AuthConfig{Enabled: false} })
 	longFraction := "1." + strings.Repeat("0", 20000)
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractionalBoundary := "15" + strings.Repeat("0", 16382) + "e-16383"
+	overBoundary := "1" + strings.Repeat("0", 16384) + "e-16384"
 	details := map[string]interface{}{
-		"large":         cmn.ConvertJSONToMap([]byte(`{"value":18119920003820392}`))["value"],
-		"negative":      "-18119920003820392",
-		"small":         float64(42),
-		"fraction":      float64(0.1),
-		"zero_huge":     "0e9999999999",
-		"long_fraction": longFraction,
-		"nested":        map[string]interface{}{"id": "9007199254740993", "list": []interface{}{"18119920003820392", "1234", true, nil}},
-		"explicit_text": "00123",
+		"large":               cmn.ConvertJSONToMap([]byte(`{"value":18119920003820392}`))["value"],
+		"negative":            "-18119920003820392",
+		"small":               float64(42),
+		"fraction":            float64(0.1),
+		"zero_huge":           "0e9999999999",
+		"long_fraction":       longFraction,
+		"boundary":            json.Number(boundary),
+		"fractional_boundary": json.Number(fractionalBoundary),
+		"boundary_over":       json.Number(overBoundary),
+		"nested":              map[string]interface{}{"id": "9007199254740993", "list": []interface{}{"18119920003820392", "1234", true, nil}},
+		"explicit_text":       "00123",
 	}
 	if details["large"] != "18119920003820392" {
 		t.Fatalf("test fixture large value = %#v", details["large"])
@@ -148,11 +180,16 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 	}
 	stored := decoded.(map[string]interface{})
 	if stored["large"] != "18119920003820392" || stored["negative"] != "-18119920003820392" ||
-		stored["zero_huge"] != "0e9999999999" || stored["long_fraction"] != longFraction {
+		stored["zero_huge"] != "0e9999999999" || stored["long_fraction"] != longFraction ||
+		stored["boundary_over"] != overBoundary {
 		t.Fatalf("stored event details lost precision: %#v", stored)
 	}
-	if stored["small"] != json.Number("42") || stored["fraction"] != json.Number("0.1") {
-		t.Fatalf("stored ordinary numbers = %#v %#v", stored["small"], stored["fraction"])
+	if stored["small"] != json.Number("42") || stored["fraction"] != json.Number("0.1") ||
+		stored["boundary"] != json.Number("1") || stored["fractional_boundary"] != json.Number("1.5") {
+		t.Fatalf("stored ordinary numbers = %#v %#v %#v %#v", stored["small"], stored["fraction"], stored["boundary"], stored["fractional_boundary"])
+	}
+	if strings.Contains(rawDetails, boundary) || strings.Contains(rawDetails, fractionalBoundary) {
+		t.Fatal("stored event details retained extreme original spelling")
 	}
 
 	loaded, err := cdb.GetEventBySHA256(&handler, eventID)
@@ -160,7 +197,9 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 		t.Fatalf("GetEventBySHA256 error: %v", err)
 	}
 	if loaded.Details["large"] != "18119920003820392" || loaded.Details["small"] != float64(42) ||
-		loaded.Details["zero_huge"] != "0e9999999999" || loaded.Details["long_fraction"] != longFraction {
+		loaded.Details["zero_huge"] != "0e9999999999" || loaded.Details["long_fraction"] != longFraction ||
+		loaded.Details["boundary"] != float64(1) || loaded.Details["fractional_boundary"] != float64(1.5) ||
+		loaded.Details["boundary_over"] != overBoundary {
 		t.Fatalf("loaded event details = %#v", loaded.Details)
 	}
 	if loaded.Details["nested"].(map[string]interface{})["id"] != "9007199254740993" {
@@ -185,8 +224,13 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 		t.Fatalf("decode scheduled event payload: %v", err)
 	}
 	if scheduledEvent.Details["large"] != "18119920003820392" || scheduledEvent.Details["small"] != float64(42) ||
-		scheduledEvent.Details["zero_huge"] != "0e9999999999" || scheduledEvent.Details["long_fraction"] != longFraction {
+		scheduledEvent.Details["zero_huge"] != "0e9999999999" || scheduledEvent.Details["long_fraction"] != longFraction ||
+		scheduledEvent.Details["boundary"] != float64(1) || scheduledEvent.Details["fractional_boundary"] != float64(1.5) ||
+		scheduledEvent.Details["boundary_over"] != overBoundary {
 		t.Fatalf("scheduled event details = %#v", scheduledEvent.Details)
+	}
+	if strings.Contains(schedulePayload, boundary) || strings.Contains(schedulePayload, fractionalBoundary) {
+		t.Fatal("scheduled event payload retained extreme original spelling")
 	}
 
 	// Update through the HTTP handler and query through status/list readback.
@@ -200,9 +244,12 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 			"small":42,
 			"zero_huge":0e9999999999,
 			"long_fraction":%s,
+			"boundary":%s,
+			"fractional_boundary":%s,
+			"boundary_over":%s,
 			"nested":{"id":9007199254740993,"list":["18119920003820392","1234",true,null]}
 		}
-	}`, eventID, longFraction)
+	}`, eventID, longFraction, boundary, fractionalBoundary, overBoundary)
 	rec := httptest.NewRecorder()
 	updateEventHandler(rec, eventsAuthorizedRequest(http.MethodPost, "/v1/event/update", updateBody, "application/json", eventsTestIdentity("1", "operator")))
 	if rec.Code != http.StatusOK {
@@ -218,7 +265,9 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 	}
 	updatedObject := updated.(map[string]interface{})
 	if updatedObject["large"] != "18119920003820392" || updatedObject["zero_huge"] != "0e9999999999" ||
-		updatedObject["long_fraction"] != longFraction || updatedObject["small"] != json.Number("42") {
+		updatedObject["long_fraction"] != longFraction || updatedObject["small"] != json.Number("42") ||
+		updatedObject["boundary"] != json.Number("1") || updatedObject["fractional_boundary"] != json.Number("1.5") ||
+		updatedObject["boundary_over"] != overBoundary {
 		t.Fatalf("updated stored details = %#v", updatedObject)
 	}
 
@@ -236,8 +285,13 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 	}
 	readDetails := readback[0].Details
 	if readDetails["large"] != "18119920003820392" || readDetails["small"] != float64(42) ||
-		readDetails["zero_huge"] != "0e9999999999" || readDetails["long_fraction"] != longFraction {
+		readDetails["zero_huge"] != "0e9999999999" || readDetails["long_fraction"] != longFraction ||
+		readDetails["boundary"] != float64(1) || readDetails["fractional_boundary"] != float64(1.5) ||
+		readDetails["boundary_over"] != overBoundary {
 		t.Fatalf("status readback details = %#v", readDetails)
+	}
+	if strings.Contains(statusRec.Body.String(), boundary) || strings.Contains(statusRec.Body.String(), fractionalBoundary) {
+		t.Fatal("status response retained extreme original spelling")
 	}
 	listRec := httptest.NewRecorder()
 	listEventsHandler(listRec, httptest.NewRequest(http.MethodGet, "/v1/event/list?limit=10", nil))
@@ -246,7 +300,12 @@ func TestEventPrecisionAcrossCreateScheduleUpdateAndReadback(t *testing.T) {
 	}
 	if !strings.Contains(listRec.Body.String(), `"large":"18119920003820392"`) ||
 		!strings.Contains(listRec.Body.String(), `"small":42`) ||
-		!strings.Contains(listRec.Body.String(), `"zero_huge":"0e9999999999"`) {
+		!strings.Contains(listRec.Body.String(), `"zero_huge":"0e9999999999"`) ||
+		!strings.Contains(listRec.Body.String(), `"boundary":1`) ||
+		!strings.Contains(listRec.Body.String(), `"fractional_boundary":1.5`) {
 		t.Fatalf("list response lost precision: %s", listRec.Body.String())
+	}
+	if strings.Contains(listRec.Body.String(), boundary) || strings.Contains(listRec.Body.String(), fractionalBoundary) {
+		t.Fatal("list response retained extreme original spelling")
 	}
 }

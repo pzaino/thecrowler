@@ -349,7 +349,7 @@ func toFloat32(v interface{}) (float32, bool) {
 	case int64:
 		return float32(n), true
 	case json.Number:
-		f, err := n.Float64()
+		f, err := cmn.JSONNumberFloat64(n)
 		return float32(f), err == nil
 	default:
 		return 0, false

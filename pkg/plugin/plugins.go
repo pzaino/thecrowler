@@ -1005,7 +1005,7 @@ func execEnginePlugin(parent context.Context, p *JSPlugin, timeout int, params m
 	if err := vm.Set("params", vmParams); err != nil {
 		return result, err
 	}
-	cmn.DebugMsg(cmn.DbgLvlDebug5, "Set params to the plugin `%s` VM successfully: %v", p.Name, vmParams)
+	cmn.DebugMsg(cmn.DbgLvlDebug5, "Set %d parameters for plugin %q VM successfully", len(params), p.Name)
 
 	// Normalize timeout (this is now a repetition of the earlier code, but we need to ensure that the timeout is valid for the VM execution)
 	//d := time.Duration(timeout) * time.Second

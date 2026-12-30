@@ -798,7 +798,13 @@ quoted large identifiers, nested arrays/objects, typed Go integers and
 `json.Number`, and invalid tokens. Every value converted to text must match the
 exact original token; ordinary representable numbers must remain JSON numbers.
 Integral acceptance must prove both exact binary64 equality and decimal
-serialization equivalence.
+serialization equivalence. Safe canceling-exponent boundary values (including
+negative and non-integral combinations) must remain JSON numbers through
+runtime/plugin and scraper/API/event paths and must be emitted in canonical wire
+spelling when their original integer coefficient exceeds the portable decoding
+window so ordinary JSON decoding produces the correct mathematical value;
+compatible long fraction and zero scale-boundary tokens must retain their
+original spelling.
 
 Integration and regression tests must cover complete `scraper.ExecuteRule`
 execution, structured array scalar string preservation, rule and rule-group
@@ -868,3 +874,33 @@ coverage for:
   `gosec`, and a local dynamic HTTP security assessment against disposable
   service instances. Record unavailable tools or environment constraints
   explicitly rather than treating skipped checks as passes.
+
+
+## Plugin parameter isolation and diagnostic logging tests (2.3.4)
+
+Plugin security regression tests must exercise the real scraping
+post-processing/plugin pipeline and cover:
+
+- **Collected-data isolation.** Assert that collected strings containing
+  apostrophes, double quotes, backslashes, `{{key}}` and `${ENV_VAR}`
+  references, nested objects, arrays, scalar/object/mixed-case XHR values and
+  collected fields named `plugin_name`, `parameters` and `json_data` remain
+  literal data inside `json_data` or the `xhr` slice and never trigger
+  automatic interpolation. Direct `scraperRuntimeAdapter.paramsWithPageInfo`
+  tests must pin map/slice encapsulation and case-insensitive XHR separation.
+- **Explicit interpolation compatibility.** Verify KVStore and environment
+  references, surrounding whitespace, missing references, apostrophe-bearing
+  KVStore keys, single-pass non-recursive resolution, ordinary strings, nested
+  JSON/XHR preservation and valid JSON-document plugin results through the
+  actual plugin pipeline. KVStore lookup/error compatibility for
+  apostrophe-bearing keys must be covered directly.
+- **Diagnostic log hardening.** Capture logs at debug levels including the
+  maximum supported level and verify that synthetic KVStore/environment
+  secrets, direct parameter values, complete `json_data`, `xhr`, source
+  metadata and nested strings are absent while useful counts and safely escaped
+  names remain. Verify newline, carriage return, tab and terminal control
+  characters cannot forge log records in modified plugin, custom-action,
+  rule-call and scraper-failure diagnostics, verify values delivered to plugins
+  remain unmodified, restore global debug/log state, and check debug-level
+  filtering. Existing JSON numerical precision tests must continue passing
+  unchanged.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -147,5 +148,94 @@ result = {
 	items, ok := response["items"].([]interface{})
 	if !ok || len(items) != 3 || items[0] != "1234" || items[1] != "true" || items[2] != "null" {
 		t.Fatalf("items = %#v", response["items"])
+	}
+}
+
+func TestCollectedDataAPIResponseSerializesExtremeSafeExponentTokensCanonically(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	installPaginationCaptureHandler(t, db, cdb.DBSQLiteStr)
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	over := "1" + strings.Repeat("0", 16384) + "e-16384"
+	rows := sqlmock.NewRows([]string{"source_id", "source_uid", "url", "collected_at", "scraped_data"}).
+		AddRow(uint64(11), "source-uid", "https://example.test/page", "2026-01-01T00:00:00Z",
+			[]byte(fmt.Sprintf(`{"boundary":%s,"negative":-%s,"fractional":%s,"over":%s,"ordinary":0.1}`,
+				boundary, boundary, fractional, over)))
+	expectCapturedQuery(mock, `(?s)WebObjects AS sd`, rows)
+	rec := httptest.NewRecorder()
+	webScrapedDataHandler(rec, httptest.NewRequest(http.MethodGet, "/v1/search/collected_data?q=precision", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, boundary) {
+		t.Fatal("collected-data response retained extreme original spelling")
+	}
+	var response map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("ordinary decode response: %v: %s", err, body)
+	}
+	items := response["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %d", len(items))
+	}
+	details := items[0].(map[string]any)["details"].(map[string]any)
+	if details["boundary"] != float64(1) || details["negative"] != float64(-1) ||
+		details["fractional"] != float64(1.5) || details["ordinary"] != float64(0.1) {
+		t.Fatalf("decoded details = %#v", details)
+	}
+	if details["over"] != over {
+		t.Fatalf("over-boundary details value = %T(len=%d), want exact string", details["over"], len(over))
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWebObjectAPIReadbackCanonicalizesExtremeSafeExponentToken(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	installPaginationCaptureHandler(t, db, cdb.DBSQLiteStr)
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	rows := sqlmock.NewRows([]string{
+		"source_uid", "object_link", "created_at", "last_updated_at", "object_type",
+		"object_hash", "object_content", "object_html", "details",
+	}).AddRow(
+		"source-uid", "db", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z", "application/json",
+		"hash-a", "body", `<pre>body</pre>`,
+		[]byte(`{"scraped_data":{"boundary":`+boundary+`,"legacy":18119920003820391}}`),
+	)
+	mock.ExpectQuery(`(?s)WebObjects AS wo`).WillReturnRows(rows)
+	rec := httptest.NewRecorder()
+	webObjectHandler(rec, httptest.NewRequest(http.MethodGet, "/v1/search/webobject?q=example.com", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, boundary) {
+		t.Fatal("webobject response retained extreme original spelling")
+	}
+	if !strings.Contains(body, `"boundary":1`) || !strings.Contains(body, `"legacy":18119920003820391`) {
+		t.Fatalf("webobject response changed expected tokens: %s", body)
+	}
+	var response map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("ordinary decode webobject response: %v: %s", err, body)
+	}
+	items := response["items"].([]any)
+	details := items[0].(map[string]any)["details"].(map[string]any)
+	scraped := details["scraped_data"].(map[string]any)
+	if scraped["boundary"] != float64(1) {
+		t.Fatalf("decoded boundary = %T(%v), want 1", scraped["boundary"], scraped["boundary"])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

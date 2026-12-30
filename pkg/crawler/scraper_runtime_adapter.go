@@ -323,7 +323,11 @@ func (a *scraperRuntimeAdapter) LookupConfiguration(_ context.Context, key strin
 }
 
 func (a *scraperRuntimeAdapter) ReportFailure(_ context.Context, failure scraper.Failure) {
-	cmn.DebugMsg(cmn.DbgLvlError, "scraper step failed rule=%s step=%d kind=%s name=%s err=%v", failure.RuleName, failure.Step, failure.Kind, failure.Name, failure.Err)
+	errText := ""
+	if failure.Err != nil {
+		errText = failure.Err.Error()
+	}
+	cmn.DebugMsg(cmn.DbgLvlError, "scraper step failed rule=%q step=%d kind=%q name=%q err=%q", failure.RuleName, failure.Step, failure.Kind, failure.Name, errText)
 }
 
 func (a *scraperRuntimeAdapter) currentCrowlerMeta() CrowlerMeta {

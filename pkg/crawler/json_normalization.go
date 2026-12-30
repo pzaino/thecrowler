@@ -64,6 +64,9 @@ func prepareJSONValue(v any) any {
 		if err != nil {
 			return value
 		}
+		if number, ok := normalized.(json.Number); ok {
+			return cmn.JSONNumberForEncoding(number)
+		}
 		return normalized
 	case json.RawMessage:
 		if decoded, ok := decodeJSONDocument(string(value)); ok {
@@ -132,6 +135,9 @@ func prepareReflectedJSONValue(value reflect.Value) any {
 		if number, ok := value.Interface().(json.Number); ok {
 			normalized, err := cmn.NormalizeJSONNumber(number)
 			if err == nil {
+				if encoded, ok := normalized.(json.Number); ok {
+					return cmn.JSONNumberForEncoding(encoded)
+				}
 				return normalized
 			}
 			return number

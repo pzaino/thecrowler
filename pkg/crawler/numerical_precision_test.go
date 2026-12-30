@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	vdi "github.com/pzaino/thecrowler/v2/pkg/vdi"
 )
@@ -304,4 +305,83 @@ func TestNormalizeJSONHandlesReflectedStructsAndPointers(t *testing.T) {
 			t.Fatalf("normalized reflected value missing %s: %s", want, text)
 		}
 	}
+}
+
+func TestNormalizeJSONSerializesExtremeSafeExponentTokensCanonically(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	over := "1" + strings.Repeat("0", 16384) + "e-16384"
+	compatibleFraction := "1." + strings.Repeat("0", 16383)
+	zeroBoundary := "0." + strings.Repeat("0", 16383)
+	input := map[string]any{
+		"boundary":            json.Number(boundary),
+		"negative":            json.Number("-" + boundary),
+		"fractional":          json.Number(fractional),
+		"over":                json.Number(over),
+		"compatible_fraction": json.Number(compatibleFraction),
+		"zero_boundary":       json.Number(zeroBoundary),
+		"ordinary":            json.Number("0.1"),
+	}
+	normalized, err := normalizeJSON(input)
+	require.NoError(t, err)
+	require.True(t, json.Valid(normalized))
+	text := string(normalized)
+	require.NotContains(t, text, boundary)
+	require.Contains(t, text, compatibleFraction)
+	require.Contains(t, text, zeroBoundary)
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(normalized, &decoded))
+	assert.Equal(t, float64(1), decoded["boundary"])
+	assert.Equal(t, float64(-1), decoded["negative"])
+	assert.Equal(t, 1.5, decoded["fractional"])
+	assert.Equal(t, 0.1, decoded["ordinary"])
+	assert.Equal(t, over, decoded["over"])
+
+	decodedWithNumbers, err := cmn.DecodeJSONStringUseNumber(text)
+	require.NoError(t, err)
+	object := decodedWithNumbers.(map[string]any)
+	if number, ok := object["compatible_fraction"].(json.Number); !ok || number.String() != compatibleFraction {
+		t.Fatalf("compatible fraction spelling changed: %T", object["compatible_fraction"])
+	}
+	if number, ok := object["zero_boundary"].(json.Number); !ok || number.String() != zeroBoundary {
+		t.Fatalf("zero boundary spelling changed: %T", object["zero_boundary"])
+	}
+	if number, ok := object["boundary"].(json.Number); !ok || number.String() != "1" {
+		t.Fatalf("boundary wire token = %T(%v), want json.Number(1)", object["boundary"], object["boundary"])
+	}
+
+	repeated, err := normalizeJSON(object)
+	require.NoError(t, err)
+	assert.Equal(t, text, string(repeated))
+}
+
+func TestDecodeBodyContentCanonicalizesExtremeSafeExponentToken(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	driver := vdi.WebDriver(&pageSourceDriver{html: ""})
+	body := `{"boundary":` + boundary + `,"negative":-` + boundary + `,"fractional":` + fractional + `,"ordinary":42}`
+	decoded, detected := decodeBodyContent(driver, body, false, "https://example.test/api/xhr")
+	require.Equal(t, JSONType, detected)
+	object, ok := decoded.(map[string]any)
+	require.True(t, ok)
+	for key, want := range map[string]string{
+		"boundary":   "1",
+		"negative":   "-1",
+		"fractional": "1.5",
+		"ordinary":   "42",
+	} {
+		number, ok := object[key].(json.Number)
+		require.True(t, ok, "%s type = %T", key, object[key])
+		require.Equal(t, want, number.String(), "%s token", key)
+	}
+	normalized, err := normalizeJSON(decoded)
+	require.NoError(t, err)
+	require.NotContains(t, string(normalized), boundary)
+	var ordinary map[string]any
+	require.NoError(t, json.Unmarshal(normalized, &ordinary))
+	assert.Equal(t, float64(1), ordinary["boundary"])
+	assert.Equal(t, float64(-1), ordinary["negative"])
+	assert.Equal(t, 1.5, ordinary["fractional"])
+	assert.Equal(t, float64(42), ordinary["ordinary"])
 }

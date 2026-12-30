@@ -136,7 +136,7 @@ func ApplyRule(
 
 	// Process rule post-processing steps if any are defined.
 	if len(rule.PostProcessing) > 0 {
-		data, err := json.Marshal(extractedData)
+		data, err := json.Marshal(cmn.PrepareJSONValueForEncoding(extractedData))
 		if err != nil {
 			return extractedData, &RuleError{RuleName: rule.RuleName, Err: errors.New("marshal extracted result")}
 		}
@@ -212,7 +212,7 @@ func appendExtracted(dst, values []interface{}, errs *[]error) []interface{} {
 				*errs = append(*errs, err)
 				continue
 			}
-			encoded, err := json.Marshal(normalized)
+			encoded, err := json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 			if err != nil {
 				*errs = append(*errs, err)
 				continue
@@ -282,7 +282,7 @@ func ApplyRulesGroup(ctx context.Context, runtime *Runtime, group *rs.RuleGroup,
 		}
 	}
 	if len(group.PostProcessing) > 0 {
-		data, marshalErr := json.Marshal(result)
+		data, marshalErr := json.Marshal(cmn.PrepareJSONValueForEncoding(result))
 		if marshalErr != nil {
 			return result, marshalErr
 		}
@@ -488,7 +488,7 @@ func runAgentStep(ctx context.Context, runtime Runtime, ruleName string, index i
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(normalized)
+	return json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 }
 
 func marshalRuntimeResult(value interface{}) ([]byte, error) {
@@ -510,7 +510,7 @@ func marshalRuntimeResult(value interface{}) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(normalized)
+		return json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 	}
 }
 
@@ -582,7 +582,7 @@ func buildHTTPTransformBody(details map[string]interface{}, data []byte) ([]byte
 	if secret, ok := details["api_secret"].(string); ok {
 		body["api_secret"] = secret
 	}
-	return json.Marshal(body)
+	return json.Marshal(cmn.PrepareJSONValueForEncoding(body))
 }
 
 func transformHTTP(ctx context.Context, client *http.Client, request HTTPTransformRequest) ([]byte, error) {

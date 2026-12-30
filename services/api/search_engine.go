@@ -359,7 +359,11 @@ func readWebObjectRows(result *search.QueryResult, scan func(*WebObjectRow, *[]b
 		if !json.Valid(details) {
 			return WebObjectResponse{}, fmt.Errorf("invalid WebObjects.details JSON for %q", row.ObjectLink)
 		}
-		row.Details = append(json.RawMessage(nil), details...)
+		canonical, err := cmn.CanonicalizeJSONDocumentForEncoding(details)
+		if err != nil {
+			return WebObjectResponse{}, fmt.Errorf("canonicalizing WebObjects.details JSON for %q: %w", row.ObjectLink, err)
+		}
+		row.Details = append(json.RawMessage(nil), canonical...)
 		response.Items = append(response.Items, row)
 	}
 	if err := result.Rows.Err(); err != nil {
@@ -410,6 +414,9 @@ func performScrapedDataSearch(ctx context.Context, query string, qType int, db *
 			object, ok := decoded.(map[string]interface{})
 			if !ok {
 				return ScrapedDataResponse{}, fmt.Errorf("collected-data details is not a JSON object")
+			}
+			if prepared, ok := cmn.PrepareJSONValueForEncoding(object).(map[string]interface{}); ok {
+				object = prepared
 			}
 			row.Details = object
 		}

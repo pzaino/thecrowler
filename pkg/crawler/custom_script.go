@@ -61,7 +61,7 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 	params["currentURL"] = ""
 	if ctx.wd != nil {
 		// Get the current URL
-		cmn.DebugMsg(cmn.DbgLvlDebug3, "Getting current URL for plugin `%s`", pluginName)
+		cmn.DebugMsg(cmn.DbgLvlDebug3, "Getting current URL for plugin %q", pluginName)
 		params["currentURL"], err = ctx.wd.CurrentURL()
 		if err != nil {
 			params["currentURL"] = ""
@@ -72,10 +72,14 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 	var metaData map[string]interface{}
 	if ctx != nil && ctx.source != nil && ctx.source.Config != nil {
 		if configMap, decodeErr := decodeJSONObject(*ctx.source.Config); decodeErr != nil {
-			cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin `%s`: %v", pluginName, decodeErr)
-		} else if configMap["meta_data"] != nil {
-			cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin `%s`: %v", pluginName, configMap["meta_data"])
-			metaData, _ = configMap["meta_data"].(map[string]interface{})
+			cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin %q: %q", pluginName, decodeErr.Error())
+		} else if rawMetaData := configMap["meta_data"]; rawMetaData != nil {
+			metaData, _ = rawMetaData.(map[string]interface{})
+			if metaData != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin %q: %d entries", pluginName, len(metaData))
+			} else {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin %q: supplied value is not an object", pluginName)
+			}
 		}
 	}
 	params["meta_data"] = scriptReadyJSONValue(metaData)
@@ -92,7 +96,7 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 			// transform parametersRaw to a map[string]interface{}
 			parametersMap := cmn.ConvertInfToMap(parametersRaw)
 			if parametersMap != nil {
-				cmn.DebugMsg(cmn.DbgLvlDebug4, "Processing parameters for plugin `%s`: %v", pluginName, step.Details["parameters"])
+				cmn.DebugMsg(cmn.DbgLvlDebug4, "Processing %d parameters for plugin %q", len(parametersMap), pluginName)
 				for k, v := range parametersMap {
 					// Check if v is a string first:
 					if str, ok := v.(string); ok {
@@ -106,13 +110,13 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 							v, _, err = cmn.KVStore.Get(key, ctx.GetContextID())
 							if err != nil {
 								if cmn.KVSErrorIsKeyNotFound(err) {
-									cmn.DebugMsg(cmn.DbgLvlDebug2, "Plugin `%s` required key not found in KVStore, did you create it? %v", pluginName, err)
+									cmn.DebugMsg(cmn.DbgLvlDebug2, "Plugin %q required key not found in KVStore, did you create it? %q", pluginName, err.Error())
 									v = ""
 								} else {
-									cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for plugin `%s`: %v", pluginName, err)
+									cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for plugin %q: %q", pluginName, err.Error())
 								}
 							} else {
-								cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from KVStore for plugin `%s` and key '%s': %v", pluginName, k, v)
+								cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved KVStore reference for plugin %q, parameter %q", pluginName, k)
 							}
 						} else if strings.HasPrefix(str, "${") && strings.HasSuffix(str, "}") {
 							// We need to interpolate the value (it's an ENV variable)
@@ -121,9 +125,9 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 							// Get the value of the ENV variable
 							v = os.Getenv(key)
 							if v == "" {
-								cmn.DebugMsg(cmn.DbgLvlError, "ENV variable for plugin `%s` '%s' not found", pluginName, key)
+								cmn.DebugMsg(cmn.DbgLvlError, "ENV variable for plugin %q key %q not found", pluginName, key)
 							} else {
-								cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from ENV for plugin `%s` and key '%s': %v", pluginName, k, v)
+								cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved environment variable reference for plugin %q, parameter %q", pluginName, k)
 							}
 						}
 					}
@@ -152,7 +156,7 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 		if normalizeErr != nil {
 			return fmt.Errorf("marshalling plugin `%s` output to JSON: %v", pluginName, normalizeErr)
 		}
-		jsonResult, err := json.Marshal(normalized)
+		jsonResult, err := json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 		if err != nil {
 			return fmt.Errorf("marshalling plugin `%s` output to JSON: %v", pluginName, err)
 		}

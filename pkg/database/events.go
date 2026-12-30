@@ -266,7 +266,12 @@ func ScheduleEvent(db *Handler, e Event, scheduleTime string, recurrence string)
 		return schedTime, fmt.Errorf("normalizing event details for scheduler: %w", err)
 	}
 	if detailsMap, ok := normalizedDetails.(map[string]interface{}); ok {
-		e.Details = detailsMap
+		prepared, _ := cmn.PrepareJSONValueForEncoding(detailsMap).(map[string]interface{})
+		if prepared != nil {
+			e.Details = prepared
+		} else {
+			e.Details = detailsMap
+		}
 	}
 
 	// Generate a unique identifier for the event
