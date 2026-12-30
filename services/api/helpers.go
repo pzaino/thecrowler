@@ -170,7 +170,7 @@ func handleErrorAndRespond(w http.ResponseWriter, err error, results interface{}
 	}
 
 	// Encode the response as JSON (always include a body)
-	if err := json.NewEncoder(w).Encode(response); err != nil {
+	if err := json.NewEncoder(w).Encode(cmn.PrepareJSONValueForEncoding(response)); err != nil {
 		// Log the error and send a fallback error response
 		cmn.DebugMsg(cmn.DbgLvlDebug3, "Error encoding JSON response: %v", err)
 		cmn.DebugMsg(cmn.DbgLvlDebug4, "Original Results: %s", mailconfig.RedactString(fmt.Sprintf("%+v", results)))

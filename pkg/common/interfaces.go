@@ -141,7 +141,7 @@ func ConvertMapToJSON(input map[string]interface{}) []byte {
 		DebugMsg(DbgLvlError, fmt.Sprintf("Error normalizing map to JSON: %s", err.Error()))
 		normalized = input
 	}
-	output, err := json.Marshal(normalized)
+	output, err := json.Marshal(PrepareJSONValueForEncoding(normalized))
 	if err != nil {
 		DebugMsg(DbgLvlError, fmt.Sprintf("Error converting map to JSON: %s", err.Error()))
 	}

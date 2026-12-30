@@ -498,7 +498,7 @@ func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string
 		if normalizeErr != nil {
 			return fmt.Errorf("error marshalling plugin '%s' output to JSON: %v", pluginName, normalizeErr)
 		}
-		jsonResult, err := json.Marshal(normalized)
+		jsonResult, err := json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 		if err != nil {
 			return fmt.Errorf("error marshalling plugin '%s' output to JSON: %v", pluginName, err)
 		}

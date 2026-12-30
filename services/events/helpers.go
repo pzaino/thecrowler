@@ -77,7 +77,7 @@ func handleErrorAndRespond(w http.ResponseWriter, err error, results interface{}
 		return
 	}
 	w.WriteHeader(successCode)
-	if encErr := json.NewEncoder(w).Encode(results); encErr != nil {
+	if encErr := json.NewEncoder(w).Encode(cmn.PrepareJSONValueForEncoding(results)); encErr != nil {
 		cmn.DebugMsg(cmn.DbgLvlDebug3, "Error encoding JSON response: %v", encErr)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 	}

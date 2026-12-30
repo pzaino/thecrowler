@@ -38,6 +38,8 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 	longFraction := "1." + strings.Repeat("0", 20000)
 	longZeroFraction := "0." + strings.Repeat("0", 20000)
 	canceling := "1" + strings.Repeat("0", 20000) + "e-20000"
+	cancelingBoundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	cancelingBoundaryOver := "1" + strings.Repeat("0", 16384) + "e-16384"
 	scaleBoundary := "0." + strings.Repeat("0", 16383)
 	pageInfo := &PageInfo{
 		BodyText: "pg precision fixture " + unique,
@@ -53,6 +55,8 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 			"long_fraction":      json.Number(longFraction),
 			"long_zero_fraction": json.Number(longZeroFraction),
 			"canceling":          json.Number(canceling),
+			"canceling_boundary": json.Number(cancelingBoundary),
+			"boundary_over":      json.Number(cancelingBoundaryOver),
 			"scale_boundary":     json.Number(scaleBoundary),
 			"pg_nested":          []any{json.Number("0e9999999999"), json.Number("0e-20000"), json.Number("42")},
 			"nested":             []any{json.Number("9007199254740993"), map[string]any{"ok": true}, []any{}},
@@ -102,6 +106,9 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 	if len(storedText) < len(scaleBoundary) {
 		t.Fatalf("stored PostgreSQL JSONB unexpectedly short: %d bytes", len(storedText))
 	}
+	if strings.Contains(storedText, cancelingBoundary) {
+		t.Fatal("stored PostgreSQL JSONB retained extreme canceling spelling")
+	}
 	if strings.ContainsRune(storedText, '\x00') {
 		t.Fatalf("stored PostgreSQL JSONB contains NUL: %q", storedText)
 	}
@@ -124,11 +131,15 @@ func TestPostgresWebObjectNumericalPrecisionPersistenceAndIndexing(t *testing.T)
 		"long_fraction":      longFraction,
 		"long_zero_fraction": longZeroFraction,
 		"canceling":          canceling,
+		"boundary_over":      cancelingBoundaryOver,
 	} {
 		got, ok := scraped[key].(string)
 		if !ok || got != want {
 			t.Fatalf("PostgreSQL readback %s = %T(len=%d), want exact string len=%d", key, scraped[key], len(got), len(want))
 		}
+	}
+	if number, ok := scraped["canceling_boundary"].(json.Number); !ok || number.String() != "1" {
+		t.Fatalf("PostgreSQL canceling boundary readback = %T(%v), want numeric 1", scraped["canceling_boundary"], scraped["canceling_boundary"])
 	}
 	scaleNumber, ok := scraped["scale_boundary"].(json.Number)
 	if !ok || scaleNumber.String() != scaleBoundary {

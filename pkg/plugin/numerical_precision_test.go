@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
@@ -337,5 +338,85 @@ params.crowler_meta.extra = "value";
 	labels, ok := synced["object_type"].([]string)
 	if !ok || len(labels) != 1 || labels[0] != "product" {
 		t.Fatalf("crowler_meta object_type = %T(%v)", synced["object_type"], synced["object_type"])
+	}
+}
+
+func TestEnginePluginRuntimeConvertsExtremeSafeExponentTokens(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	tenth := "1" + strings.Repeat("0", 16382) + "e-16383"
+	over := "1" + strings.Repeat("0", 16384) + "e-16384"
+
+	plugin := NewJSPlugin(`// name: precision_extreme_exponent
+// type: engine_plugin
+result = {
+	boundary: params.boundary,
+	boundary_type: typeof params.boundary,
+	negative: params.negative,
+	fractional: params.fractional,
+	fractional_type: typeof params.fractional,
+	tenth: params.tenth,
+	nested: params.nested[0],
+	unsafe: params.unsafe,
+	unsafe_type: typeof params.unsafe,
+	over: params.over
+};
+`)
+	result, err := plugin.ExecuteContext(context.Background(), nil, nil, 5, map[string]interface{}{
+		"boundary":   json.Number(boundary),
+		"negative":   json.Number("-" + boundary),
+		"fractional": json.Number(fractional),
+		"tenth":      json.Number(tenth),
+		"nested":     []interface{}{json.Number(boundary)},
+		"unsafe":     json.Number("18119920003820391"),
+		"over":       json.Number(over),
+	})
+	if err != nil {
+		t.Fatalf("ExecuteContext error: %v", err)
+	}
+	for key, want := range map[string]interface{}{
+		"boundary":        float64(1),
+		"boundary_type":   "number",
+		"negative":        float64(-1),
+		"fractional":      float64(1.5),
+		"fractional_type": "number",
+		"tenth":           float64(0.1),
+		"nested":          float64(1),
+		"unsafe":          "18119920003820391",
+		"unsafe_type":     "string",
+		"over":            over,
+	} {
+		if got := result[key]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("result[%q] = %T(%v), want %T(%v)", key, got, got, want, want)
+		}
+	}
+}
+
+func TestEnginePluginFetchJSONConvertsExtremeSafeExponentTokens(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"boundary":%s,"fractional":%s,"ordinary":42}`, boundary, fractional)
+	}))
+	defer server.Close()
+
+	plugin := NewJSPlugin(fmt.Sprintf(`// name: precision_extreme_fetch
+// type: engine_plugin
+var data = fetch(%q).json();
+result = {
+	boundary: data.boundary,
+	boundary_type: typeof data.boundary,
+	fractional: data.fractional,
+	ordinary: data.ordinary
+};
+`, server.URL))
+	result, err := plugin.ExecuteContext(context.Background(), nil, nil, 5, map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("ExecuteContext error: %v", err)
+	}
+	if result["boundary"] != float64(1) || result["boundary_type"] != "number" ||
+		result["fractional"] != float64(1.5) || result["ordinary"] != float64(42) {
+		t.Fatalf("fetch extreme exponent result = %#v", result)
 	}
 }

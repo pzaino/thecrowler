@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 const (
@@ -848,7 +850,7 @@ func numericValue(value interface{}) (float64, bool) {
 	case int:
 		return float64(typed), true
 	case json.Number:
-		f, err := typed.Float64()
+		f, err := cmn.JSONNumberFloat64(typed)
 		return f, err == nil
 	default:
 		return 0, false

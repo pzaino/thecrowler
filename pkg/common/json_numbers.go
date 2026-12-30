@@ -40,6 +40,10 @@ import (
 //
 //   - A number that is exactly representable as an IEEE-754 binary64 value is
 //     kept as a JSON number. The original token is retained via json.Number.
+//     A narrow serialization exception canonicalizes extreme but safe
+//     exponent-canceling spellings whose very long integer coefficient exceeds
+//     ordinary JSON decoders' reliable digit window, so consumers do not
+//     truncate them to a different value.
 //   - An integral value must satisfy both exact binary64 integer equality (the
 //     decimal integer is compared against the exact rational value of the
 //     parsed float64) and decimal serialization equivalence:
@@ -79,6 +83,15 @@ const (
 	// maxFloat64IntegralDigits is the maximum number of decimal digits in
 	// the largest finite binary64 value (1.7976931348623157e308).
 	maxFloat64IntegralDigits = 309
+	// maxFloat64DecimalDigits is the maximum number of significant decimal
+	// digits in a shortest round-trip binary64 representation.
+	maxFloat64DecimalDigits = 17
+	// maxPortableJSONIntegerDigits is the number of original integer
+	// coefficient digits that ordinary JSON decoders using Go's legacy
+	// decimal conversion buffer (800 digits) can decode reliably. Larger
+	// integer coefficients with a compensating exponent are emitted in their
+	// bounded canonical spelling when serialized.
+	maxPortableJSONIntegerDigits = 800
 	// PostgreSQL JSONB numeric input limits. PostgreSQL stores JSON numbers as
 	// numeric values that support at most 131072 digits before the decimal point
 	// and 16383 digits after it. The parser also rejects zero-token exponents
@@ -94,75 +107,261 @@ type canonicalJSONNumber struct {
 	zero              bool
 	digits            string // canonical coefficient without leading/trailing zeroes
 	exp10             int64  // saturated base-10 exponent applied to digits
+	rawIntegerDigits  int    // original integer coefficient digit count
 	rawFracDigits     int    // original fraction digit count (before canonicalization)
 	rawExponent       int64  // original signed exponent (saturated at maxJSONExponentMagnitude)
 	exponentSaturated bool   // original exponent magnitude exceeded maxJSONExponentMagnitude
 }
 
+type analyzedJSONNumber struct {
+	safe      bool
+	value     float64
+	wireToken string
+}
+
 // NormalizeJSONNumber applies the numerical compatibility policy to a decoded
-// json.Number. Safe values are returned as json.Number preserving the original
-// token; unsafe values are returned as their original token string.
+// json.Number. Safe values are returned as json.Number; compatible tokens keep
+// their original spelling while extreme safe tokens use the canonical wire
+// spelling so ordinary JSON marshaling of the normalized value is portable.
+// Unsafe values are returned as their exact original token string.
 func NormalizeJSONNumber(number json.Number) (any, error) {
-	return NormalizeJSONNumberToken(number.String())
+	analyzed, err := analyzeJSONNumberToken(number.String())
+	if err != nil {
+		return nil, err
+	}
+	if !analyzed.safe {
+		return number.String(), nil
+	}
+	return json.Number(analyzed.wireToken), nil
 }
 
 // NormalizeJSONNumberToken validates a JSON number token and either returns
 // json.Number(token) when it is exactly safe for binary64 consumers or the
 // exact token string when converting it to a binary64 number would lose
 // information. Invalid JSON number syntax is rejected with an error.
+//
+// This token-level classifier retains the original spelling of safe tokens.
+// NormalizeJSONNumber, NormalizeJSONValue and DecodeJSONUseNumber apply the
+// narrow canonical spelling exception for extreme exponent-canceling
+// representations that ordinary JSON decoders can truncate, and
+// JSONNumberForEncoding (or PrepareJSONValueForEncoding) applies the same
+// exception at serialization boundaries.
 func NormalizeJSONNumberToken(token string) (any, error) {
-	canonical, err := parseCanonicalJSONNumber(token)
+	analyzed, err := analyzeJSONNumberToken(token)
 	if err != nil {
 		return nil, err
 	}
-	if !canonical.postgresNumericCompatible() {
-		return token, nil
-	}
-	if canonical.zero {
-		return json.Number(token), nil
-	}
-
-	if canonical.exp10 >= 0 {
-		if !canonicalIntegralFitsFloat64(canonical) {
-			return token, nil
-		}
-		integer, err := canonical.toBigInt()
-		if err != nil {
-			return token, nil
-		}
-		value, err := strconv.ParseFloat(token, 64)
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value == 0 {
-			return token, nil
-		}
-		if math.Trunc(value) != value {
-			return token, nil
-		}
-		exact := new(big.Rat).SetFloat64(value)
-
-		if exact == nil ||
-			!exact.IsInt() ||
-			exact.Num().Cmp(integer) != 0 ||
-			strconv.FormatFloat(value, 'f', -1, 64) != integer.String() {
-			return token, nil
-		}
-
-		return json.Number(token), nil
-	}
-
-	// Non-integral decimal value: require decimal round-trip equivalence.
-	value, err := strconv.ParseFloat(token, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value == 0 {
-		return token, nil
-	}
-	shortest := strconv.FormatFloat(value, 'g', -1, 64)
-	other, err := parseCanonicalJSONNumber(shortest)
-	if err != nil {
-		return token, nil
-	}
-	if canonical.equal(other) {
+	if analyzed.safe {
 		return json.Number(token), nil
 	}
 	return token, nil
+}
+
+// JSONNumberForEncoding returns the json.Number spelling to emit in a JSON
+// document. Safe numbers retain their original token unless the original
+// integer coefficient exceeds the portable decoding bound, in which case the
+// bounded canonical decimal spelling is used so ordinary JSON consumers decode
+// the same mathematical value. Unsafe and invalid numbers are returned
+// unchanged.
+func JSONNumberForEncoding(number json.Number) json.Number {
+	analyzed, err := analyzeJSONNumberToken(number.String())
+	if err != nil || !analyzed.safe {
+		return number
+	}
+	return json.Number(analyzed.wireToken)
+}
+
+// PrepareJSONValueForEncoding recursively applies JSONNumberForEncoding to
+// JSON-like containers without changing other Go types or values. Containers
+// are copied only when at least one nested number changes spelling.
+func PrepareJSONValueForEncoding(value any) any {
+	prepared, _ := prepareJSONValueForEncoding(value)
+	return prepared
+}
+
+func prepareJSONValueForEncoding(value any) (any, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		wire := JSONNumberForEncoding(typed)
+		return wire, wire != typed
+	case map[string]any:
+		if typed == nil {
+			return typed, false
+		}
+		var prepared map[string]any
+		for key, item := range typed {
+			clean, changed := prepareJSONValueForEncoding(item)
+			if !changed {
+				continue
+			}
+			if prepared == nil {
+				prepared = make(map[string]any, len(typed))
+				for existingKey, existingItem := range typed {
+					prepared[existingKey] = existingItem
+				}
+			}
+			prepared[key] = clean
+		}
+		if prepared == nil {
+			return typed, false
+		}
+		return prepared, true
+	case []any:
+		if typed == nil {
+			return typed, false
+		}
+		var prepared []any
+		for index, item := range typed {
+			clean, changed := prepareJSONValueForEncoding(item)
+			if !changed {
+				continue
+			}
+			if prepared == nil {
+				prepared = make([]any, len(typed))
+				copy(prepared, typed)
+			}
+			prepared[index] = clean
+		}
+		if prepared == nil {
+			return typed, false
+		}
+		return prepared, true
+	case []map[string]any:
+		if typed == nil {
+			return typed, false
+		}
+		var prepared []map[string]any
+		for index, item := range typed {
+			clean, changed := prepareJSONValueForEncoding(item)
+			if !changed {
+				continue
+			}
+			if prepared == nil {
+				prepared = make([]map[string]any, len(typed))
+				copy(prepared, typed)
+			}
+			prepared[index] = clean.(map[string]any)
+		}
+		if prepared == nil {
+			return typed, false
+		}
+		return prepared, true
+	default:
+		return value, false
+	}
+}
+
+// JSONNumberFloat64 converts a JSON number to float64 through the shared
+// numerical compatibility policy using its bounded canonical representation.
+// It returns an error for invalid, unsafe or non-representable tokens instead
+// of reparsing the original token with a potentially lossy conversion.
+func JSONNumberFloat64(number json.Number) (float64, error) {
+	analyzed, err := analyzeJSONNumberToken(number.String())
+	if err != nil {
+		return 0, err
+	}
+	if !analyzed.safe {
+		return 0, fmt.Errorf("JSON number %q is not safely representable as float64", number.String())
+	}
+	return analyzed.value, nil
+}
+
+func analyzeJSONNumberToken(token string) (analyzedJSONNumber, error) {
+	canonical, err := parseCanonicalJSONNumber(token)
+	if err != nil {
+		return analyzedJSONNumber{}, err
+	}
+	if !canonical.postgresNumericCompatible() {
+		return analyzedJSONNumber{wireToken: token}, nil
+	}
+	if canonical.zero {
+		value := 0.0
+		if canonical.negative {
+			value = math.Copysign(0, -1)
+		}
+		return analyzedJSONNumber{safe: true, value: value, wireToken: token}, nil
+	}
+	if canonical.exp10 >= 0 {
+		value, integer, ok := canonical.exactIntegralFloat64()
+		if !ok {
+			return analyzedJSONNumber{wireToken: token}, nil
+		}
+		wireToken := token
+		if canonical.requiresPortableCanonicalSpelling() {
+			wireToken = integer.String()
+		}
+		return analyzedJSONNumber{safe: true, value: value, wireToken: wireToken}, nil
+	}
+
+	value, shortest, ok := canonical.exactFractionalFloat64()
+	if !ok {
+		return analyzedJSONNumber{wireToken: token}, nil
+	}
+	wireToken := token
+	if canonical.requiresPortableCanonicalSpelling() {
+		wireToken = shortest
+	}
+	return analyzedJSONNumber{safe: true, value: value, wireToken: wireToken}, nil
+}
+
+func (n canonicalJSONNumber) requiresPortableCanonicalSpelling() bool {
+	return n.rawIntegerDigits > maxPortableJSONIntegerDigits
+}
+
+func (n canonicalJSONNumber) exactIntegralFloat64() (float64, *big.Int, bool) {
+	if !canonicalIntegralFitsFloat64(n) {
+		return 0, nil, false
+	}
+	integer, err := n.toBigInt()
+	if err != nil {
+		return 0, nil, false
+	}
+	// Convert the bounded canonical big.Int (at most 309 digits) directly to
+	// float64, never reparsing the potentially huge original token spelling.
+	value, _ := integer.Float64()
+	if math.IsNaN(value) || math.IsInf(value, 0) || value == 0 {
+		return 0, nil, false
+	}
+	if math.Trunc(value) != value {
+		return 0, nil, false
+	}
+	exact := new(big.Rat).SetFloat64(value)
+	if exact == nil ||
+		!exact.IsInt() ||
+		exact.Num().Cmp(integer) != 0 ||
+		strconv.FormatFloat(value, 'f', -1, 64) != integer.String() {
+		return 0, nil, false
+	}
+	return value, integer, true
+}
+
+func (n canonicalJSONNumber) exactFractionalFloat64() (float64, string, bool) {
+	if len(n.digits) > maxFloat64DecimalDigits {
+		return 0, "", false
+	}
+	// Parse a short scientific form built from the bounded canonical digits
+	// and exponent rather than the potentially huge original token.
+	value, err := strconv.ParseFloat(n.canonicalScientificToken(), 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value == 0 {
+		return 0, "", false
+	}
+	shortest := strconv.FormatFloat(value, 'g', -1, 64)
+	other, err := parseCanonicalJSONNumber(shortest)
+	if err != nil || !n.equal(other) {
+		return 0, "", false
+	}
+	return value, shortest, true
+}
+
+func (n canonicalJSONNumber) canonicalScientificToken() string {
+	var builder strings.Builder
+	if n.negative {
+		builder.WriteByte('-')
+	}
+	builder.WriteString(n.digits)
+	builder.WriteByte('e')
+	builder.WriteString(strconv.FormatInt(n.exp10, 10))
+	return builder.String()
 }
 
 // postgresNumericCompatible reports whether the original numeric token can be
@@ -302,6 +501,7 @@ func parseCanonicalJSONNumber(token string) (canonicalJSONNumber, error) {
 		return canonicalJSONNumber{
 			negative:          negative,
 			zero:              true,
+			rawIntegerDigits:  len(intDigits),
 			rawFracDigits:     rawFracDigits,
 			rawExponent:       exponent,
 			exponentSaturated: exponentSaturated,
@@ -314,6 +514,7 @@ func parseCanonicalJSONNumber(token string) (canonicalJSONNumber, error) {
 		negative:          negative,
 		digits:            trimmedTrailing,
 		exp10:             exp10,
+		rawIntegerDigits:  len(intDigits),
 		rawFracDigits:     rawFracDigits,
 		rawExponent:       exponent,
 		exponentSaturated: exponentSaturated,
@@ -589,7 +790,7 @@ func NormalizeJSONDocument(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(decoded)
+	return json.Marshal(PrepareJSONValueForEncoding(decoded))
 }
 
 // NormalizeJSONDocumentString is NormalizeJSONDocument for string input.
@@ -601,6 +802,32 @@ func NormalizeJSONDocumentString(data string) (string, error) {
 	return string(normalized), nil
 }
 
+// CanonicalizeJSONDocumentForEncoding applies the narrow JSON wire spelling
+// exception to safe extreme json.Number tokens in a JSON document without
+// changing other tokens or converting unsafe numbers to strings. It is used at
+// raw JSON readback boundaries where historical stored tokens must otherwise be
+// preserved.
+func CanonicalizeJSONDocumentForEncoding(data []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("multiple JSON values")
+		}
+		return nil, err
+	}
+	prepared, changed := prepareJSONValueForEncoding(decoded)
+	if !changed {
+		return data, nil
+	}
+	return json.Marshal(prepared)
+}
+
 // NormalizeJSONBytes is an alias for NormalizeJSONDocument.
 func NormalizeJSONBytes(data []byte) ([]byte, error) {
 	return NormalizeJSONDocument(data)
@@ -609,7 +836,7 @@ func NormalizeJSONBytes(data []byte) ([]byte, error) {
 func legacyJSONMapValue(value any) any {
 	switch typed := value.(type) {
 	case json.Number:
-		number, err := strconv.ParseFloat(typed.String(), 64)
+		number, err := JSONNumberFloat64(typed)
 		if err != nil {
 			return typed.String()
 		}

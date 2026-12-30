@@ -798,7 +798,13 @@ quoted large identifiers, nested arrays/objects, typed Go integers and
 `json.Number`, and invalid tokens. Every value converted to text must match the
 exact original token; ordinary representable numbers must remain JSON numbers.
 Integral acceptance must prove both exact binary64 equality and decimal
-serialization equivalence.
+serialization equivalence. Safe canceling-exponent boundary values (including
+negative and non-integral combinations) must remain JSON numbers through
+runtime/plugin and scraper/API/event paths and must be emitted in canonical wire
+spelling when their original integer coefficient exceeds the portable decoding
+window so ordinary JSON decoding produces the correct mathematical value;
+compatible long fraction and zero scale-boundary tokens must retain their
+original spelling.
 
 Integration and regression tests must cover complete `scraper.ExecuteRule`
 execution, structured array scalar string preservation, rule and rule-group

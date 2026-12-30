@@ -3,6 +3,7 @@ package scraper
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -404,5 +405,80 @@ func TestExecuteRuleLegacyJSONInStringStillExpands(t *testing.T) {
 		if !strings.Contains(document, want) {
 			t.Fatalf("legacy JSON-in-string expansion regressed missing %s: %s", want, document)
 		}
+	}
+}
+
+func TestExecuteRuleSerializesExtremeSafeExponentTokensCanonically(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	over := "1" + strings.Repeat("0", 16384) + "e-16384"
+	payload := fmt.Sprintf(`{"boundary":%s,"negative":-%s,"fractional":%s,"over":%s,"ordinary":0.1}`,
+		boundary, boundary, fractional, over)
+	driver := vdi.WebDriver(&precisionPageDriver{
+		source: `<html><body><div id="payload">` + payload + `</div></body></html>`,
+	})
+	rule := &rs.ScrapingRule{
+		RuleName: "extreme exponent precision",
+		Elements: []rs.Element{
+			{Key: "payload", Selectors: []rs.Selector{{SelectorType: "css", Selector: "#payload", Extract: rs.ItemToExtract{Type: "text"}}}},
+		},
+	}
+	fragment, err := ExecuteRule(context.Background(), NoopRuntime(), rule, &driver)
+	if err != nil {
+		t.Fatalf("ExecuteRule error: %v", err)
+	}
+	document := "{" + fragment + "}"
+	if strings.Contains(document, boundary) {
+		t.Fatalf("ExecuteRule emitted extreme original spelling: %s", document)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(document), &decoded); err != nil {
+		t.Fatalf("ordinary decode ExecuteRule output: %v: %s", err, document)
+	}
+	payloadDecoded, ok := decoded["payload"].(map[string]any)
+	if !ok {
+		t.Fatalf("decoded payload = %T(%v)", decoded["payload"], decoded["payload"])
+	}
+	if payloadDecoded["boundary"] != float64(1) || payloadDecoded["negative"] != float64(-1) ||
+		payloadDecoded["fractional"] != float64(1.5) || payloadDecoded["ordinary"] != float64(0.1) {
+		t.Fatalf("decoded extreme exponent values = %#v", payloadDecoded)
+	}
+	if payloadDecoded["over"] != over {
+		t.Fatalf("over-boundary value = %T(len=%d), want exact string", payloadDecoded["over"], len(over))
+	}
+}
+
+func TestPostProcessingHTTPTransformSerializesExtremeSafeExponentTokenCanonically(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	driver := vdi.WebDriver(&precisionPageDriver{source: `<html><body><p>alpha</p></body></html>`})
+	runtime := &Runtime{HTTP: staticHTTPTransform{body: []byte(`{"boundary":` + boundary + `,"ordinary":42}`)}}
+	rule := &rs.ScrapingRule{
+		RuleName: "http extreme exponent precision",
+		Elements: []rs.Element{{
+			Key:       "text",
+			Selectors: []rs.Selector{{SelectorType: "css", Selector: "p", Extract: rs.ItemToExtract{Type: "text"}}},
+		}},
+		PostProcessing: []rs.PostProcessingStep{{
+			Type: "external_api",
+			Details: map[string]interface{}{
+				"api_url": "https://example.invalid/transform",
+				"timeout": 1,
+			},
+		}},
+	}
+	fragment, err := ExecuteRule(context.Background(), runtime, rule, &driver)
+	if err != nil {
+		t.Fatalf("ExecuteRule error: %v", err)
+	}
+	document := "{" + fragment + "}"
+	if strings.Contains(document, boundary) {
+		t.Fatalf("post-processing emitted extreme original spelling")
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(document), &decoded); err != nil {
+		t.Fatalf("ordinary decode post-processing output: %v: %s", err, document)
+	}
+	if decoded["boundary"] != float64(1) || decoded["ordinary"] != float64(42) {
+		t.Fatalf("decoded post-processing values = %#v", decoded)
 	}
 }

@@ -78,7 +78,7 @@ func ExecuteRule(ctx context.Context, runtime *Runtime, rule *rs.ScrapingRule, w
 		processed = processExtractedData(extracted)
 	}
 	cleaned := cleanJSONDocument(processed)
-	jsonData, err := json.Marshal(cleaned)
+	jsonData, err := json.Marshal(cmn.PrepareJSONValueForEncoding(cleaned))
 	if err != nil {
 		errs = append(errs, fmt.Errorf("marshalling JSON: '%v', for JSON: %v", err, cleaned))
 	}

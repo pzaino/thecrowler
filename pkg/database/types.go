@@ -231,7 +231,7 @@ func decodeEventDetailsJSON(raw json.RawMessage) (map[string]interface{}, error)
 func normalizeEventDetailsForConsumers(value interface{}) interface{} {
 	switch typed := value.(type) {
 	case json.Number:
-		if parsed, err := typed.Float64(); err == nil {
+		if parsed, err := cmn.JSONNumberFloat64(typed); err == nil {
 			return parsed
 		}
 		return typed.String()

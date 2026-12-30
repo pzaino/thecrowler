@@ -75,17 +75,11 @@ func runtimeScalarValue(value any) any {
 	case bool:
 		return typed
 	case json.Number:
-		normalized, err := NormalizeJSONNumber(typed)
-		if err != nil {
+		analyzed, err := analyzeJSONNumberToken(typed.String())
+		if err != nil || !analyzed.safe {
 			return typed.String()
 		}
-		if text, ok := normalized.(json.Number); ok {
-			if parsed, parseErr := text.Float64(); parseErr == nil {
-				return parsed
-			}
-			return text.String()
-		}
-		return normalized
+		return analyzed.value
 	case int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64, uintptr,
 		float32, float64:

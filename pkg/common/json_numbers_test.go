@@ -433,3 +433,259 @@ func TestNormalizeJSONValueForRuntimePreservesUnsafeNativeIntegersAndStrings(t *
 		t.Fatalf("special Go object changed: %#v", normalized["special"])
 	}
 }
+
+func TestJSONNumberExtremeSafeExponentCanonicalSerialization(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	overBoundary := "1" + strings.Repeat("0", 16384) + "e-16384"
+	negativeBoundary := "-" + boundary
+	fractionalBoundary := "15" + strings.Repeat("0", 16382) + "e-16383"
+	tenthBoundary := "1" + strings.Repeat("0", 16382) + "e-16383"
+	tests := []struct {
+		name      string
+		token     string
+		wantWire  string
+		wantValue float64
+	}{
+		{name: "boundary", token: boundary, wantWire: "1", wantValue: 1},
+		{name: "negative boundary", token: negativeBoundary, wantWire: "-1", wantValue: -1},
+		{name: "fractional boundary", token: fractionalBoundary, wantWire: "1.5", wantValue: 1.5},
+		{name: "negative fractional boundary", token: "-" + fractionalBoundary, wantWire: "-1.5", wantValue: -1.5},
+		{name: "non-integral coefficient boundary", token: "1234" + strings.Repeat("0", 16380) + "e-16383", wantWire: "1.234", wantValue: 1.234},
+		{name: "tenth boundary", token: tenthBoundary, wantWire: "0.1", wantValue: 0.1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			normalized, err := NormalizeJSONNumberToken(tt.token)
+			if err != nil {
+				t.Fatalf("NormalizeJSONNumberToken error = %v", err)
+			}
+			number, ok := normalized.(json.Number)
+			if !ok || number.String() != tt.token {
+				t.Fatalf("normalized = %T, want original-token json.Number", normalized)
+			}
+			value, err := JSONNumberFloat64(number)
+			if err != nil || value != tt.wantValue {
+				t.Fatalf("JSONNumberFloat64 = %v, %v; want %v", value, err, tt.wantValue)
+			}
+			if wire := JSONNumberForEncoding(number); wire.String() != tt.wantWire {
+				t.Fatalf("JSONNumberForEncoding = %q, want %q", wire.String(), tt.wantWire)
+			}
+			normalizedNumber, err := NormalizeJSONNumber(number)
+			if err != nil {
+				t.Fatalf("NormalizeJSONNumber error = %v", err)
+			}
+			wireNumber, ok := normalizedNumber.(json.Number)
+			if !ok || wireNumber.String() != tt.wantWire {
+				t.Fatalf("NormalizeJSONNumber = %T(%v), want json.Number(%q)", normalizedNumber, normalizedNumber, tt.wantWire)
+			}
+			normalizedValue, err := NormalizeJSONValue(number)
+			if err != nil {
+				t.Fatalf("NormalizeJSONValue error = %v", err)
+			}
+			directRaw, err := json.Marshal(normalizedValue)
+			if err != nil {
+				t.Fatalf("marshal normalized value: %v", err)
+			}
+			if string(directRaw) != tt.wantWire {
+				t.Fatalf("direct marshaled normalized value = %s, want %s", directRaw, tt.wantWire)
+			}
+			var directDecoded any
+			if err := json.Unmarshal(directRaw, &directDecoded); err != nil {
+				t.Fatalf("ordinary decode direct normalized value: %v", err)
+			}
+			if directDecoded != tt.wantValue {
+				t.Fatalf("direct normalized value decoded = %T(%v), want %v", directDecoded, directDecoded, tt.wantValue)
+			}
+
+			prepared := PrepareJSONValueForEncoding(map[string]any{"value": number})
+			raw, err := json.Marshal(prepared)
+			if err != nil {
+				t.Fatalf("marshal prepared value: %v", err)
+			}
+			if string(raw) != `{"value":`+tt.wantWire+`}` {
+				t.Fatalf("prepared JSON = %s, want canonical wire token", raw)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("ordinary decode prepared JSON: %v", err)
+			}
+			if decoded["value"] != tt.wantValue {
+				t.Fatalf("ordinary decoded value = %T(%v), want %v", decoded["value"], decoded["value"], tt.wantValue)
+			}
+
+			document := []byte(`{"value":` + tt.token + `}`)
+			normalizedDocument, err := NormalizeJSONDocument(document)
+			if err != nil {
+				t.Fatalf("NormalizeJSONDocument error = %v", err)
+			}
+			if string(normalizedDocument) != `{"value":`+tt.wantWire+`}` {
+				t.Fatalf("normalized document = %s, want canonical wire token", normalizedDocument)
+			}
+			var documentDecoded map[string]any
+			if err := json.Unmarshal(normalizedDocument, &documentDecoded); err != nil {
+				t.Fatalf("ordinary decode normalized document: %v", err)
+			}
+			if documentDecoded["value"] != tt.wantValue {
+				t.Fatalf("normalized document decoded = %T(%v), want %v", documentDecoded["value"], documentDecoded["value"], tt.wantValue)
+			}
+			repeated, err := NormalizeJSONDocument(normalizedDocument)
+			if err != nil {
+				t.Fatalf("repeated NormalizeJSONDocument error = %v", err)
+			}
+			if string(repeated) != string(normalizedDocument) {
+				t.Fatalf("repeated normalization changed document: %s -> %s", normalizedDocument, repeated)
+			}
+			var repeatedDecoded map[string]any
+			if err := json.Unmarshal(repeated, &repeatedDecoded); err != nil {
+				t.Fatalf("ordinary decode repeated document: %v", err)
+			}
+			if repeatedDecoded["value"] != tt.wantValue {
+				t.Fatalf("repeated document decoded = %T(%v), want %v", repeatedDecoded["value"], repeatedDecoded["value"], tt.wantValue)
+			}
+			decodedUseNumber, err := DecodeJSONUseNumber(document)
+			if err != nil {
+				t.Fatalf("DecodeJSONUseNumber error = %v", err)
+			}
+			decodedNumber, ok := decodedUseNumber.(map[string]any)["value"].(json.Number)
+			if !ok || decodedNumber.String() != tt.wantWire {
+				t.Fatalf("DecodeJSONUseNumber value = %T(%v), want json.Number(%q)", decodedUseNumber.(map[string]any)["value"], decodedUseNumber.(map[string]any)["value"], tt.wantWire)
+			}
+			converted := ConvertMapToJSON(map[string]interface{}{"value": number})
+			if string(converted) != `{"value":`+tt.wantWire+`}` {
+				t.Fatalf("ConvertMapToJSON = %s, want canonical wire token", converted)
+			}
+			convertedMap, err := JSONStrToMap(string(document))
+			if err != nil {
+				t.Fatalf("JSONStrToMap error = %v", err)
+			}
+			if convertedMap["value"] != tt.wantValue {
+				t.Fatalf("JSONStrToMap value = %T(%v), want %v", convertedMap["value"], convertedMap["value"], tt.wantValue)
+			}
+		})
+	}
+
+	t.Run("scale boundary plus one stays exact string", func(t *testing.T) {
+		normalized, err := NormalizeJSONNumberToken(overBoundary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, ok := normalized.(string); !ok || text != overBoundary {
+			t.Fatalf("normalized = %T, want exact original string", normalized)
+		}
+		document, err := NormalizeJSONDocument([]byte(`{"value":` + overBoundary + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(document, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded["value"] != overBoundary {
+			t.Fatalf("decoded over-boundary value = %T(len=%d), want exact string", decoded["value"], len(overBoundary))
+		}
+	})
+
+	t.Run("unsafe token is not canonicalized", func(t *testing.T) {
+		unsafe := json.Number("18119920003820391")
+		if got := JSONNumberForEncoding(unsafe); got != unsafe {
+			t.Fatalf("JSONNumberForEncoding(unsafe) = %q, want unchanged", got.String())
+		}
+		if _, err := JSONNumberFloat64(unsafe); err == nil {
+			t.Fatal("JSONNumberFloat64 accepted unsafe identifier")
+		}
+	})
+}
+
+func TestJSONNumberForEncodingPreservesCompatibleSpellings(t *testing.T) {
+	zeroBoundary := "0." + strings.Repeat("0", 16383)
+	fractionBoundary := "1." + strings.Repeat("0", 16383)
+	tokens := []string{
+		"0",
+		"-0",
+		"42",
+		"0.1",
+		"12.50",
+		"1.25e2",
+		"9007199254740992e0",
+		zeroBoundary,
+		fractionBoundary,
+		"0e-16383",
+	}
+	for _, token := range tokens {
+		if got := normalizedJSONNumberTokenForTest(t, token); got != token {
+			t.Fatalf("normalized token = %q, want %q", got, token)
+		}
+		number := json.Number(token)
+		if got := JSONNumberForEncoding(number); got != number {
+			t.Fatalf("JSONNumberForEncoding(%q) = %q, want unchanged", token, got.String())
+		}
+		document, err := NormalizeJSONDocument([]byte(`{"value":` + token + `}`))
+		if err != nil {
+			t.Fatalf("NormalizeJSONDocument(%q): %v", token, err)
+		}
+		if !strings.Contains(string(document), `"value":`+token) {
+			t.Fatalf("normalized document for %q changed compatible spelling: %s", token, document)
+		}
+	}
+}
+
+func TestJSONNumberForEncodingPreservesZeroScaleBoundaryThroughOrdinaryDecode(t *testing.T) {
+	zeroBoundary := "0." + strings.Repeat("0", 16383)
+	document, err := NormalizeJSONDocument([]byte(`{"zero":` + zeroBoundary + `,"ordinary":0.1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(document), zeroBoundary) {
+		t.Fatalf("zero scale boundary token was reformatted: len=%d", len(document))
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(document, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["zero"] != float64(0) || decoded["ordinary"] != float64(0.1) {
+		t.Fatalf("decoded values = %#v", decoded)
+	}
+}
+
+func normalizedJSONNumberTokenForTest(t *testing.T, token string) string {
+	t.Helper()
+	got, err := NormalizeJSONNumberToken(token)
+	if err != nil {
+		t.Fatalf("NormalizeJSONNumberToken(%q): %v", token, err)
+	}
+	number, ok := got.(json.Number)
+	if !ok {
+		t.Fatalf("NormalizeJSONNumberToken(%q) = %T, want json.Number", token, got)
+	}
+	return number.String()
+}
+
+func TestNormalizeJSONValueForRuntimeConvertsExtremeSafeExponentTokens(t *testing.T) {
+	boundary := "1" + strings.Repeat("0", 16383) + "e-16383"
+	overBoundary := "1" + strings.Repeat("0", 16384) + "e-16384"
+	fractional := "15" + strings.Repeat("0", 16382) + "e-16383"
+	value := map[string]any{
+		"boundary":          json.Number(boundary),
+		"negative":          json.Number("-" + boundary),
+		"fractional":        json.Number(fractional),
+		"safe_fraction":     json.Number("1." + strings.Repeat("0", 16383)),
+		"zero_boundary":     json.Number("0." + strings.Repeat("0", 16383)),
+		"unsafe":            json.Number("18119920003820391"),
+		"over":              json.Number(overBoundary),
+		"nested_boundary":   []any{json.Number(boundary)},
+		"ordinary_fraction": json.Number("0.1"),
+	}
+	normalized := NormalizeJSONValueForRuntime(value).(map[string]any)
+	if normalized["boundary"] != float64(1) || normalized["negative"] != float64(-1) ||
+		normalized["fractional"] != float64(1.5) || normalized["safe_fraction"] != float64(1) ||
+		normalized["zero_boundary"] != float64(0) || normalized["ordinary_fraction"] != float64(0.1) {
+		t.Fatalf("runtime numeric values = %#v", normalized)
+	}
+	if normalized["unsafe"] != "18119920003820391" || normalized["over"] != overBoundary {
+		t.Fatalf("runtime unsafe values = %#v %#v", normalized["unsafe"], normalized["over"])
+	}
+	nested := normalized["nested_boundary"].([]any)
+	if nested[0] != float64(1) {
+		t.Fatalf("runtime nested boundary = %#v", nested[0])
+	}
+}

@@ -95,7 +95,7 @@ func JSONStrToMap(s string) (map[string]interface{}, error) {
 
 // MapToJSONStr converts a map to a JSON string
 func MapToJSONStr(m map[string]interface{}) (string, error) {
-	js, err := json.Marshal(m)
+	js, err := json.Marshal(PrepareJSONValueForEncoding(m))
 	return string(js), err
 }
 
@@ -228,7 +228,7 @@ func SanitizeJSON(input string) string {
 		buf := new(bytes.Buffer)
 		enc := json.NewEncoder(buf)
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(tmp)
+		_ = enc.Encode(PrepareJSONValueForEncoding(tmp))
 		return strings.TrimSpace(buf.String())
 	}
 
@@ -245,7 +245,7 @@ func isAlphaNum(c byte) bool {
 // Utility function to safely convert any value to a JSON string, returning a placeholder if it fails
 // (it helps avoiding walking maps that might be too deep or contain cycles, or being changed dynamically while being marshaled)
 func SafeJSON(v any) string {
-	b, err := json.Marshal(v)
+	b, err := json.Marshal(PrepareJSONValueForEncoding(v))
 	if err != nil {
 		return "<unserializable>"
 	}
