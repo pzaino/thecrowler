@@ -418,7 +418,7 @@ api:
     # Canonical API plugin allowlist. Omit or leave empty to deny all plugin
     # routes. Use ["*"] to explicitly authorize all eligible installed API
     # plugins; partial patterns such as "plugin_*" are literal names.
-    allow: []
+    allow: ["*"]
     # Legacy alias for "allow". If both are set, "allowed" takes precedence
     # (including an explicit empty list) and a configuration warning is logged.
     #allowed: []
