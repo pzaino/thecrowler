@@ -239,8 +239,8 @@ unchanged, missing references retain their established behavior, and resolved
 values are single-pass substitutions: a value such as `{{other_key}}` or
 `${OTHER_VAR}` returned by a lookup is not recursively interpreted. KVStore
 keys are opaque text and may contain apostrophes and other ordinary characters;
-lookup semantics and the plain-text `KeyValueStore.Get` not-found error are
-unchanged.
+lookup semantics and `KVSErrorIsKeyNotFound` classification of the
+`KeyValueStore.Get` not-found error are unchanged.
 
 Collected data is isolated from that interpolation boundary by construction:
 
@@ -256,11 +256,13 @@ Collected data is isolated from that interpolation boundary by construction:
   plugin parameters. Only explicitly configured top-level string parameter
   values are considered for interpolation; the `if str, ok := v.(string); ok`
   branch cannot match the collected-data map or XHR slice.
-- The `KeyValueStore.Get` not-found error is a Go `errors.New` string assembled
-  with `fmt.Sprintf`. Single quotes in keys or context identifiers are
-  punctuation inside a plain-text error value; they are never embedded into an
-  expression, SQL statement or command. CROWler does not rewrite or reject
-  keys containing apostrophes.
+- `KeyValueStore` not-found diagnostics are plain Go errors constructed with
+  `fmt.Errorf` and Go-native `%q` quoting for the key, context and source
+  identifiers. Quotes, backslashes, newlines and other control characters in
+  those values are escaped in the diagnostic text rather than interpolated
+  into an expression, SQL statement or command. CROWler does not rewrite or
+  reject keys containing apostrophes, and KVS lookup, normalization and
+  `KVSErrorIsKeyNotFound` semantics are unchanged.
 
 Consequently, the static-analysis path that connected
 `ConvertMapToJSON` -> scraping post-processing -> plugin invocation ->

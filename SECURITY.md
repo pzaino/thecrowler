@@ -100,6 +100,13 @@ operators should keep enabled:
   JSON/XHR contents or complete source metadata, and escape control characters
   at the logging boundary without modifying plugin inputs. Report any suspected
   leak according to the vulnerability disclosure process above.
+- **KVStore diagnostics:** missing-key errors from `getProperties`, `Get`,
+  `GetBySource`, `GetWithCtx` and `Delete` quote keys, context identifiers and
+  source identifiers with Go-native `%q` formatting so embedded quotes,
+  backslashes, newlines and control characters remain diagnostic data.
+  `KVSErrorIsKeyNotFound` classification, key/context/source normalization and
+  JSON serialization contracts are unchanged. Consumers treat these messages as
+  data; no SQL, shell or executable JavaScript context interpolates them.
 
 ## Supported Versions
 

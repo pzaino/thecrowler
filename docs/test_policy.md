@@ -904,3 +904,24 @@ post-processing/plugin pipeline and cover:
   remain unmodified, restore global debug/log state, and check debug-level
   filtering. Existing JSON numerical precision tests must continue passing
   unchanged.
+
+## KVStore diagnostic quoting tests (2.3.4)
+
+Table-driven KVStore regression tests must cover keys, context identifiers and
+source identifiers containing ordinary strings, single and double quotes,
+backslashes, newlines and control characters, Unicode characters, JSON-like
+strings and combinations of those values. Coverage must exercise the
+`getProperties`, `Get`, `GetBySource`, `GetWithCtx` and `Delete` diagnostic
+paths, verifying:
+
+- valid keys can still be stored and retrieved unchanged through every read
+  path;
+- missing-key diagnostics use consistent Go `%q` quoting for context and
+  source forms, contain no raw newline or control characters, and retain
+  `KVSErrorIsKeyNotFound` classification;
+- JSON round-trip fidelity and existing numerical precision regression tests
+  remain unchanged.
+
+Do not fix diagnostic quoting by altering JSON serialization, removing
+apostrophes from stored values, changing key/context/source normalization or
+suppressing CodeQL findings.
