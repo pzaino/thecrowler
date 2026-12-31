@@ -40,7 +40,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/push"
-	"github.com/qri-io/jsonschema"
+
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 const (
@@ -2403,9 +2404,9 @@ var (
 )
 
 func validateRuleset(data []byte, fileType string) error {
-	// qri/jsonschema uses shared schema-registry state during loading and
-	// validation. Serialize both operations and cache the immutable schema so
-	// concurrent uploads cannot race or repeatedly parse the schema document.
+	// Serialize schema cache initialization and reuse the immutable compiled
+	// schema so concurrent uploads cannot race or repeatedly parse the schema
+	// document.
 	rulesetValidationMu.Lock()
 	defer rulesetValidationMu.Unlock()
 	schemaPath := resolveRulesetSchemaPath()

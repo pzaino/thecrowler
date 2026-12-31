@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 func validateMaxLinksSchemaValue(t *testing.T, schemaPath, section, field string, value int) bool {

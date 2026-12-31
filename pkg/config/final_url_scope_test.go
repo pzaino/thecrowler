@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 // TestCrawlingConfigEnforceFinalURLScopeStrictBool proves the new source-only

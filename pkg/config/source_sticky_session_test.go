@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 func TestCrawlingConfigStickySessionStrictBoolean(t *testing.T) {
@@ -174,10 +174,7 @@ func TestSourceSchemaSupportsStickySessionAndProxy(t *testing.T) {
 		{"true", `{"sticky_session":true}`, false},
 		{"false", `{"sticky_session":false}`, false},
 		{"null", `{"sticky_session":null}`, true},
-		// The declared type is boolean. qri-io/jsonschema intentionally
-		// coerces the strings "true"/"false" for boolean schemas, so the
-		// schema-level string check is covered by the runtime decoder test
-		// above instead of being asserted through this validator.
+		{"string", `{"sticky_session":"true"}`, true},
 		{"number", `{"sticky_session":1}`, true},
 		{"object", `{"sticky_session":{}}`, true},
 		{"array", `{"sticky_session":[]}`, true},

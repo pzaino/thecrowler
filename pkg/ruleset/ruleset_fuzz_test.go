@@ -6,8 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
 	"gopkg.in/yaml.v2"
+
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 // FuzzParseRuleset is a fuzz test for the parseRuleset function

@@ -25,7 +25,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"

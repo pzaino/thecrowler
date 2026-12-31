@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
 	yamlv3 "gopkg.in/yaml.v3"
+
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 func sameStringList(got, want []string) bool {
@@ -296,7 +297,8 @@ func TestAPIPluginsSchemaAndDefaultParity(t *testing.T) {
 	}
 
 	// config.default must use the canonical key and load through the runtime
-	// parser with plugins disabled and an empty restrictive allowlist.
+	// parser with plugins disabled and the explicit wildcard allowlist used as
+	// the shipped first-time-user default.
 	defaultData, err := os.ReadFile("../../config.default")
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +322,7 @@ func TestAPIPluginsSchemaAndDefaultParity(t *testing.T) {
 	if parsedDefault.API.Plugins.Enabled {
 		t.Fatal("config.default enables API plugins by default")
 	}
-	if len(parsedDefault.API.Plugins.Allowed) != 0 {
-		t.Fatalf("config.default API plugin allowlist = %#v, want empty", parsedDefault.API.Plugins.Allowed)
+	if !sameStringList(parsedDefault.API.Plugins.Allowed, []string{"*"}) {
+		t.Fatalf("config.default API plugin allowlist = %#v, want [\"*\"]", parsedDefault.API.Plugins.Allowed)
 	}
 }

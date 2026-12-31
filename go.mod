@@ -1,6 +1,6 @@
 module github.com/pzaino/thecrowler/v2
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
@@ -12,7 +12,6 @@ require (
 	github.com/abadojack/whatlanggo v1.0.1
 	github.com/likexian/whois v1.15.7
 	github.com/oschwald/maxminddb-golang v1.13.1
-	github.com/qri-io/jsonschema v0.2.1
 	github.com/robertkrimen/otto v0.5.1
 )
 
@@ -101,7 +100,6 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.75.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
-	github.com/qri-io/jsonpointer v0.1.1 // indirect
 	github.com/ssor/bom v0.0.0-20170718123548-6386211fdfcf // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/wasilibs/go-pgquery v0.0.0-20261224024513-1076f2164d90
@@ -173,6 +171,7 @@ require (
 require (
 	github.com/andybalholm/cascadia v1.3.5 // indirect
 	github.com/blang/semver v3.5.1+incompatible // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0
 )

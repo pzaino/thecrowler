@@ -21,8 +21,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
 	"gopkg.in/yaml.v3"
+
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 func TestCheckForRobotsDefaultDisabled(t *testing.T) {
