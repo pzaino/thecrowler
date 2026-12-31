@@ -135,6 +135,14 @@ Each step:
 - `details` *(object; shape depends on step type)*
 - `agent_call` *(object, when `step_type: agent_call`)*
 
+Already-structured arrays returned by transforms, plugins or agents preserve
+scalar strings: entries such as `"1234"`, `"true"` and `"null"` remain strings
+rather than being coerced into numbers, booleans or null. When a rule has
+post-processing that returns structured JSON, the legacy coercive string pass
+is not applied to the decoded result. Raw extracted text still supports the
+legacy JSON-in-string expansion for whole JSON object/array strings; see
+[JSON numerical precision policy](../json_numerical_precision.md).
+
 ---
 
 ## 5) Action rules

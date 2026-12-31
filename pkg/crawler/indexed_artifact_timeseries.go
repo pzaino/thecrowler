@@ -8,7 +8,6 @@ package crawler
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -142,8 +141,8 @@ func decodeArtifactDetails(raw []byte) map[string]interface{} {
 	if len(raw) == 0 {
 		return nil
 	}
-	var details map[string]interface{}
-	if err := json.Unmarshal(raw, &details); err != nil {
+	details, err := decodeJSONObject(raw)
+	if err != nil {
 		return nil
 	}
 	return details

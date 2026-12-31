@@ -573,11 +573,12 @@
           ]
         },
         "max_links": {
-          "title": "CROWler Engine Crawling Maximum Number of Links",
-          "description": "This is the maximum number of links that the CROWler Engine will crawl per each Source. If zero, no limit.",
+          "title": "CROWler Engine Crawling Maximum Number of Collected Pages",
+          "description": "Maximum successfully collected pages per source crawl attempt, including the initial collected page. Policy-rejected, previously visited and duplicate candidates do not consume the successful-page budget. Zero means unlimited.",
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "examples": [
+            0,
             3,
             5
           ]
@@ -1692,13 +1693,37 @@
             },
             "allow": {
               "title": "CROWler General/Search API Plugins Allow List",
-              "description": "This is an array of plugins that are allowed to be used by the CROWler General API. If empty, all plugins are allowed.",
+              "description": "Canonical allowlist of API plugin names permitted to register routes on the CROWler General API. Omitted or empty denies all API plugin routes. Use the literal \"*\" to explicitly authorize all otherwise eligible installed API plugins. Matching is exact, so partial wildcard strings such as \"plugin_*\" are treated as literal plugin names. The legacy \"allowed\" property is still accepted; when both are present, \"allowed\" takes precedence (including an explicit empty list), the lists are never merged, and a configuration warning is logged. Plugin loading/metadata validation and authentication, authorization, CIDR, rate-limit, method, timeout and recovery controls remain enforced with or without the wildcard.",
               "type": "array",
               "items": {
                 "type": "string",
                 "examples": [
                   "plugin1",
+                  "plugin2",
+                  "*"
+                ]
+              },
+              "examples": [
+                [
+                  "*"
+                ],
+                [
+                  "plugin1",
                   "plugin2"
+                ]
+              ]
+            },
+            "allowed": {
+              "title": "CROWler General/Search API Plugins Legacy Allow List (Deprecated)",
+              "description": "Deprecated backward-compatible alias for api.plugins.allow. When both allow and allowed are configured, allowed takes precedence, including an explicit empty list; the lists are never merged and a configuration warning is logged. Empty or omitted denies all API plugin routes unless the literal \"*\" is configured.",
+              "type": "array",
+              "deprecated": true,
+              "items": {
+                "type": "string",
+                "examples": [
+                  "plugin1",
+                  "plugin2",
+                  "*"
                 ]
               }
             }
@@ -1748,7 +1773,7 @@
         },
         "auth": {
           "title": "Authentication and authorization",
-          "description": "Shared local/OIDC-compatible bearer token authentication. Set enabled false to preserve unauthenticated deployments.",
+          "description": "Shared local/OIDC-compatible bearer token authentication. When enabled, configuration validation requires a valid mode, issuer, audience, positive token_ttl and a non-placeholder HMAC secret of at least 32 bytes. Set enabled false only for trusted-network deployments.",
           "type": "object",
           "properties": {
             "enabled": {
@@ -1770,11 +1795,13 @@
               "type": "string"
             },
             "hmac_secret": {
-              "type": "string"
+              "type": "string",
+              "description": "HMAC signing secret; when auth is enabled it must be at least 32 bytes and not a placeholder. No fallback secret is used."
             },
             "token_ttl": {
               "type": "integer",
-              "minimum": 60
+              "minimum": 1,
+              "description": "Token lifetime in seconds; must be positive when auth is enabled."
             },
             "local": {
               "type": "object",
@@ -2335,7 +2362,7 @@
         },
         "auth": {
           "title": "Authentication and authorization",
-          "description": "Shared local/OIDC-compatible bearer token authentication. Set enabled false to preserve unauthenticated deployments.",
+          "description": "Shared local/OIDC-compatible bearer token authentication. When enabled, configuration validation requires a valid mode, issuer, audience, positive token_ttl and a non-placeholder HMAC secret of at least 32 bytes. Set enabled false only for trusted-network deployments.",
           "type": "object",
           "properties": {
             "enabled": {
@@ -2357,11 +2384,13 @@
               "type": "string"
             },
             "hmac_secret": {
-              "type": "string"
+              "type": "string",
+              "description": "HMAC signing secret; when auth is enabled it must be at least 32 bytes and not a placeholder. No fallback secret is used."
             },
             "token_ttl": {
               "type": "integer",
-              "minimum": 60
+              "minimum": 1,
+              "description": "Token lifetime in seconds; must be positive when auth is enabled."
             },
             "local": {
               "type": "object",

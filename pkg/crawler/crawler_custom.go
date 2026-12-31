@@ -47,7 +47,7 @@ func ProcessDataSource(args *Pars) {
 	stopHeartbeat := startSourceCrawlHeartbeat(processCtx, processCtx.db)
 	defer stopHeartbeat()
 
-	processCtx.Status.StartTime = time.Now()
+	processCtx.Status.SetStartTime(time.Now())
 	processCtx.Status.PipelineRunning.Store(1)
 
 	// Combine configuration
@@ -95,7 +95,7 @@ func ProcessDataSource(args *Pars) {
 	//processDataSourceScrapingRules(processCtx, args.Src.URL)
 
 	// Finalize
-	processCtx.Status.EndTime = time.Now()
+	processCtx.Status.SetEndTime(time.Now())
 	processCtx.Status.PipelineRunning.Store(2)
 	if processCtx.sourceCrawl != nil {
 		processCtx.reportSourceCrawlTerminal(err)
@@ -156,22 +156,22 @@ func processCCActionRules(ctx *ProcessContext, url string, dataDoc *[]byte) erro
 
 				// If data is not empty, merge it to data_doc as JSON and using the top-level keys
 				if len(data) > 0 {
-					var dataMap map[string]interface{}
-					if err := json.Unmarshal(data, &dataMap); err != nil {
-						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, err)
+					dataMap, decodeErr := decodeJSONObject(data)
+					if decodeErr != nil {
+						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, decodeErr)
 					} else {
-						var dataDocMap map[string]interface{}
-						if err := json.Unmarshal(*dataDoc, &dataDocMap); err != nil {
-							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", err)
+						dataDocMap, docErr := decodeJSONObject(*dataDoc)
+						if docErr != nil {
+							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", docErr)
 						} else {
 							// Merge dataMap into dataDocMap
 							for k, v := range dataMap {
 								dataDocMap[k] = v
 							}
-							// Marshal back to JSON
-							mergedData, err := json.Marshal(dataDocMap)
-							if err != nil {
-								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data: %v", err)
+							// Marshal back to JSON without floating-point rounding
+							mergedData := cmn.ConvertMapToJSON(dataDocMap)
+							if len(mergedData) == 0 {
+								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data")
 							} else {
 								*dataDoc = mergedData
 							}
@@ -210,22 +210,22 @@ func processCCActionRules(ctx *ProcessContext, url string, dataDoc *[]byte) erro
 
 				// If data is not empty, merge it to data_doc as JSON and using the top-level keys
 				if len(data) > 0 {
-					var dataMap map[string]interface{}
-					if err := json.Unmarshal(data, &dataMap); err != nil {
-						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, err)
+					dataMap, decodeErr := decodeJSONObject(data)
+					if decodeErr != nil {
+						cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data from rule '%s': %v", rule.RuleName, decodeErr)
 					} else {
-						var dataDocMap map[string]interface{}
-						if err := json.Unmarshal(*dataDoc, &dataDocMap); err != nil {
-							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", err)
+						dataDocMap, docErr := decodeJSONObject(*dataDoc)
+						if docErr != nil {
+							cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error unmarshalling data_doc: %v", docErr)
 						} else {
 							// Merge dataMap into dataDocMap
 							for k, v := range dataMap {
 								dataDocMap[k] = v
 							}
-							// Marshal back to JSON
-							mergedData, err := json.Marshal(dataDocMap)
-							if err != nil {
-								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data: %v", err)
+							// Marshal back to JSON without floating-point rounding
+							mergedData := cmn.ConvertMapToJSON(dataDocMap)
+							if len(mergedData) == 0 {
+								cmn.DebugMsg(cmn.DbgLvlError, "[ProcessCustomActionRules] Error marshalling merged data")
 							} else {
 								*dataDoc = mergedData
 							}
@@ -332,7 +332,7 @@ func executeCCPluginActionRule(ctx *ProcessContext, r *rules.ActionRule, data *[
 					// transform parametersRaw to a map[string]interface{}
 					parametersMap := cmn.ConvertInfToMap(parametersRaw)
 					if parametersMap != nil {
-						cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing custom JS with parameters: %v", selector.Details["parameters"])
+						cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing %d parameters for plugin %q", len(parametersMap), selector.Selector)
 						for k, v := range parametersMap {
 							// Check if v is a string first:
 							if str, ok := v.(string); ok {
@@ -346,13 +346,13 @@ func executeCCPluginActionRule(ctx *ProcessContext, r *rules.ActionRule, data *[
 									v, _, err = cmn.KVStore.Get(key, ctx.GetContextID())
 									if err != nil {
 										if cmn.KVSErrorIsKeyNotFound(err) {
-											cmn.DebugMsg(cmn.DbgLvlDebug2, "JS Plugin required key not found in KVStore, did you create it? %v", err)
+											cmn.DebugMsg(cmn.DbgLvlDebug2, "Plugin %q required key not found in KVStore, did you create it? %q", selector.Selector, err.Error())
 											v = ""
 										} else {
-											cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for JS Plugin: %v", err)
+											cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for plugin %q: %q", selector.Selector, err.Error())
 										}
 									} else {
-										cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from KVStore for '%s': %v", k, v)
+										cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved KVStore reference for plugin %q, parameter %q", selector.Selector, k)
 									}
 								} else if strings.HasPrefix(str, "${") && strings.HasSuffix(str, "}") {
 									// We need to interpolate the value (it's an ENV variable)
@@ -361,9 +361,9 @@ func executeCCPluginActionRule(ctx *ProcessContext, r *rules.ActionRule, data *[
 									// Get the value of the ENV variable
 									v = os.Getenv(key)
 									if v == "" {
-										cmn.DebugMsg(cmn.DbgLvlError, "ENV variable '%s' not found", key)
+										cmn.DebugMsg(cmn.DbgLvlError, "ENV variable for plugin %q key %q not found", selector.Selector, key)
 									} else {
-										cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from ENV for '%s': %v", k, v)
+										cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved environment variable reference for plugin %q, parameter %q", selector.Selector, k)
 									}
 								}
 							}
@@ -394,7 +394,7 @@ func processCCCustomJSStep(ctx *ProcessContext, step *rules.PostProcessingStep, 
 			// transform parametersRaw to a map[string]interface{}
 			parametersMap := cmn.ConvertInfToMap(parametersRaw)
 			if parametersMap != nil {
-				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing custom JS with parameters: %v", step.Details["parameters"])
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing %d parameters for custom JS plugin", len(parametersMap))
 				for k, v := range parametersMap {
 					// Check if v is a string first:
 					if str, ok := v.(string); ok {
@@ -408,13 +408,13 @@ func processCCCustomJSStep(ctx *ProcessContext, step *rules.PostProcessingStep, 
 							v, _, err = cmn.KVStore.Get(key, ctx.GetContextID())
 							if err != nil {
 								if cmn.KVSErrorIsKeyNotFound(err) {
-									cmn.DebugMsg(cmn.DbgLvlDebug2, "JS Plugin required key not found in KVStore, did you create it? %v", err)
+									cmn.DebugMsg(cmn.DbgLvlDebug2, "required key not found in KVStore, did you create it? %q", err.Error())
 									v = ""
 								} else {
-									cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for JS Plugin: %v", err)
+									cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore: %q", err.Error())
 								}
 							} else {
-								cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from KVStore for '%s': %v", k, v)
+								cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved KVStore reference for parameter %q", k)
 							}
 						} else if strings.HasPrefix(str, "${") && strings.HasSuffix(str, "}") {
 							// We need to interpolate the value (it's an ENV variable)
@@ -423,9 +423,9 @@ func processCCCustomJSStep(ctx *ProcessContext, step *rules.PostProcessingStep, 
 							// Get the value of the ENV variable
 							v = os.Getenv(key)
 							if v == "" {
-								cmn.DebugMsg(cmn.DbgLvlError, "ENV variable '%s' not found", key)
+								cmn.DebugMsg(cmn.DbgLvlError, "ENV variable key %q not found", key)
 							} else {
-								cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from ENV for '%s': %v", k, v)
+								cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved environment variable reference for parameter %q", k)
 							}
 						}
 					}
@@ -454,29 +454,31 @@ func processCCCustomJSStep(ctx *ProcessContext, step *rules.PostProcessingStep, 
 func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string]interface{}, data *[]byte) error {
 	var err error
 
-	// Convert the jsonData byte slice to a map
+	// Convert the jsonData byte slice to a map without losing numeric tokens.
 	jsonData := *data
-	var jsonDataMap map[string]interface{}
-	if err = json.Unmarshal(jsonData, &jsonDataMap); err != nil {
+	jsonDataMap, err := decodeJSONObject(jsonData)
+	if err != nil {
 		return fmt.Errorf("error unmarshalling jsonData: %v", err)
 	}
 
 	// Prepare script parameters
-	params["json_data"] = jsonDataMap
+	params["json_data"] = scriptReadyJSONValue(jsonDataMap)
 
 	// Get JSON object "meta_data" from ctx.source.Config raw JSON object (*json.RawMessage)
-	var configMap map[string]interface{}
 	var metaData map[string]interface{}
-	if err := json.Unmarshal(*ctx.source.Config, &configMap); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config: %v", err)
-		metaData = nil
-	} else {
-		if configMap["meta_data"] != nil {
-			cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing custom JS with meta_data: %v", configMap["meta_data"])
-			metaData = configMap["meta_data"].(map[string]interface{})
+	if ctx != nil && ctx.source != nil && ctx.source.Config != nil {
+		if configMap, decodeErr := decodeJSONObject(*ctx.source.Config); decodeErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin %q: %q", pluginName, decodeErr.Error())
+		} else if rawMetaData := configMap["meta_data"]; rawMetaData != nil {
+			metaData, _ = rawMetaData.(map[string]interface{})
+			if metaData != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin %q: %d entries", pluginName, len(metaData))
+			} else {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin %q: supplied value is not an object", pluginName)
+			}
 		}
 	}
-	params["meta_data"] = metaData
+	params["meta_data"] = scriptReadyJSONValue(metaData)
 
 	plugin, exists := ctx.re.JSPlugins.GetPlugin(pluginName)
 	if !exists {
@@ -496,8 +498,11 @@ func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string
 		if len(v) == 0 {
 			return nil
 		}
-		// Serialize map to JSON and assign to *data
-		jsonResult, err := json.Marshal(v)
+		normalized, normalizeErr := cmn.NormalizeJSONValue(v)
+		if normalizeErr != nil {
+			return fmt.Errorf("error marshalling plugin '%s' output to JSON: %v", pluginName, normalizeErr)
+		}
+		jsonResult, err := json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 		if err != nil {
 			return fmt.Errorf("error marshalling plugin '%s' output to JSON: %v", pluginName, err)
 		}
@@ -507,12 +512,12 @@ func processCCCustomJS(ctx *ProcessContext, pluginName string, params map[string
 
 	case string:
 		// Validate if the string is JSON
-		if !json.Valid([]byte(v)) {
+		jsonResult, normalizeErr := cmn.NormalizeJSONDocumentString(strings.TrimSpace(v))
+		if normalizeErr != nil {
 			return fmt.Errorf("plugin '%s' returned an invalid JSON string", pluginName)
 		}
-		v = strings.TrimSpace(v)
-		if !isEmptyPluginJSONDocument([]byte(v)) {
-			*data = []byte(v)
+		if !isEmptyPluginJSONDocument([]byte(jsonResult)) {
+			*data = []byte(jsonResult)
 		}
 
 	default:

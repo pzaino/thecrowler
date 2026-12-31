@@ -58,6 +58,18 @@ func (e *StepError) Error() string {
 }
 func (e *StepError) Unwrap() error { return e.Err }
 
+func decodeJSONObject(data []byte) (map[string]interface{}, error) {
+	decoded, err := cmn.DecodeJSONUseNumber(data)
+	if err != nil {
+		return nil, err
+	}
+	object, ok := decoded.(map[string]interface{})
+	if !ok {
+		return nil, errors.New("JSON value is not an object")
+	}
+	return object, nil
+}
+
 // ApplyRule applies a scraping rule with explicit optional runtime capabilities.
 func ApplyRule(
 	ctx context.Context,
@@ -124,7 +136,7 @@ func ApplyRule(
 
 	// Process rule post-processing steps if any are defined.
 	if len(rule.PostProcessing) > 0 {
-		data, err := json.Marshal(extractedData)
+		data, err := json.Marshal(cmn.PrepareJSONValueForEncoding(extractedData))
 		if err != nil {
 			return extractedData, &RuleError{RuleName: rule.RuleName, Err: errors.New("marshal extracted result")}
 		}
@@ -133,9 +145,11 @@ func ApplyRule(
 			return extractedData, err
 		}
 		data = unwrapDoubleObject(data)
-		if err := json.Unmarshal(data, &extractedData); err != nil {
+		processed, decodeErr := decodeJSONObject(data)
+		if decodeErr != nil {
 			return extractedData, &RuleError{RuleName: rule.RuleName, Err: errors.New("post-processing returned a non-object result")}
 		}
+		extractedData = processed
 	}
 	if len(extractedData) > 0 && rt.CrowlerMeta != nil {
 		if err := rt.CrowlerMeta.AddCrowlerMetaProducedByRule(ctx, rule.RuleName); err != nil {
@@ -190,10 +204,15 @@ func normalizeExternalValue(value interface{}) []interface{} {
 func appendExtracted(dst, values []interface{}, errs *[]error) []interface{} {
 	for _, value := range values {
 		switch v := value.(type) {
-		case string, float64:
+		case string:
 			dst = append(dst, v)
 		case map[string]interface{}:
-			encoded, err := json.Marshal(v)
+			normalized, err := cmn.NormalizeJSONValue(v)
+			if err != nil {
+				*errs = append(*errs, err)
+				continue
+			}
+			encoded, err := json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 			if err != nil {
 				*errs = append(*errs, err)
 				continue
@@ -202,7 +221,12 @@ func appendExtracted(dst, values []interface{}, errs *[]error) []interface{} {
 		case []interface{}:
 			dst = appendExtracted(dst, v, errs)
 		default:
-			*errs = append(*errs, fmt.Errorf("unsupported extracted value type %T", value))
+			normalized, err := cmn.NormalizeJSONValue(value)
+			if err != nil {
+				*errs = append(*errs, fmt.Errorf("unsupported extracted value type %T", value))
+				continue
+			}
+			dst = append(dst, normalized)
 		}
 	}
 	return dst
@@ -258,7 +282,7 @@ func ApplyRulesGroup(ctx context.Context, runtime *Runtime, group *rs.RuleGroup,
 		}
 	}
 	if len(group.PostProcessing) > 0 {
-		data, marshalErr := json.Marshal(result)
+		data, marshalErr := json.Marshal(cmn.PrepareJSONValueForEncoding(result))
 		if marshalErr != nil {
 			return result, marshalErr
 		}
@@ -266,8 +290,8 @@ func ApplyRulesGroup(ctx context.Context, runtime *Runtime, group *rs.RuleGroup,
 		if applyErr != nil {
 			return result, applyErr
 		}
-		var processed map[string]interface{}
-		if unmarshalErr := json.Unmarshal(unwrapDoubleObject(data), &processed); unmarshalErr != nil {
+		processed, decodeErr := decodeJSONObject(unwrapDoubleObject(data))
+		if decodeErr != nil {
 			return result, &RuleError{RuleName: group.GroupName, Err: errors.New("group post-processing returned a non-object result")}
 		}
 		result = processed
@@ -381,8 +405,8 @@ func setEnvironment(ctx context.Context, runtime Runtime, step *rs.PostProcessin
 	if err != nil {
 		return err
 	}
-	var document map[string]interface{}
-	if err := json.Unmarshal(data, &document); err != nil {
+	document, err := decodeJSONObject(data)
+	if err != nil {
 		return errors.New("environment input is not a JSON object")
 	}
 	value, exists := document[key]
@@ -442,8 +466,8 @@ func runAgentStep(ctx context.Context, runtime Runtime, ruleName string, index i
 	if err != nil {
 		return nil, err
 	}
-	var base map[string]interface{}
-	if err := json.Unmarshal(data, &base); err != nil {
+	base, err := decodeJSONObject(data)
+	if err != nil {
 		return nil, errors.New("agent input is not a JSON object")
 	}
 	switch strings.ToLower(strings.TrimSpace(step.AgentCall.MergeStrategy)) {
@@ -460,23 +484,33 @@ func runAgentStep(ctx context.Context, runtime Runtime, ruleName string, index i
 	default:
 		base["_agent_result"] = value
 	}
-	return json.Marshal(base)
+	normalized, err := cmn.NormalizeJSONValue(base)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 }
 
 func marshalRuntimeResult(value interface{}) ([]byte, error) {
 	switch result := value.(type) {
 	case []byte:
-		if !json.Valid(result) {
+		normalized, err := cmn.NormalizeJSONDocument(result)
+		if err != nil {
 			return nil, errors.New("runtime returned invalid JSON")
 		}
-		return result, nil
+		return normalized, nil
 	case string:
-		if !json.Valid([]byte(result)) {
+		normalized, err := cmn.NormalizeJSONDocumentString(result)
+		if err != nil {
 			return nil, errors.New("runtime returned invalid JSON")
 		}
-		return []byte(strings.TrimSpace(result)), nil
+		return []byte(strings.TrimSpace(normalized)), nil
 	default:
-		return json.Marshal(result)
+		normalized, err := cmn.NormalizeJSONValue(result)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 	}
 }
 
@@ -485,11 +519,12 @@ func isEmptyJSONDocument(data []byte) bool {
 	if trimmed == "" || trimmed == "null" {
 		return true
 	}
-	var document map[string]interface{}
-	if err := json.Unmarshal([]byte(trimmed), &document); err == nil {
-		return len(document) == 0
+	decoded, err := cmn.DecodeJSONStringUseNumber(trimmed)
+	if err != nil {
+		return false
 	}
-	return false
+	document, ok := decoded.(map[string]interface{})
+	return ok && len(document) == 0
 }
 
 func runHTTPTransform(ctx context.Context, runtime Runtime, step *rs.PostProcessingStep, data []byte) ([]byte, error) {
@@ -519,8 +554,8 @@ func runHTTPTransform(ctx context.Context, runtime Runtime, step *rs.PostProcess
 }
 
 func buildHTTPTransformBody(details map[string]interface{}, data []byte) ([]byte, error) {
-	var input interface{}
-	if err := json.Unmarshal(data, &input); err != nil {
+	input, err := cmn.DecodeJSONUseNumber(data)
+	if err != nil {
 		return nil, errors.New("external transformation input is invalid JSON")
 	}
 	label := "data"
@@ -533,8 +568,8 @@ func buildHTTPTransformBody(details map[string]interface{}, data []byte) ([]byte
 		if !strings.HasPrefix(custom, "{") {
 			custom = "{" + strings.Trim(custom, " ,") + "}"
 		}
-		var fields map[string]interface{}
-		if err := json.Unmarshal([]byte(custom), &fields); err != nil {
+		fields, err := decodeJSONObject([]byte(custom))
+		if err != nil {
 			return nil, errors.New("custom_json is invalid")
 		}
 		for key, value := range fields {
@@ -547,7 +582,7 @@ func buildHTTPTransformBody(details map[string]interface{}, data []byte) ([]byte
 	if secret, ok := details["api_secret"].(string); ok {
 		body["api_secret"] = secret
 	}
-	return json.Marshal(body)
+	return json.Marshal(cmn.PrepareJSONValueForEncoding(body))
 }
 
 func transformHTTP(ctx context.Context, client *http.Client, request HTTPTransformRequest) ([]byte, error) {

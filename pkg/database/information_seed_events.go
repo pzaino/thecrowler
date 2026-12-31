@@ -17,7 +17,6 @@ package database
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 )
 
@@ -121,9 +120,11 @@ func scanInformationSeedEventRows(rows *sql.Rows) ([]Event, error) {
 			event.SourceID = uint64(sourceID.Int64)
 		}
 		if len(details) > 0 {
-			if err := json.Unmarshal(details, &event.Details); err != nil {
-				return nil, fmt.Errorf("failed to decode event details: %w", err)
+			decoded, err := decodeEventDetailsJSON(details)
+			if err != nil {
+				return nil, err
 			}
+			event.Details = decoded
 		} else {
 			event.Details = make(map[string]interface{})
 		}

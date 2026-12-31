@@ -531,10 +531,14 @@ type clickLinkDriver struct {
 func (d *clickLinkDriver) SessionID() string      { return "fake-session" }
 func (d *clickLinkDriver) Title() (string, error) { return "fake title", nil }
 func (d *clickLinkDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
-	if strings.Contains(script, "document.readyState") {
+	switch {
+	case strings.Contains(script, "document.URL"):
+		return "https://example.test/public", nil
+	case strings.Contains(script, "document.readyState"):
 		return "complete", nil
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }
 func (d *clickLinkDriver) Log(log.Type) ([]log.Message, error) { return nil, nil }
 func (d *clickLinkDriver) CurrentURL() (string, error) {
@@ -612,10 +616,14 @@ type clickLinkPreActionDriver struct {
 func (d *clickLinkPreActionDriver) SessionID() string      { return "fake-session" }
 func (d *clickLinkPreActionDriver) Title() (string, error) { return "fake title", nil }
 func (d *clickLinkPreActionDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
-	if strings.Contains(script, "document.readyState") {
+	switch {
+	case strings.Contains(script, "document.URL"):
+		return "https://example.test/public", nil
+	case strings.Contains(script, "document.readyState"):
 		return "complete", nil
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }
 func (d *clickLinkPreActionDriver) Log(log.Type) ([]log.Message, error) { return nil, nil }
 func (d *clickLinkPreActionDriver) CurrentURL() (string, error) {

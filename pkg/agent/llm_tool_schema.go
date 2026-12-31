@@ -19,22 +19,15 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
-// jsonSchemaCompileMu serializes JSON Schema compilation: the underlying
-// implementation keeps an unsynchronized global keyword registry, so
-// concurrent compiles race. Validation of already-compiled schemas stays
-// lock-free; compiles are tiny and infrequent.
-var jsonSchemaCompileMu sync.Mutex
-
-// compileJSONSchema unmarshals one schema document for dialect checks.
+// compileJSONSchema unmarshals and compiles one schema document for dialect
+// checks. Each compilation uses an independent compiler instance, so no
+// package-level lock is required.
 func compileJSONSchema(doc []byte) (jsonschema.Schema, error) {
 	var compiled jsonschema.Schema
-	jsonSchemaCompileMu.Lock()
-	defer jsonSchemaCompileMu.Unlock()
 	if err := json.Unmarshal(doc, &compiled); err != nil {
 		return compiled, err
 	}
@@ -65,10 +58,17 @@ func checkParameterSchema(params map[string]any, toolIndex int) error {
 	if err != nil {
 		return schemaError(toolIndex, "", "cannot serialize parameters")
 	}
+	// Run the path-scoped structural checks first so actionable diagnostics
+	// (duplicate required entries, dangling references, empty combinators and
+	// similar semantic issues) are reported consistently. Compilation remains
+	// the fallback for dialect-level keyword shape errors.
+	if err := checkSchemaNode(params, params, toolIndex, ""); err != nil {
+		return err
+	}
 	if _, err := compileJSONSchema(encoded); err != nil {
 		return schemaError(toolIndex, "", "malformed schema (%s)", shortSchemaError(err))
 	}
-	return checkSchemaNode(params, params, toolIndex, "")
+	return nil
 }
 
 // schemaError builds an index- and path-scoped validation error. Messages
@@ -112,7 +112,7 @@ func asSchemaMap(node any) (map[string]any, bool) {
 func checkSchemaNode(node any, root map[string]any, toolIndex int, path string) error {
 	schema, ok := asSchemaMap(node)
 	if !ok {
-		return schemaError(toolIndex, path, "expected schema object")
+		return schemaError(toolIndex, path, "malformed schema: expected schema object")
 	}
 
 	if err := checkSchemaType(schema, toolIndex, path); err != nil {
@@ -162,18 +162,18 @@ func checkSchemaType(schema map[string]any, toolIndex int, path string) error {
 	}
 	if name, ok := raw.(string); ok {
 		if !validSchemaTypes[name] {
-			return schemaError(toolIndex, joinPath(path, "type"), "unknown type %q", name)
+			return schemaError(toolIndex, joinPath(path, "type"), "malformed schema: unknown type %q", name)
 		}
 		return nil
 	}
 	list, ok := raw.([]any)
 	if !ok || len(list) == 0 {
-		return schemaError(toolIndex, joinPath(path, "type"), "expected type name or non-empty array")
+		return schemaError(toolIndex, joinPath(path, "type"), "malformed schema: expected type name or non-empty array")
 	}
 	for _, entry := range list {
 		name, ok := entry.(string)
 		if !ok || !validSchemaTypes[name] {
-			return schemaError(toolIndex, joinPath(path, "type"), "unknown type %q", fmt.Sprintf("%v", entry))
+			return schemaError(toolIndex, joinPath(path, "type"), "malformed schema: unknown type %q", fmt.Sprintf("%v", entry))
 		}
 	}
 	return nil
@@ -192,7 +192,10 @@ func checkSchemaRequired(schema map[string]any, toolIndex int, path string) erro
 	names := make([]string, 0, len(list))
 	for _, entry := range list {
 		name, ok := entry.(string)
-		if !ok || strings.TrimSpace(name) == "" {
+		if !ok {
+			return schemaError(toolIndex, joinPath(path, "required"), "expected array of strings")
+		}
+		if strings.TrimSpace(name) == "" {
 			return schemaError(toolIndex, joinPath(path, "required"), "expected array of nonempty strings")
 		}
 		if seen[name] {
@@ -226,7 +229,7 @@ func checkSchemaProperties(schema map[string]any, root map[string]any, toolIndex
 	}
 	props, ok := asSchemaMap(raw)
 	if !ok {
-		return schemaError(toolIndex, joinPath(path, "properties"), "expected object")
+		return schemaError(toolIndex, joinPath(path, "properties"), "malformed schema: expected object")
 	}
 	for name, subschema := range props {
 		if strings.TrimSpace(name) == "" {
@@ -263,7 +266,7 @@ func checkSchemaCombinators(schema map[string]any, root map[string]any, toolInde
 		}
 		list, ok := raw.([]any)
 		if !ok || len(list) == 0 {
-			return schemaError(toolIndex, joinPath(path, keyword), "expected non-empty array of schemas")
+			return schemaError(toolIndex, joinPath(path, keyword), "malformed schema: expected non-empty array of schemas")
 		}
 		for i, subschema := range list {
 			if err := checkSchemaNode(subschema, root, toolIndex, joinPath(path, keyword+"["+strconv.Itoa(i)+"]")); err != nil {

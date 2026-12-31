@@ -30,7 +30,7 @@ func setupSourceOwnershipTest(t *testing.T) cdb.Handler {
 	t.Cleanup(cleanup)
 	dbHandler = handler
 	dbAdmission = newDBAdmissionGate(1)
-	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "test-secret", TokenTTL: 60}
+	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "crowler-test-hmac-secret-32-bytes-minimum", Audience: "crowler-api", TokenTTL: 60}
 	setupMCPMutationApprovalFactory(t)
 
 	db := handler.(*sourceAPITestHandler).db
@@ -41,6 +41,7 @@ func setupSourceOwnershipTest(t *testing.T) cdb.Handler {
 		`CREATE TABLE UserRoles (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (user_id, role_id))`,
 		`CREATE TABLE UserScopes (user_id INTEGER NOT NULL, scope_id INTEGER NOT NULL, PRIMARY KEY (user_id, scope_id))`,
 		`CREATE TABLE RoleScopes (role_id INTEGER NOT NULL, scope_id INTEGER NOT NULL, PRIMARY KEY (role_id, scope_id))`,
+		`CREATE TABLE AuthRevokedTokens (token_id TEXT PRIMARY KEY, expires_at TIMESTAMP NOT NULL)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("create auth table: %v", err)

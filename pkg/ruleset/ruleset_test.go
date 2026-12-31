@@ -8,7 +8,7 @@ import (
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 const (

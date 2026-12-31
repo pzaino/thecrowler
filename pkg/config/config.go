@@ -554,6 +554,12 @@ func LoadConfig(confName string) (Config, error) {
 
 	logConfig := config
 	logConfig.Email = config.Email.Redacted()
+	if logConfig.API.Auth.HMACSecret != "" {
+		logConfig.API.Auth.HMACSecret = "[REDACTED]"
+	}
+	if logConfig.Events.Auth.HMACSecret != "" {
+		logConfig.Events.Auth.HMACSecret = "[REDACTED]"
+	}
 	cmn.DebugMsg(cmn.DbgLvlDebug5, "Configuration file loaded: %#v", logConfig)
 
 	return config, err
@@ -689,7 +695,9 @@ func (c *Config) Validate() error {
 	if err := c.validateAPI(); err != nil {
 		return err
 	}
-	c.validateEvents()
+	if err := c.validateEvents(); err != nil {
+		return err
+	}
 	if err := c.validateVDI(); err != nil {
 		return err
 	}
@@ -1506,10 +1514,13 @@ func (c *Config) validateAPI() error {
 	if c.API.WriteTimeout < 1 {
 		c.API.WriteTimeout = 30
 	}
+	if err := ValidateAuthConfig(c.API.Auth); err != nil {
+		return fmt.Errorf("api.auth: %w", err)
+	}
 	return nil
 }
 
-func (c *Config) validateEvents() {
+func (c *Config) validateEvents() error {
 	// Check Events
 	if strings.TrimSpace(c.Events.Host) == "" {
 		c.Events.Host = stdHost
@@ -1535,6 +1546,10 @@ func (c *Config) validateEvents() {
 	if c.Events.WriteTimeout < 1 {
 		c.Events.WriteTimeout = 30
 	}
+	if err := ValidateAuthConfig(c.Events.Auth); err != nil {
+		return fmt.Errorf("events.auth: %w", err)
+	}
+	return nil
 }
 
 func (c *Config) validateVDI() error {
@@ -2465,6 +2480,8 @@ func CombineConfigs(dstConfig Config, srcConfig SourceConfig) Config {
 //   - CheckForRobots: nil inherits crawler.check_for_robots. When set it
 //     becomes the effective opt-in for this source's robots policy and is
 //     intentionally copied by value.
+//   - AcceptInsecureCerts: resolved separately into ProcessContext because it
+//     is a browser-session capability, not a merged global Config field.
 //
 // dstConfig is the per-source merged copy, never the process-global
 // configuration, so this cannot leak between sources.
@@ -2482,6 +2499,13 @@ func applySourceCrawlingOverrides(dstConfig *Config, crawling CrawlingConfig) {
 	if crawling.CheckForRobots != nil {
 		dstConfig.Crawler.CheckForRobots = *crawling.CheckForRobots
 	}
+}
+
+// EffectiveAcceptInsecureCerts reports whether this source explicitly opted
+// into the browser's acceptInsecureCerts capability. An omitted value and an
+// explicit false both return false.
+func (c CrawlingConfig) EffectiveAcceptInsecureCerts() bool {
+	return c.AcceptInsecureCerts != nil && *c.AcceptInsecureCerts
 }
 
 // EffectiveFollowRedirects reports the redirect policy that applies to this

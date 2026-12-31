@@ -28,7 +28,7 @@ func TestPostgresSourcePagesHTTPAuthorizationAndResults(t *testing.T) {
 	})
 	dbHandler = handler
 	dbAdmission = newDBAdmissionGate(1)
-	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "test-secret", TokenTTL: 60}
+	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "crowler-test-hmac-secret-32-bytes-minimum", Audience: "crowler-api", TokenTTL: 60}
 
 	ownerID := uint64(990000 + time.Now().UnixNano()%10000)
 	otherID := ownerID + 1

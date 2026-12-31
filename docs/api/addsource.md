@@ -39,7 +39,7 @@ The POST request should be in the following format:
       "crawler": {                                  //
         "browsing_mode": "recursive",               //            Browsing mode, so far recursive seems to work best for most sources
         "max_depth": 2,                             //            Maximum depth of crawling for this source
-        "max_links": 15                             //            Maximum number of total links to collect and crawl for this source
+        "max_links": 15                             //            Maximum successfully collected pages for this source crawl attempt, including the initial page (0 = unlimited)
                                                     // ... more options, check the "crawler" documentation for more details
       }
     }
@@ -125,6 +125,11 @@ and a local `Users.user_id` mapping:
   verified source ownership (`SourceOwnership`) or the `admin`/`superadmin`
   role. A zero, unknown or legacy-unverified `Sources.usr_id` fails closed for
   ordinary users.
+- Send mutations as POST. `/v1/source/remove` and `/v1/source/vacuum` accept
+  a JSON body containing `url` or `source_id` (for example
+  `{"url":"https://example.com"}`). They still accept deprecated GET requests
+  (`?q=...`) with `Deprecation` and `Warning` response headers; POST is
+  preferred. Other HTTP methods return 405 with an `Allow` header.
 - Source ownership cannot be changed through add or update. Reassignment or
   legacy-ownership verification requires
   `POST /v1/console/source/ownership/verify` by an administrator, which records

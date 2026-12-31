@@ -8,9 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
 	yamlv2 "gopkg.in/yaml.v2"
 	yamlv3 "gopkg.in/yaml.v3"
+
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 func TestSourceProxyDecodingAndNormalization(t *testing.T) {

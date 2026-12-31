@@ -1383,6 +1383,9 @@ func ResetVDI(ctx ProcessContextInterface, browserType int) error {
 		return fmt.Errorf("ResetVDI: failed to reconnect to VDI: %w", err)
 	}
 	*ctx.GetWebDriver() = newDriver
+	if tracker, ok := ctx.(SessionCertificatePolicyTracker); ok && newDriver != nil {
+		tracker.RecordSessionCertificatePolicy(newDriver.SessionID(), acceptInsecureCertsForContext(ctx))
+	}
 	if resetter, ok := ctx.(interface{ ResetVDITerminationVerification() }); ok {
 		resetter.ResetVDITerminationVerification()
 	}
@@ -1934,6 +1937,16 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		browser = BrowserChrome
 	}
 
+	acceptInsecureCerts := acceptInsecureCertsForContext(ctx)
+	if acceptInsecureCerts && !browserSupportsAcceptInsecureCerts(browser) {
+		return nil, fmt.Errorf(
+			"accept_insecure_certs is not supported by browser %q on VDI %q",
+			browser, sel.Config.Name)
+	}
+	if err := enforceSessionCertificatePolicyIsolation(ctx, acceptInsecureCerts, sel.Config.Name); err != nil {
+		return nil, err
+	}
+
 	// If it's not being initialized yet, initialize the UserAgentsDB
 	if cmn.UADB.IsEmpty() {
 		err := cmn.UADB.InitUserAgentsDB()
@@ -1946,6 +1959,11 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 	// The capability carries the normalized name (chromium registers as
 	// chrome); selection and camouflage keep the configured browser type.
 	caps := selenium.Capabilities{"browserName": webdriverBrowserName(browser)}
+	if browserSupportsAcceptInsecureCerts(browser) {
+		// Standard W3C WebDriver capability, scoped to this browser session.
+		// False is explicit so omitted/false sources both keep enforcement on.
+		caps["acceptInsecureCerts"] = acceptInsecureCerts
+	}
 
 	// Get process configuration
 	pConfig := ctx.GetConfig()
@@ -2232,6 +2250,9 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 		if err == nil {
 			break
 		}
+		if policyErr := sessionCreationPolicyError(err, acceptInsecureCerts, sel.Config.Name); policyErr != nil {
+			return nil, policyErr
+		}
 
 		if (i == 0) || ((i % maxRetry) == 0) {
 			cmn.DebugMsg(cmn.DbgLvlError, VDIConnError, err, 5)
@@ -2245,6 +2266,9 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 	if err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "to connect to the VDI: %v, no more retries left, setting crawling as failed for '%s'", err, sel.Config.Name)
 		return nil, err
+	}
+	if tracker, ok := ctx.(SessionCertificatePolicyTracker); ok {
+		tracker.RecordSessionCertificatePolicy(wd.SessionID(), acceptInsecureCerts)
 	}
 	// Sleep a few milliseconds to give time for the session to be fully established before we start sending commands to it
 	time.Sleep(500 * time.Millisecond)
@@ -2372,6 +2396,13 @@ func ConnectVDI(ctx ProcessContextInterface, sel SeleniumInstance, browseType in
 			if err2 != nil {
 				cmn.DebugMsg(cmn.DbgLvlError, "failed to block .mp4 URLs: %v", err2)
 			}
+		}
+		// Page events are core navigation evidence (for example
+		// Page.frameNavigated for committed browser error documents) and
+		// must not depend on optional XHR/page-event collection flags or on
+		// Network domain setup succeeding.
+		if pageErr := EnablePage(wd, ctx.GetConfig().Crawler.CDPDelay); pageErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "failed to enable CDP Page domain: %v", pageErr)
 		}
 	}
 

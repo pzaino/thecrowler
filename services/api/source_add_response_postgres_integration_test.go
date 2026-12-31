@@ -26,7 +26,7 @@ func TestPostgresPerformAddSourceReturnsPersistedUID(t *testing.T) {
 		config.API.Auth = oldAuth
 	})
 	dbHandler = handler
-	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "test-secret", TokenTTL: 60}
+	config.API.Auth = cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "crowler-test-hmac-secret-32-bytes-minimum", Audience: "crowler-api", TokenTTL: 60}
 
 	ownerID := uint64(770000 + time.Now().UnixNano()%10000)
 	ownerName := fmt.Sprintf("pg-uid-owner-%d", ownerID)

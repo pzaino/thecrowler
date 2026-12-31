@@ -13,6 +13,14 @@ import (
 	"github.com/jhillyerd/enmime/v2"
 )
 
+type legacyCauseError struct {
+	message string
+	cause   error
+}
+
+func (e legacyCauseError) Error() string { return e.message }
+func (e legacyCauseError) Cause() error  { return e.cause }
+
 func TestMailReadPartErrorPolicy(t *testing.T) {
 	t.Parallel()
 
@@ -128,6 +136,45 @@ func TestMailReadPartErrorPolicy(t *testing.T) {
 			name: "standard wrapped genuine corrupt input remains outside built-in policy",
 			part: policyPart("text/plain", "base64", ""),
 			err:  fmt.Errorf("decode: %w", base64.CorruptInputError(4)),
+			want: false,
+		},
+		{
+			name: "legacy cause-wrapped genuine corrupt input on plain text",
+			part: policyPart("text/plain", "base64", ""),
+			err:  legacyCauseError{message: "decode: corrupt input", cause: base64.CorruptInputError(4)},
+			want: true,
+		},
+		{
+			name: "legacy cause-wrapped genuine corrupt input on HTML",
+			part: policyPart("text/html", "base64", ""),
+			err:  legacyCauseError{message: "decode: corrupt input", cause: base64.CorruptInputError(4)},
+			want: true,
+		},
+		{
+			name: "nested legacy cause-wrapped genuine corrupt input on plain text",
+			part: policyPart("text/plain", "base64", ""),
+			err: legacyCauseError{
+				message: "outer",
+				cause:   legacyCauseError{message: "inner", cause: base64.CorruptInputError(4)},
+			},
+			want: true,
+		},
+		{
+			name: "legacy cause-wrapped genuine corrupt input on binary attachment",
+			part: policyPart("application/octet-stream", "base64", `attachment; filename="broken.bin"`),
+			err:  legacyCauseError{message: "decode: corrupt input", cause: base64.CorruptInputError(4)},
+			want: false,
+		},
+		{
+			name: "legacy cause-wrapped genuine corrupt input on other text subtype",
+			part: policyPart("text/csv", "base64", ""),
+			err:  legacyCauseError{message: "decode: corrupt input", cause: base64.CorruptInputError(4)},
+			want: false,
+		},
+		{
+			name: "legacy cause-wrapped unrelated error on base64 text part",
+			part: policyPart("text/plain", "base64", ""),
+			err:  legacyCauseError{message: "decode failed", cause: errors.New("disk read failed")},
 			want: false,
 		},
 		{

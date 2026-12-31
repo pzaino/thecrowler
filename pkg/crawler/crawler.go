@@ -108,12 +108,12 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			}
 		}
 		if args.Status != nil {
-			args.Status.EndTime = time.Now()
+			args.Status.SetEndTime(time.Now())
 			args.Status.PipelineRunning.Store(3)
 			args.Status.PipelineStage.Store(PipelineStageFailed)
 			args.Status.Finalized.Store(true)
 			args.Status.TotalErrors.Add(1)
-			args.Status.LastError = crawlErr.Error()
+			args.Status.SetLastError(crawlErr.Error())
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, "Crawling process aborted for source: %s", args.Src.URL)
 		if args.WG != nil {
@@ -148,7 +148,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			if processCtx.Status != nil {
 				processCtx.Status.PipelineRunning.Store(3)
 				processCtx.Status.TotalErrors.Add(1)
-				processCtx.Status.LastError = retErr.Error()
+				processCtx.Status.SetLastError(retErr.Error())
 			}
 			processCtx.abortCrawl("panic")
 			cmn.DebugMsg(cmn.DbgLvlError, "recovered panic while crawling source %d: %v",
@@ -163,7 +163,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	if err := processCtx.checkCrawlFence(); err != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		processCtx.Status.LastError = err.Error()
+		processCtx.Status.SetLastError(err.Error())
 		return err
 	}
 	// Authoritative pre-work check: the local handoff identity is not
@@ -172,14 +172,14 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	if err := processCtx.validateFencedClaim(); err != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		processCtx.Status.LastError = err.Error()
+		processCtx.Status.SetLastError(err.Error())
 		cmn.DebugMsg(cmn.DbgLvlWarn,
 			"fenced claim is not current for source %s: %v", args.Src.URL, err)
 		return err
 	}
 
 	// Pipeline has started.
-	processCtx.Status.StartTime = time.Now()
+	processCtx.Status.SetStartTime(time.Now())
 	processCtx.Status.PipelineRunning.Store(1) // active pipeline (stage distinguishes waiting/running)
 	processCtx.Status.PipelineStage.Store(PipelineStageBrowserStarting)
 	processCtx.SelInstance = sel
@@ -189,7 +189,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	processCtx.pStatus = 1 // Processing started
 
 	cid := processCtx.GetContextID()
-	processCtx.Status.ContextID = cid // Store context ID in status (this should be the only place where it's set!)
+	processCtx.Status.SetContextID(cid) // Store context ID in status (this should be the only place where it's set!)
 
 	if contentTypeDetectionMap.IsEmpty() {
 		cmn.DebugMsg(cmn.DbgLvlDebug, "Content type detection rules are empty, loading them...")
@@ -237,6 +237,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			sourceCfg.Custom = sessionCfg.Custom
 			processCtx.enforceFinalURLScope = sourceCfg.CrawlingConfig.EnforceFinalURLScope != nil &&
 				*sourceCfg.CrawlingConfig.EnforceFinalURLScope
+			processCtx.acceptInsecureCerts = sourceCfg.CrawlingConfig.EffectiveAcceptInsecureCerts()
 		}
 
 		customSticky, customStickyErr := cfg.SourceCustomVDIHasSticky(sourceCfg.Custom)
@@ -247,17 +248,18 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		explicitSticky := sourceCfg.CrawlingConfig.StickySession != nil && *sourceCfg.CrawlingConfig.StickySession
 		robotsRequested := sourceCfg.CrawlingConfig.CheckForRobots != nil
 		finalURLScopeRequested := sourceCfg.CrawlingConfig.EnforceFinalURLScope != nil && *sourceCfg.CrawlingConfig.EnforceFinalURLScope
+		acceptInsecureRequested := sourceCfg.CrawlingConfig.AcceptInsecureCerts != nil && *sourceCfg.CrawlingConfig.AcceptInsecureCerts
 		_, hasVDIOverride := sourceCfg.Custom["vdi"]
 
 		if sourceCfgErr == nil {
 			combined, cfgErr := cfg.CombineConfig(processCtx.config, sourceRaw)
 			if cfgErr != nil {
-				if explicitSticky || customSticky || hasVDIOverride || robotsRequested || finalURLScopeRequested {
+				if explicitSticky || customSticky || hasVDIOverride || robotsRequested || finalURLScopeRequested || acceptInsecureRequested {
 					// A sticky request, an explicit robots opt-in, a final-URL
-					// scope opt-in or a VDI override is privileged. An
-					// unrelated malformed field must not silently drop the
-					// selected profile/proxy, change the effective VDI or
-					// discard the requested policy.
+					// scope opt-in, a certificate acceptance opt-in or a VDI
+					// override is privileged. An unrelated malformed field must
+					// not silently drop the selected profile/proxy, change the
+					// effective VDI or discard the requested policy.
 					sourceCfgErr = fmt.Errorf("decoding source configuration: %w", cfgErr)
 					cmn.DebugMsg(cmn.DbgLvlError, "%v", sourceCfgErr)
 				} else {
@@ -302,13 +304,13 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	if err := processCtx.checkCrawlFence(); err != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		processCtx.Status.LastError = err.Error()
+		processCtx.Status.SetLastError(err.Error())
 		return err
 	}
 	if sourceCfgErr != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		processCtx.Status.LastError = sourceCfgErr.Error()
+		processCtx.Status.SetLastError(sourceCfgErr.Error())
 		err = sourceCfgErr
 		return err
 	}
@@ -318,7 +320,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	if customStickyErr != nil {
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		processCtx.Status.LastError = customStickyErr.Error()
+		processCtx.Status.SetLastError(customStickyErr.Error())
 		err = customStickyErr
 		return err
 	}
@@ -327,7 +329,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			stickyErr := fmt.Errorf("sticky_session is only supported for browser-backed web sources")
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = stickyErr.Error()
+			processCtx.Status.SetLastError(stickyErr.Error())
 			err = stickyErr
 			return err
 		}
@@ -337,7 +339,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		if sessionErr := processCtx.resolveNonWebSourceSession(protocol, sel, sourceCfg, sourceRaw); sessionErr != nil {
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = sessionErr.Error()
+			processCtx.Status.SetLastError(sessionErr.Error())
 			err = sessionErr
 			return err
 		}
@@ -352,7 +354,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		if selectionErr != nil {
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = selectionErr.Error()
+			processCtx.Status.SetLastError(selectionErr.Error())
 			err = selectionErr
 			return err
 		}
@@ -360,7 +362,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		if stickyErr := validateStickySourceBoundary(selection.Sticky, protocol, sourceCfg.CrawlingConfig, args.Src.URL); stickyErr != nil {
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = stickyErr.Error()
+			processCtx.Status.SetLastError(stickyErr.Error())
 			err = stickyErr
 			return err
 		}
@@ -385,19 +387,19 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		if err != nil {
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = err.Error()
+			processCtx.Status.SetLastError(err.Error())
 			cmn.DebugMsg(cmn.DbgLvlError, "crawling email source %s: %v", args.Src.URL, err)
 			return err
 		}
 		processCtx.Status.PipelineRunning.Store(2)
-		processCtx.Status.EndTime = time.Now()
+		processCtx.Status.SetEndTime(time.Now())
 		return nil
 	case SourceProtocolNetwork:
 		processCtx.Status.PipelineStage.Store(PipelineStageRunning)
 		if err := processCtx.checkCrawlFence(); err != nil {
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = err.Error()
+			processCtx.Status.SetLastError(err.Error())
 			return err
 		}
 		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-CrawlWebsite] URL %s has no HTTP(S) or FTP(S) protocol, collecting network information only...", args.Src.URL)
@@ -410,11 +412,11 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			crawlErr := errors.New("network information collection failed")
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = crawlErr.Error()
+			processCtx.Status.SetLastError(crawlErr.Error())
 			cmn.DebugMsg(cmn.DbgLvlError,
 				"network information collection failed for %s", args.Src.URL)
 			UpdateSourceStateForCrawl(processCtx, args, crawlErr)
-			processCtx.Status.EndTime = time.Now()
+			processCtx.Status.SetEndTime(time.Now())
 			err = crawlErr
 			return err
 		}
@@ -425,7 +427,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			// operation for work that never reached the index.
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = crawlErr.Error()
+			processCtx.Status.SetLastError(crawlErr.Error())
 			if errors.Is(crawlErr, errCrawlFenced) {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"network information indexing cancelled for %s: %v", args.Src.URL, indexErr)
@@ -433,13 +435,13 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 				cmn.DebugMsg(cmn.DbgLvlError, "indexing network information: %v", indexErr)
 			}
 			UpdateSourceStateForCrawl(processCtx, args, crawlErr)
-			processCtx.Status.EndTime = time.Now()
+			processCtx.Status.SetEndTime(time.Now())
 			err = crawlErr
 			return err
 		}
 		processCtx.Status.PipelineRunning.Store(2)
 		UpdateSourceStateForCrawl(processCtx, args, nil)
-		processCtx.Status.EndTime = time.Now()
+		processCtx.Status.SetEndTime(time.Now())
 		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-CrawlWebsite] Finished collecting network information for: %s", args.Src.URL)
 		return nil
 	case SourceProtocolWeb:
@@ -455,10 +457,10 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	})
 	if err != nil {
 		UpdateSourceStateForCrawl(processCtx, args, err)
-		processCtx.Status.EndTime = time.Now()
+		processCtx.Status.SetEndTime(time.Now())
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		processCtx.Status.LastError = err.Error()
+		processCtx.Status.SetLastError(err.Error())
 		cmn.DebugMsg(cmn.DbgLvlError, "starting browser-backed crawl: %v", err)
 		return err
 	}
@@ -503,8 +505,8 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 	}
 
 	// Extract URLs patterns the user wants to include/exclude
-	processCtx.userURLPatterns = make([]string, 0)
-	processCtx.userURLBlockPatterns = make([]string, 0)
+	userURLPatterns := make([]string, 0)
+	userURLBlockPatterns := make([]string, 0)
 
 	// Navigate the hierarchy: execution_plan -> conditions -> url_patterns
 	if executionPlanRaw, ok := sourceConfig["execution_plan"]; ok {
@@ -519,7 +521,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 									// Convert []interface{} to []string
 									for _, pattern := range urlPatterns {
 										if strPattern, ok := pattern.(string); ok {
-											processCtx.userURLPatterns = append(processCtx.userURLPatterns, strPattern)
+											userURLPatterns = append(userURLPatterns, strPattern)
 										}
 									}
 								}
@@ -529,7 +531,7 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 									// Convert []interface{} to []string
 									for _, pattern := range urlBlockPatterns {
 										if strPattern, ok := pattern.(string); ok {
-											processCtx.userURLBlockPatterns = append(processCtx.userURLBlockPatterns, strPattern)
+											userURLBlockPatterns = append(userURLBlockPatterns, strPattern)
 										}
 									}
 								}
@@ -540,6 +542,8 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			}
 		}
 	}
+	processCtx.setUserURLPatterns(userURLPatterns)
+	processCtx.userURLBlockPatterns = userURLBlockPatterns
 
 	done := make(chan struct{})
 
@@ -556,11 +560,11 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		pageSource, htmlContent, initialLinks, tErr := processCtx.CrawlInitialURL(processCtx.SelInstance)
 		if tErr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "crawling initial URL: %v", tErr)
-			processCtx.Status.EndTime = time.Now()
+			processCtx.Status.SetEndTime(time.Now())
 			processCtx.Status.CrawlingRunning.Store(3)
 			processCtx.Status.PipelineRunning.Store(3)
 			processCtx.Status.TotalErrors.Add(1)
-			processCtx.Status.LastError = tErr.Error()
+			processCtx.Status.SetLastError(tErr.Error())
 			return
 		}
 		processCtx.RefreshCrawlingTimer()
@@ -629,11 +633,11 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 			cmn.DebugMsg(cmn.DbgLvlError, "refreshing VDI connection: %v", tErr)
 			if processCtx != nil {
 				if processCtx.Status != nil {
-					processCtx.Status.EndTime = time.Now()
+					processCtx.Status.SetEndTime(time.Now())
 					processCtx.Status.CrawlingRunning.Store(3)
 					processCtx.Status.PipelineRunning.Store(3)
 					processCtx.Status.TotalErrors.Add(1)
-					processCtx.Status.LastError = tErr.Error()
+					processCtx.Status.SetLastError(tErr.Error())
 				}
 			}
 			return
@@ -669,117 +673,16 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		} else {
 			processCtx.Status.HTTPInfoRunning.Store(2)
 		}
+		// Any early return from this crawl goroutine must still account for
+		// the background network/HTTP information collectors before the
+		// attempt can be finalized.
+		defer processCtx.wgNetInfo.Wait()
 
-		// Crawl the website
-		allLinks := initialLinks // links extracted from the initial page
-		var currentDepth int
-		maxDepth := checkMaxDepth(processCtx.config.Crawler.MaxDepth) // set a maximum depth for crawling
-		newLinksFound := int32(len(initialLinks))                     // nolint:gosec // this is generated by the code and handled by the code
-		processCtx.Status.TotalLinks.Store(newLinksFound)
-		if processCtx.source.Restricted != 0 {
-			// Restriction level is higher than 0, so we need to crawl the website
-			for (currentDepth < maxDepth) && (newLinksFound > 0) {
-				// Create a channel to enqueue jobs
-				jobs := make(chan LinkItem, len(allLinks))
-				// Create a channel to collect errors
-				errChan := make(chan error, config.Crawler.Workers-usedWorkersFromPool)
-
-				// Launch worker goroutines
-				for w := 1; w <= config.Crawler.Workers-usedWorkersFromPool; w++ {
-					processCtx.wg.Add(1)
-
-					go func(w int) {
-						defer processCtx.wg.Done()
-						if err := worker(processCtx, w, jobs); err != nil {
-							// Send any error from the worker to the error channel
-							errChan <- err
-						}
-					}(w)
-				}
-
-				// Enqueue jobs (allLinks)
-				for _, link := range allLinks {
-					jobs <- link
-				}
-				close(jobs)
-				cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-CrawlWebsite] Enqueued jobs: %d", len(allLinks))
-
-				// Wait for workers to finish and collect new links
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-CrawlWebsite] Waiting for workers to finish...")
-				processCtx.wg.Wait()
-				close(errChan)
-
-				// Handle any errors from workers. This goroutine deliberately
-				// does not write the outer crawl error: that variable is read
-				// by the deferred terminal reporter after the select and must
-				// only be written by the CrawlWebsite goroutine.
-				for workerErr := range errChan {
-					if workerErr != nil {
-						// Log the error
-						cmn.DebugMsg(cmn.DbgLvlError, "Worker error: %v", workerErr)
-
-						// A fenced crawl must fail when an in-scope page could
-						// not be indexed, even if the failure is not marked
-						// critical for the legacy path.
-						if fencedIndexingFailure(processCtx.sourceCrawl, workerErr) {
-							processCtx.Status.EndTime = time.Now()
-							processCtx.Status.CrawlingRunning.Store(3)
-							processCtx.Status.PipelineRunning.Store(3)
-							processCtx.Status.TotalErrors.Add(1)
-							processCtx.Status.LastError = workerErr.Error()
-							cmn.DebugMsg(cmn.DbgLvlError,
-								"fenced crawl failed on page indexing: %v", workerErr)
-							return
-						}
-
-						// Check if the error contains errCriticalError
-						if strings.Contains(workerErr.Error(), errCriticalError) {
-							// Update source with error state
-							processCtx.Status.EndTime = time.Now()
-							processCtx.Status.CrawlingRunning.Store(3)
-							processCtx.Status.PipelineRunning.Store(3)
-							processCtx.Status.TotalErrors.Add(1)
-							processCtx.Status.LastError = workerErr.Error()
-
-							// Log the critical error and return to stop processing
-							cmn.DebugMsg(cmn.DbgLvlError, "encountered "+errCriticalError+": %v. Stopping crawling for Source: %d", workerErr, processCtx.source.ID)
-							return
-						}
-					}
-				}
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-CrawlWebsite] All workers finished.")
-
-				// Prepare for the next iteration
-				func() {
-					processCtx.linksMutex.Lock()
-					defer processCtx.linksMutex.Unlock()
-					if len(processCtx.newLinks) > 0 {
-						// If MaxLinks is set, limit the number of new links
-						if processCtx.config.Crawler.MaxLinks > 0 && ((processCtx.Status.TotalPages.Load() + int32(len(processCtx.newLinks))) > int32(processCtx.config.Crawler.MaxLinks)) { // nolint:gosec // this is generated by the code and handled by the code
-							linksToCrawl := int32(processCtx.config.Crawler.MaxLinks) - processCtx.Status.TotalPages.Load() // nolint:gosec // this is generated by the code and handled by the code
-							if linksToCrawl <= 0 {
-								// Remove all new links
-								processCtx.newLinks = []LinkItem{}
-							} else {
-								processCtx.newLinks = processCtx.newLinks[:linksToCrawl]
-							}
-						}
-						newLinksFound = int32(len(processCtx.newLinks)) // nolint:gosec // this is generated by the code and handled by the code
-						processCtx.Status.TotalLinks.Add(newLinksFound)
-						allLinks = processCtx.newLinks
-					} else {
-						newLinksFound = 0
-					}
-					processCtx.newLinks = []LinkItem{} // reset newLinks
-				}()
-
-				// Increment the current depth
-				currentDepth++
-				processCtx.Status.CurrentDepth.Add(1)
-				if processCtx.config.Crawler.MaxDepth == 0 {
-					maxDepth = currentDepth + 1
-				}
-			}
+		// Crawl the website. The frontier loop keeps discovered candidates
+		// independent from the successful-page budget and reserves page slots
+		// atomically across workers.
+		if frontierErr := processCtx.crawlWebFrontier(initialLinks, config.Crawler.Workers-usedWorkersFromPool); frontierErr != nil {
+			return
 		}
 
 		if processCtx.config.Crawler.ResetCookiesPolicy == cmn.AlwaysStr {
@@ -798,8 +701,24 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		// Index the network information
 		processCtx.wgNetInfo.Wait()
 
+		// Do not overwrite an abort/failure recorded while the crawl was
+		// draining with a successful terminal state.
+		if processCtx.crawlAborted() || processCtx.Status.PipelineRunning.Load() == 3 {
+			processCtx.Status.CrawlingRunning.Store(3)
+			processCtx.Status.PipelineRunning.Store(3)
+			processCtx.Status.SetEndTime(time.Now())
+			if processCtx.Status.GetLastError() == "" {
+				if abortErr := processCtx.GetVDIAbortError(); abortErr != nil {
+					processCtx.Status.SetLastError(abortErr.Error())
+				} else {
+					processCtx.Status.SetLastError("crawling failed")
+				}
+			}
+			return
+		}
+
 		// Pipeline has completed
-		processCtx.Status.EndTime = time.Now()
+		processCtx.Status.SetEndTime(time.Now())
 		processCtx.Status.PipelineRunning.Store(2)
 	}()
 
@@ -814,9 +733,9 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		processCtx.Status.PipelineRunning.Store(3)
 		processCtx.Status.CrawlingRunning.Store(3)
 		processCtx.Status.TotalErrors.Add(1)
-		// Status.LastError is a plain field the crawl worker may still write
-		// while it drains. The stable timeout reason is carried by the abort
-		// state and the terminal result instead of racing that field.
+		// Mark the attempt terminal before cancelling its context so a racing
+		// worker cannot classify the timeout as an unclassified abort and
+		// overwrite LastError or increment errors a second time.
 		processCtx.abortCrawl("timeout")
 		if !awaitCrawlQuiescence(done, crawlShutdownGrace) {
 			processCtx.quarantineSession("timeout: crawl worker did not quiesce")
@@ -825,12 +744,20 @@ func CrawlWebsite(args *Pars, sel vdi.SeleniumInstance, releaseVDI chan<- vdi.Se
 		err = errCrawlTimeout
 		return err
 	case <-done:
-		if processCtx.Status.LastError != "" ||
-			processCtx.Status.PipelineRunning.Load() == 3 {
+		lastError := processCtx.Status.GetLastError()
+		if lastError != "" ||
+			processCtx.Status.PipelineRunning.Load() == 3 ||
+			processCtx.crawlAborted() {
 
-			if processCtx.Status.LastError != "" {
-				err = errors.New(processCtx.Status.LastError)
-			} else {
+			switch {
+			case lastError != "":
+				err = errors.New(lastError)
+			case processCtx.crawlAborted():
+				err = processCtx.GetVDIAbortError()
+				if err == nil {
+					err = errCrawlFenced
+				}
+			default:
 				err = errors.New("crawling failed")
 			}
 
@@ -1032,9 +959,13 @@ func closeSession(ctx *ProcessContext,
 	// state. The finalizer must not race it, clear memory it still uses, or
 	// mark the pipeline state it may later update.
 	if !quarantined && ctx.Status != nil {
-		ctx.Status.EndTime = time.Now()
+		ctx.Status.SetEndTime(time.Now())
 		ctx.Status.Finalized.Store(true)
 	}
+	// Operator-visible structured completion diagnostics for capped crawls.
+	// This is emitted once per attempt, including cancellation/terminal
+	// failure, and does not alter persistent status or event contracts.
+	ctx.logMaxLinksCompletionDiagnostics()
 	emitCompletionEvent := false
 	var terminalResult cdb.SourceCrawlTerminalResult
 	if ctx.sourceCrawl != nil {
@@ -1063,11 +994,12 @@ func closeSession(ctx *ProcessContext,
 		cmn.KVStore.CleanSession(ctx.GetContextID())
 		func() {
 			ctx.linksMutex.Lock()
-			defer ctx.linksMutex.Unlock()
 			ctx.newLinks = nil
-			ctx.visitedLinks = nil
+			ctx.deferredLinks = nil
 			ctx.CollectedCookies = nil
+			ctx.linksMutex.Unlock()
 		}()
+		ctx.clearVisitedLinks()
 		ctx.pStatus = 10
 	} else {
 		cmn.DebugMsg(cmn.DbgLvlWarn,
@@ -1095,32 +1027,36 @@ func (ctx *ProcessContext) sourceIDForLogs() uint64 {
 
 // CreateCrawlCompletedEvent creates a new event in the database to indicate that the crawl has completed
 func CreateCrawlCompletedEvent(db cdb.Handler, sourceID uint64, status *Status) error {
+	if status == nil {
+		return errors.New("crawl status is nil")
+	}
+	snapshot := status.Snapshot()
 	lStatus := NonAtomicStatus{
-		PipelineID:      status.PipelineID,
-		SourceID:        status.SourceID,
-		VDIID:           status.VDIID,
-		Source:          status.Source,
-		TotalPages:      status.TotalPages.Load(),
-		TotalLinks:      status.TotalLinks.Load(),
-		TotalSkipped:    status.TotalSkipped.Load(),
-		TotalDuplicates: status.TotalDuplicates.Load(),
-		TotalErrors:     status.TotalErrors.Load(),
-		TotalScraped:    status.TotalScraped.Load(),
-		TotalActions:    status.TotalActions.Load(),
-		TotalFuzzing:    status.TotalFuzzing.Load(),
-		StartTime:       status.StartTime,
-		EndTime:         status.EndTime,
-		CurrentDepth:    status.CurrentDepth.Load(),
-		LastWait:        status.LastWait,
-		LastDelay:       status.LastDelay,
-		LastError:       status.LastError,
-		EmailSummary:    status.EmailSummary,
+		PipelineID:      snapshot.PipelineID,
+		SourceID:        snapshot.SourceID,
+		VDIID:           snapshot.VDIID,
+		Source:          snapshot.Source,
+		TotalPages:      snapshot.TotalPages,
+		TotalLinks:      snapshot.TotalLinks,
+		TotalSkipped:    snapshot.TotalSkipped,
+		TotalDuplicates: snapshot.TotalDuplicates,
+		TotalErrors:     snapshot.TotalErrors,
+		TotalScraped:    snapshot.TotalScraped,
+		TotalActions:    snapshot.TotalActions,
+		TotalFuzzing:    snapshot.TotalFuzzing,
+		StartTime:       snapshot.StartTime,
+		EndTime:         snapshot.EndTime,
+		CurrentDepth:    snapshot.CurrentDepth,
+		LastWait:        snapshot.LastWait,
+		LastDelay:       snapshot.LastDelay,
+		LastError:       snapshot.LastError,
+		EmailSummary:    snapshot.EmailSummary,
 		// Flags values: 0 - Not started yet, 1 - Running, 2 - Completed, 3 - Error
-		NetInfoRunning:  status.NetInfoRunning.Load(),  // Flag to check if network info is already gathered
-		HTTPInfoRunning: status.HTTPInfoRunning.Load(), // Flag to check if HTTP info is already gathered
-		PipelineRunning: status.PipelineRunning.Load(), // Flag to check if the pipeline is still running
-		CrawlingRunning: status.CrawlingRunning.Load(), // Flag to check if the crawling is still running
-		DetectedState:   status.DetectedState.Load(),   // Detected state of the source
+		NetInfoRunning:  snapshot.NetInfoRunning,  // Flag to check if network info is already gathered
+		HTTPInfoRunning: snapshot.HTTPInfoRunning, // Flag to check if HTTP info is already gathered
+		PipelineRunning: snapshot.PipelineRunning, // Flag to check if the pipeline is still running
+		CrawlingRunning: snapshot.CrawlingRunning, // Flag to check if the crawling is still running
+		DetectedState:   snapshot.DetectedState,   // Detected state of the source
 	}
 
 	// Convert Status into a JSON string
@@ -1128,10 +1064,10 @@ func CreateCrawlCompletedEvent(db cdb.Handler, sourceID uint64, status *Status) 
 	if err != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, "marshalling status to JSON: %v", err)
 	}
-	var statusMap map[string]interface{}
-	err = json.Unmarshal(statusJSON, &statusMap)
-	if err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling status to map: %v", err)
+	statusDecoded, decodeErr := cmn.DecodeJSONUseNumber(statusJSON)
+	statusMap, _ := statusDecoded.(map[string]interface{})
+	if decodeErr != nil {
+		cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling status to map: %v", decodeErr)
 	}
 
 	// Create a new event
@@ -1936,8 +1872,8 @@ func indexObjectAttributes(
 		return nil
 	}
 
-	var data map[string]interface{}
-	if err := json.Unmarshal(detailsJSON, &data); err != nil {
+	data, err := decodeJSONObject(detailsJSON)
+	if err != nil {
 		return err
 	}
 
@@ -2315,8 +2251,7 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 			if err != nil {
 				return 0, nil, "", err
 			}
-			doc2 := make(map[string]interface{})
-			err = json.Unmarshal(scrapedItemJSON, &doc2)
+			doc2, err := decodeJSONObject(scrapedItemJSON)
 			if err != nil {
 				return 0, nil, "", err
 			}
@@ -2335,14 +2270,11 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 
 		// Combine the scraped data and the details
 		if len(scrapedDataJSON) > 0 {
-			var doc1 map[string]any
-			var doc2 map[string]any
-
-			err := json.Unmarshal(detailsJSON, &doc1)
+			doc1, err := decodeJSONObject(detailsJSON)
 			if err != nil {
 				return 0, nil, "", err
 			}
-			err = json.Unmarshal(scrapedDataJSON, &doc2)
+			doc2, err := decodeJSONObject(scrapedDataJSON)
 			if err != nil {
 				return 0, nil, "", err
 			}
@@ -2374,8 +2306,8 @@ func insertOrUpdateWebObjects(tx *sql.Tx, indexID uint64, pageInfo *PageInfo) (i
 
 	// Rebuild the complete document after value-level cleanup. PostgreSQL JSONB
 	// rejects U+0000 and malformed Unicode escapes even when Go can marshal them.
-	var finalDetails any
-	if err := json.Unmarshal(detailsJSON, &finalDetails); err != nil {
+	finalDetails, err := cmn.DecodeJSONUseNumber(detailsJSON)
+	if err != nil {
 		return 0, nil, "", fmt.Errorf("decoding WebObject details before insert: %w", err)
 	}
 	detailsJSON, err = normalizeJSON(finalDetails)
@@ -3425,23 +3357,76 @@ func isClickNoPageNavigation(err error) bool {
 		errors.Is(err, errClickNewWindow)
 }
 
+// isNoPageOutcome reports outcomes that did not collect a new page document,
+// whether from a click/no-navigation path or a navigation path that returned
+// without a PageInfo. Neither is a successful page.
+func isNoPageOutcome(err error) bool {
+	return errors.Is(err, errNoPageCollected) || isClickNoPageNavigation(err)
+}
+
+// workerStopError reports whether this crawl attempt (and only this attempt)
+// has entered a state where its page workers must stop. It checks the
+// attempt's own cancellation/quarantine state first and falls back to the
+// attempt-owned status terminal state so a critical failure cannot be
+// mistaken for successful completion with jobs still unread.
+func (ctx *ProcessContext) workerStopError() error {
+	if ctx == nil {
+		return nil
+	}
+	if err := ctx.GetVDIAbortError(); err != nil {
+		return fmt.Errorf("%w: %w", errCrawlAborted, err)
+	}
+	if ctx.Status != nil && ctx.Status.PipelineRunning.Load() > 1 {
+		if lastErr := strings.TrimSpace(ctx.Status.GetLastError()); lastErr != "" {
+			return fmt.Errorf("%w: %s", errCrawlAborted, lastErr)
+		}
+		return errCrawlAborted
+	}
+	return nil
+}
+
+// workerTerminalError reports whether a processed job's error requires the
+// worker (and therefore the frontier attempt) to stop instead of continuing
+// with the next candidate. Legacy non-critical page errors keep their
+// historical log-and-continue behaviour.
+func workerTerminalError(processCtx *ProcessContext, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errCrawlAborted) ||
+		errors.Is(err, errCrawlFenced) ||
+		errors.Is(err, errSessionQuarantined) ||
+		fencedIndexingFailure(processCtx.sourceCrawl, err) ||
+		strings.Contains(err.Error(), errCriticalError) {
+		return err
+	}
+	if stopErr := processCtx.workerStopError(); stopErr != nil {
+		return stopErr
+	}
+	return nil
+}
+
+// processJobForWorker is the per-job entry point used by worker. It is a
+// package variable so worker lifecycle tests can exercise job continuation
+// and attempt cancellation deterministically without a live browser session.
+var (
+	processJobForWorker        = processJob
+	processFuzzingJobForWorker = processJob
+	processHumanClickForWorker = clickLink
+	processRightClickForWorker = rightClick
+)
+
 // worker is the worker function that is responsible for crawling a page
 func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 	var skippedURLs []LinkItem
-	var err error
 
 	wid := processCtx.GetContextID() + "_" + strconv.Itoa(id)
 
 	// Loop over the jobs channel and process each job
 	for url := range jobs {
-		if processCtx.Status.PipelineRunning.Load() > 1 {
-			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping worker due to pipeline shutdown\n", wid)
-			return nil // We return here because the pipeline is shutting down!
-		}
-		// Check if the URL should be skipped
-		if (processCtx.config.Crawler.MaxLinks > 0) && (processCtx.Status.TotalPages.Load() >= int32(processCtx.config.Crawler.MaxLinks)) { // nolint:gosec // Values are generated and handled by the code
-			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping due reached max_links limit: %d\n", wid, processCtx.Status.TotalPages.Load())
-			return nil // We return here because we reached the max_links limit!
+		if stopErr := processCtx.workerStopError(); stopErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping worker because the attempt is no longer runnable: %v\n", wid, stopErr)
+			return stopErr
 		}
 
 		// Resolve the actual crawl destination. Raw hrefs remain in url.Link for
@@ -3454,60 +3439,92 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 		skip := skipURLWithExternalApproval(processCtx, wid, urlLink, policyApprovedExternal)
 		if skip {
 			processCtx.Status.TotalSkipped.Add(1)
+			processCtx.admissionFiltered.Add(1)
 			skippedURLs = append(skippedURLs, url)
 			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' being skipped due skipping rules\n", wid, url.Link)
 			continue
 		}
-		if processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] {
-			// URL already visited
-			processCtx.Status.TotalDuplicates.Add(1)
-			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' already visited\n", wid, url.Link)
+		claimed, _, inFlight := processCtx.claimVisitedLinkDetailed(urlLink)
+		if inFlight {
+			// Another worker currently owns this destination. Preserve this
+			// occurrence (including its raw href and element identity) in the
+			// same-depth frontier: if the in-flight attempt is refused or
+			// produces no page, the claim is rolled back and this occurrence
+			// can be attempted by the existing retry path.
+			processCtx.deferFrontierLink(url)
+			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' is currently being processed; deferred for same-depth retry\n", wid, url.Link)
 			continue
 		}
-
-		// Check if the URL should be skipped
-		if (processCtx.config.Crawler.MaxLinks > 0) && (processCtx.Status.TotalPages.Load() >= int32(processCtx.config.Crawler.MaxLinks)) { // nolint:gosec // Values are generated and handled by the code
-			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping due reached max_links limit: %d\n", wid, processCtx.Status.TotalPages.Load())
-			return nil // We return here because we reached the max_links limit!
+		if !claimed {
+			// URL already visited
+			processCtx.Status.TotalDuplicates.Add(1)
+			processCtx.admissionDuplicates.Add(1)
+			cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' already visited\n", wid, url.Link)
+			continue
 		}
 
 		// Check if we have already crawled this URL from another instance
 		if processCtx.config.Crawler.PreventDuplicateURLs {
 			alreadyCrawled, _ := cdb.IsURLKnown(urlLink, processCtx.db)
 			if alreadyCrawled {
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: URL '%s' already crawled by another worker\n", wid, url.Link)
+				processCtx.rollbackVisitedClaim(urlLink)
+				processCtx.Status.TotalDuplicates.Add(1)
+				processCtx.admissionDuplicates.Add(1)
+				cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: URL '%s' already crawled by another worker\n", wid, url.Link)
 				continue
 			}
 		}
 
+		// Acquire one reserved slot in the successful-page budget. The
+		// reservation is distinct from the visited-link claim and is taken
+		// only after all local/DB admission checks. Capacity filled purely by
+		// in-flight reservations is waited for cancellation-aware; genuine
+		// exhaustion returns the candidate to the same-depth frontier.
+		reservation, budgetDecision, waitErr := processCtx.waitForPageSlot()
+		if waitErr != nil {
+			processCtx.rollbackVisitedClaim(urlLink)
+			processCtx.deferFrontierLink(url)
+			return waitErr
+		}
+		if budgetDecision == pageBudgetExhausted {
+			processCtx.rollbackVisitedClaim(urlLink)
+			processCtx.deferFrontierLink(url)
+			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Deferring '%s' after max_links budget was reached: %d\n", wid, url.Link, processCtx.Status.TotalPages.Load())
+			continue
+		}
+		processCtx.recordPageAttempt()
+
 		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Preparing to start job %s\n", wid, url.Link)
 
 		// Process the job
+		var err error
 		if strings.ToLower(strings.TrimSpace(processCtx.config.Crawler.BrowsingMode)) == optBrowsingRecu {
-			err = processJob(processCtx, wid, urlLink, skippedURLs)
+			err = processJobForWorker(processCtx, wid, urlLink, skippedURLs)
 		} else if strings.ToLower(strings.TrimSpace(processCtx.config.Crawler.BrowsingMode)) == optBrowsingRCRecu {
 			// Right Click Recursive Mode
-			err = rightClick(processCtx, wid, url)
+			err = processRightClickForWorker(processCtx, wid, url)
 		} else if strings.ToLower(strings.TrimSpace(processCtx.config.Crawler.BrowsingMode)) == optBrowsingHuman {
 			// Human Mode
 			// Find the <a> element that contains the URL and click it
-			err = clickLink(processCtx, wid, url)
+			err = processHumanClickForWorker(processCtx, wid, url)
 		} else {
 			// Fuzzing Mode
 			// Fuzzy works like recursive, however instead of extracting links from the page, it generates links based on the crawling rules
-			err = processJob(processCtx, wid, urlLink, skippedURLs)
+			err = processFuzzingJobForWorker(processCtx, wid, urlLink, skippedURLs)
 		}
 		policyRefused := isRobotsPolicyRefusal(err)
 		scopeRefused := errors.Is(err, errFinalURLOutOfScope)
+		postCollection := isPostCollectionError(err)
 		switch {
 		case err == nil:
-			if processCtx.visitedLinks == nil {
-				processCtx.visitedLinks = make(map[string]bool)
-			}
-			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
-			processCtx.Status.TotalPages.Add(1)
+			processCtx.markVisitedLink(urlLink)
+			processCtx.commitPageSlot(reservation)
+			reservation = nil
 			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s'\n", wid, url.Link)
-		case isClickNoPageNavigation(err):
+		case isNoPageOutcome(err):
+			processCtx.releasePageSlot(reservation)
+			reservation = nil
+			processCtx.rollbackVisitedClaim(urlLink)
 			processCtx.Status.TotalSkipped.Add(1)
 			skippedURLs = append(skippedURLs, url)
 			cmn.DebugMsg(cmn.DbgLvlDebug2,
@@ -3515,6 +3532,9 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 				wid, url.Link, err)
 			continue
 		case scopeRefused:
+			processCtx.releasePageSlot(reservation)
+			reservation = nil
+			processCtx.rollbackVisitedClaim(urlLink)
 			// The source opted into final-URL scope enforcement and the
 			// browser landed outside it. This is a deliberate policy refusal,
 			// not a successful page and not a transport failure. The link
@@ -3526,6 +3546,9 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 				wid, url.Link, err)
 			continue
 		case policyRefused:
+			processCtx.releasePageSlot(reservation)
+			reservation = nil
+			processCtx.rollbackVisitedClaim(urlLink)
 			// A deliberate policy refusal is a skipped target, not a
 			// successful page and not a generic navigation failure. The link
 			// remains in the collected discovery data. A final-document
@@ -3540,33 +3563,52 @@ func worker(processCtx *ProcessContext, id int, jobs chan LinkItem) error {
 			// Keep the refused link in skippedURLs for the next successful
 			// page instead of clearing it with a processed page's data.
 			continue
-		default:
-			if processCtx.visitedLinks == nil {
-				processCtx.visitedLinks = make(map[string]bool)
+		case postCollection:
+			// The page document was already collected and indexed. A later
+			// browser restoration failure must not make the successful page
+			// look like unused page-budget capacity.
+			processCtx.markVisitedLink(urlLink)
+			processCtx.commitPageSlot(reservation)
+			reservation = nil
+			processCtx.Status.TotalErrors.Add(1)
+			if terminalErr := workerTerminalError(processCtx, err); terminalErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Post-collection terminal failure for '%s': %v\n", wid, url.Link, terminalErr)
+				return terminalErr
 			}
-			processCtx.visitedLinks[cmn.NormalizeURL(urlLink)] = true
+			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Indexed '%s' but a post-collection operation failed: %v\n", wid, url.Link, err)
+		default:
+			processCtx.releasePageSlot(reservation)
+			reservation = nil
+			processCtx.markVisitedLink(urlLink)
 			processCtx.Status.TotalErrors.Add(1)
 			// A fenced crawl must report a page-indexing failure to the
-			// terminal reporter. Legacy crawls keep the historical behaviour of
-			// logging non-critical worker errors and continuing.
-			if fencedIndexingFailure(processCtx.sourceCrawl, err) {
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Returning indexing failure for '%s': %v\n", wid, url.Link, err)
-				return err
-			}
-			if strings.Contains(err.Error(), errCriticalError) {
-				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s' with a critical error: %v\n", wid, url.Link, err)
-				return err
+			// terminal reporter. Cancellation/fence loss/quarantine and
+			// critical failures must also stop the attempt; legacy crawls
+			// keep the historical behaviour of logging other non-critical
+			// worker errors and continuing.
+			if terminalErr := workerTerminalError(processCtx, err); terminalErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Returning terminal error for '%s': %v\n", wid, url.Link, terminalErr)
+				return terminalErr
 			}
 			cmn.DebugMsg(cmn.DbgLvlDebug4, "[DEBUG-Worker] %s: Returned to the main worker routine for '%s' with an error: %v\n", wid, url.Link, err)
 		}
 
+		// Defensive cleanup: every normal switch path resolved the token
+		// above, but never leak a reservation if a future path forgets.
+		if reservation != nil {
+			processCtx.releasePageSlot(reservation)
+			reservation = nil
+		}
+
+		// If the attempt became non-runnable while the last job was being
+		// processed, do not let the worker drain finish as normal success.
+		if stopErr := processCtx.workerStopError(); stopErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping worker after job because the attempt is no longer runnable: %v\n", wid, stopErr)
+			return stopErr
+		}
+
 		// Clear the skipped URLs
 		skippedURLs = nil
-
-		if (processCtx.config.Crawler.MaxLinks > 0) && (processCtx.Status.TotalPages.Load() >= int32(processCtx.config.Crawler.MaxLinks)) { // nolint:gosec // Values are generated and handled by the code
-			cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Stopping due reached max_links limit: %d\n", wid, processCtx.Status.TotalPages.Load())
-			break // We break here because we reached the max_links limit!
-		}
 	}
 
 	return nil
@@ -3608,7 +3650,7 @@ func skipURLWithExternalApproval(processCtx *ProcessContext, id string, url stri
 
 	// Check if the URL matches user defined patterns (negative or positive).
 	// The first matching pattern decides; no match is a skip.
-	if userURLPatternsSkip(processCtx.userURLPatterns, url) {
+	if processCtx.userURLPatternsSkip(url) {
 		cmn.DebugMsg(cmn.DbgLvlDebug2, "[DEBUG-Worker] %s: Skipping URL '%s' due to user-defined pattern policy\n", id, url)
 		return true
 	}
@@ -3640,10 +3682,19 @@ func processJob(processCtx *ProcessContext, id, url string, skippedURLs []LinkIt
 	// Process the job using VDI
 	pageCache, currentURL, err := processJobVDI(processCtx, id, url, skippedURLs, processJobStartTime)
 	if err != nil || pageCache == nil {
+		if err == nil {
+			err = errNoPageCollected
+		}
 		// Get elapsed time
 		elapsed := time.Since(processJobStartTime)
 		cmn.DebugMsg(cmn.DbgLvlDebug, "[DEBUG-Worker] %s: Finished processing job '%s' with error: %v in %v\n", id, url, err, elapsed)
 		return err
+	}
+
+	if processCtx.VDIReturned {
+		// The session was returned after collection began; an empty or
+		// partial document must not be indexed or counted as a page.
+		return errNoPageCollected
 	}
 
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Indexing page '%s' with %d links found.\n", id, currentURL, len(pageCache.Links))
@@ -3654,10 +3705,7 @@ func processJob(processCtx *ProcessContext, id, url string, skippedURLs []LinkIt
 		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, url, err)
 	}
 	elapsed := time.Since(startTime)
-	if processCtx.visitedLinks == nil {
-		processCtx.visitedLinks = make(map[string]bool)
-	}
-	processCtx.visitedLinks[cmn.NormalizeURL(url)] = true
+	processCtx.markVisitedLink(url)
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Indexed page '%s' in %v\n", id, currentURL, elapsed)
 
 	// Add the new links to the process context
@@ -3675,7 +3723,14 @@ func processJob(processCtx *ProcessContext, id, url string, skippedURLs []LinkIt
 	resetPageInfo(pageCache) // Reset the PageInfo object
 
 	if fenceErr := processCtx.checkCrawlFence(); fenceErr != nil {
-		err = fenceErr
+		if err == nil {
+			// The page document was already indexed before the fence check;
+			// preserve the successful page count while still reporting the
+			// fence failure through the established worker error path.
+			err = markPostCollectionError(fenceErr)
+		} else {
+			err = fenceErr
+		}
 	}
 
 	elapsedFullTime := time.Since(processJobStartTime)

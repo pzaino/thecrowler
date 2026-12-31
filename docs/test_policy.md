@@ -682,3 +682,246 @@ The 2.3.3 browser-correctness work requires deterministic local coverage for:
 These tests must use controlled local fixtures and existing test doubles. A
 skipped Selenium integration test is not evidence that the corresponding
 browser path passed.
+
+## Browser navigation validation and certificate policy tests (2.3.4)
+
+The 2.3.4 navigation-safety and transport-classification work requires
+deterministic local coverage for:
+
+- **Realistic CDP fixtures.** Main-document `Network.requestWillBeSent` events
+  carry frame and loader identifiers; `Network.loadingFailed` carries
+  `requestId` and no frame/loader fields. Cover request IDs differing from loader
+  IDs, TLS certificate failures, DNS and connection failures, failed
+  subresources, failed iframe documents, stale/unrelated events, redirect
+  followed by certificate failure, genuine HTTP response followed by an
+  unrelated subresource failure, missing performance logs and incomplete event
+  correlation. At least one regression test must fail against the original
+  classifier.
+- **Navigation error documents.** Cover `Get()` returning no error and
+  `CurrentURL()` returning the requested URL while `document.URL` is
+  `chrome-error://chromewebdata/`; a legitimate page titled `Privacy error`;
+  Firefox `about:neterror`/`about:certerror`; direct navigation, click
+  navigation, right-click navigation and Action Rule navigation reaching an
+  error document; a redirect leading to a certificate error; a failed child page
+  not terminating unrelated eligible pages; error documents never reaching
+  indexing; failed navigation preserving previously indexed content; disabled
+  event/HTML/XHR collection still rejecting error documents; a failed or empty
+  `document.URL` probe without confirmed HTTP telemetry rejecting the
+  navigation fail-closed as `document_identity`; non-HTML download navigation
+  rejecting a browser error document; robots.txt retrieval failures remaining
+  non-fatal and not emitting page `navigation_failed` events; and
+  quarantined/uncertain sessions receiving no additional WebDriver or CDP
+  commands.
+- **Document outcome and diagnostics.** Confirmed certificate failures report
+  `transport_failure: tls`, `http_status_known: false` and bounded
+  `transport_error`; genuine HTTP 401/403/404/429/500/503 remain known HTTP
+  responses; missing telemetry is never inferred as HTTP 200, success or a
+  specific transport failure; confirmed error documents with unknown cause are
+  rejected without inventing a cause. Failed navigations without web objects
+  retain `PageFailureError` diagnostics and emit bounded source-associated
+  `navigation_failed` events containing `document_outcome`.
+- **Certificate policy configuration.** `crawling_config.accept_insecure_certs`
+  omitted, explicit `false` and explicit `true` must round-trip through
+  `SourceConfig`, `CrawlingConfig`, database source structures, API source
+  create/update/readback and CLI ingestion. Invalid values (`null`, strings,
+  numbers, arrays, objects) must be rejected. A certificate-only crawling
+  configuration is not empty.
+- **Certificate browser capability and isolation.** Assert the standard
+  `acceptInsecureCerts` session capability is constructed for Chrome, Chromium
+  and Firefox, unsupported browsers produce a clear diagnostic, driver
+  rejection is reported immediately, reset/reconnection preserves the policy,
+  conflicting policies terminate/recreate the session, consecutive and
+  concurrent sources on the same VDI do not leak acceptance, and a successful
+  trusted-certificate collection works in both policy modes.
+- **Real browser integration.** Use controlled local HTTPS/HTTP fixtures and an
+  explicitly enabled CROWler-compatible VDI/Selenium endpoint for a locally
+  trusted certificate, an untrusted self-signed certificate, an expired
+  certificate, a redirect to a certificate error, genuine HTTP errors, an
+  unreachable destination and a legitimate page with a failed subresource.
+  With enforcement enabled, verify the error document is not indexed, the
+  navigation fails with `transport_failure: tls`, and diagnostics identify the
+  failure without browser-generated HTML/screenshot attribution. With
+  acceptance enabled, verify the real target title/HTML is collected, HTTP
+  status comes from actual response evidence, and a subsequent strict source on
+  the same VDI still rejects the untrusted certificate. Test an officially
+  matched browser/driver combination and record the browser, driver, VDI and
+  Selenium versions. A skipped integration run is not a release pass.
+
+## Concurrent pipeline status ownership tests (2.3.4)
+
+The 2.3.4 pipeline status ownership fix requires deterministic local coverage
+for:
+
+- **Cached slot collision.** Reproduce the scheduler A complete / scheduler B
+  acquire / scheduler A next-source sequence and verify each active attempt has
+  an independent status object and exclusive ownership; the original cached
+  index behaviour must fail the check.
+- **Independent collection completion.** Overlap two collections against local
+  fixtures with multiple eligible links; completing or failing collection A
+  must not terminate collection B's workers or alter B's counters, and B must
+  process every expected link.
+- **Registry expansion and stability.** Retain a collection's status pointer
+  while forcing registry growth; updates through the original pointer must
+  appear in reports and active objects must not be copied or replaced.
+- **Concurrent reporting.** Exercise concurrent allocation, updates,
+  `logStatus()`, `pipelineStatusJSON()`, release and retention, including
+  terminal-but-not-yet-finalized attempts. Reporting must never reset, cancel
+  or overwrite active execution state.
+- **Stale ownership and quarantine isolation.** Reuse a numerical pipeline ID
+  after completion and apply delayed updates/releases from the old owner;
+  verify the new attempt is unaffected. Verify quarantined attempts retain
+  their original status object, remain visible in bounded reporting, and that
+  status ID reuse does not release VDI pool quarantine.
+- **Failure paths and repeated batches.** Cover VDI acquisition failure and
+  timeout, superseded claims, context cancellation, browser startup/crawl
+  failure, recovered panic and missing completion disposition. Exercise
+  consecutive high-concurrency batches and verify bounded registry growth,
+  unchanged scheduler/VDI concurrency limits and correct source/counter/metric
+  association.
+
+Unit and regression tests must remain hermetic: no external network access and
+no dependency on optional JavaScript plugins or user-defined rulesets.
+
+
+## JSON numerical precision tests (2.3.4)
+
+Numerical compatibility tests must be table-driven and cover `0`, `-0`, `42`,
+`-42`, `0.1`, `12.5`, `9007199254740991` through `9007199254740994`,
+`-9007199254740993`, `18119920003820391`, `18119920003820392`,
+`1000000000000000128`, `18446744073709549568`, `3399890918314978290`,
+`1000000000000000100`, `9007199254740993e0`, `18119920003820391.0`,
+`0.123456789012345678901`, `1e400`, `1e-400`, `0e9999999999`, `0e-20000`,
+long fractional zero tokens, canceling scale/exponent representations,
+PostgreSQL boundary scale/integral/zero-exponent values, an 18,000-digit token,
+extremely large positive and negative exponents, leading-zero numeric strings,
+quoted large identifiers, nested arrays/objects, typed Go integers and
+`json.Number`, and invalid tokens. Every value converted to text must match the
+exact original token; ordinary representable numbers must remain JSON numbers.
+Integral acceptance must prove both exact binary64 equality and decimal
+serialization equivalence. Safe canceling-exponent boundary values (including
+negative and non-integral combinations) must remain JSON numbers through
+runtime/plugin and scraper/API/event paths and must be emitted in canonical wire
+spelling when their original integer coefficient exceeds the portable decoding
+window so ordinary JSON decoding produces the correct mathematical value;
+compatible long fraction and zero scale-boundary tokens must retain their
+original spelling.
+
+Integration and regression tests must cover complete `scraper.ExecuteRule`
+execution, structured array scalar string preservation, rule and rule-group
+post-processing, legacy raw JSON-in-string expansion, XHR decoding, WebObject
+insertion and index association, actual PostgreSQL JSONB persistence and
+readback (SQL mock alone is insufficient), attribute indexing of large
+identifiers, collected-data API responses, distinct large identifiers
+remaining distinct, plugin/Otto runtime boundaries (`params`, API plugin input,
+`fetch().json()`, `runQuery`, `externalDBQuery`, nested `callPlugin`, KVStore
+and VM exports), Event details precision across create/schedule/update/query,
+existing Unicode/UTF-8/NUL cleanup and JSON repair, unregistered sensitive
+paths, allowlisted sensitive-path plugins, concurrent independent-process
+uploads, reserved-event update/delete/bulk authorization on SQLite and
+PostgreSQL including literal-underscore lookalikes, and oversized event bodies
+including trailing content.
+
+## Concurrency follow-up and HTTP security hardening tests (2.3.4)
+
+The 2.3.4 concurrency and API/Events hardening changes require deterministic
+coverage for:
+
+- **Visited-link synchronization.** Concurrent workers claiming and marking
+  the same normalized links must produce exactly one successful admission,
+  rollback must release in-flight claims without marking URLs visited, and
+  map reads/writes must pass the Go race detector. Run the concurrency tests
+  with `go test -race` and at least 100 iterations.
+- **Metric lifecycle.** Releasing an attempt removes only its local GaugeVec
+  series, delayed cleanup for an old attempt must not delete series belonging
+  to a newer active attempt with reused `(pipeline_id, source)` labels, last
+  active release deletes the engine's Pushgateway group, pushes use the
+  `engine_id` grouping label, and metrics network I/O never blocks status
+  acquisition.
+- **Sensitive paths and HTTP boundaries.** Test unregistered `/.env`,
+  `/v1/.env`, `/v1/api/.env` and `/v1/event/.env` plus
+  encoded/normalized/dot-segment variants across HTTP methods, docs/console
+  settings and `api.return_404`; all must return generic 404 before protected
+  middleware runs. Separately prove that explicitly configured, enabled and
+  allowlisted API plugins can register exact synthetic sensitive-looking
+  endpoints and remain subject to authentication, authorization, CIDR,
+  rate-limit, method and recovery middleware; unknown paths stay 404, and
+  health/readiness descendants return 404 while trailing-slash aliases remain
+  valid. Test 405 method guards and `Allow` headers, bounded bodies, event list
+  pagination default/maximum, deprecated GET mutation headers, CORS preflight
+  ordering, rate-limiter retention bounds, WebSocket origin rejection and
+  generic 5xx error redaction.
+- **Authentication and authorization.** Test startup rejection of missing,
+  short or placeholder signing secrets, disabled-auth compatibility, HS256
+  algorithm enforcement, mandatory claims, issuer/audience matching, expiry
+  and issued-at bounds, revocation fail-closed behavior with missing or
+  unavailable storage, current-account/grant reloads, administrative role
+  requirements for console/configuration routes, source-status owner/admin
+  scoping, Events `events:*`/`events:agent:run` scopes and reserved
+  control-plane event restrictions. Reserved-event coverage must include updates
+  authorized against both existing and submitted event types, deletion of
+  existing reserved events, atomic mixed bulk removal, internal generation
+  remaining functional, and oversized event bodies with trailing content
+  consistently returning HTTP 413.
+- **Uploads.** Test valid uploads, oversize 413 responses, extension and
+  hidden/traversal filename rejection, invalid ruleset/plugin/agent content,
+  symlink and destination collision safeguards, concurrent upload collision
+  across independent processes, atomic no-replace installation (including
+  fail-safe behavior when hard links are unavailable), rollback on
+  registration/announcement failure, and absence of full file content from
+  announcement events.
+- **Validation tooling.** Run targeted tests and race tests, `go vet`,
+  `go test ./...`, `govulncheck ./...`, a static security analyzer such as
+  `gosec`, and a local dynamic HTTP security assessment against disposable
+  service instances. Record unavailable tools or environment constraints
+  explicitly rather than treating skipped checks as passes.
+
+
+## Plugin parameter isolation and diagnostic logging tests (2.3.4)
+
+Plugin security regression tests must exercise the real scraping
+post-processing/plugin pipeline and cover:
+
+- **Collected-data isolation.** Assert that collected strings containing
+  apostrophes, double quotes, backslashes, `{{key}}` and `${ENV_VAR}`
+  references, nested objects, arrays, scalar/object/mixed-case XHR values and
+  collected fields named `plugin_name`, `parameters` and `json_data` remain
+  literal data inside `json_data` or the `xhr` slice and never trigger
+  automatic interpolation. Direct `scraperRuntimeAdapter.paramsWithPageInfo`
+  tests must pin map/slice encapsulation and case-insensitive XHR separation.
+- **Explicit interpolation compatibility.** Verify KVStore and environment
+  references, surrounding whitespace, missing references, apostrophe-bearing
+  KVStore keys, single-pass non-recursive resolution, ordinary strings, nested
+  JSON/XHR preservation and valid JSON-document plugin results through the
+  actual plugin pipeline. KVStore lookup/error compatibility for
+  apostrophe-bearing keys must be covered directly.
+- **Diagnostic log hardening.** Capture logs at debug levels including the
+  maximum supported level and verify that synthetic KVStore/environment
+  secrets, direct parameter values, complete `json_data`, `xhr`, source
+  metadata and nested strings are absent while useful counts and safely escaped
+  names remain. Verify newline, carriage return, tab and terminal control
+  characters cannot forge log records in modified plugin, custom-action,
+  rule-call and scraper-failure diagnostics, verify values delivered to plugins
+  remain unmodified, restore global debug/log state, and check debug-level
+  filtering. Existing JSON numerical precision tests must continue passing
+  unchanged.
+
+## KVStore diagnostic quoting tests (2.3.4)
+
+Table-driven KVStore regression tests must cover keys, context identifiers and
+source identifiers containing ordinary strings, single and double quotes,
+backslashes, newlines and control characters, Unicode characters, JSON-like
+strings and combinations of those values. Coverage must exercise the
+`getProperties`, `Get`, `GetBySource`, `GetWithCtx` and `Delete` diagnostic
+paths, verifying:
+
+- valid keys can still be stored and retrieved unchanged through every read
+  path;
+- missing-key diagnostics use consistent Go `%q` quoting for context and
+  source forms, contain no raw newline or control characters, and retain
+  `KVSErrorIsKeyNotFound` classification;
+- JSON round-trip fidelity and existing numerical precision regression tests
+  remain unchanged.
+
+Do not fix diagnostic quoting by altering JSON serialization, removing
+apostrophes from stored values, changing key/context/source normalization or
+suppressing CodeQL findings.

@@ -62,15 +62,57 @@ var (
 var (
 	errCrawlFenced        = errors.New("source crawl fence lost")
 	errCrawlTimeout       = errors.New("timeout during crawling")
+	errCrawlAborted       = errors.New("crawl attempt aborted")
 	errSessionQuarantined = errors.New("crawl session is quarantined")
 	errClickNoNavigation  = errors.New("click did not navigate")
 	errClickSameDocument  = errors.New("click is a same-document transition")
 	errClickNewWindow     = errors.New("click opened a new browser window")
+	// errNoPageCollected marks a navigation/job that returned without a
+	// collected page document. It is a skipped target, never a phantom success.
+	errNoPageCollected = errors.New("navigation did not produce a page")
 	// errIndexingFailure marks a page-indexing error. Fenced crawls treat it
 	// as a failed crawl because a page that was not persisted cannot support a
 	// truthful completed result. Legacy behaviour is unchanged.
 	errIndexingFailure = errors.New("page indexing failed")
 )
+
+// postCollectionError wraps a failure that happened after a page was already
+// successfully indexed (for example a click-mode parent restoration failure).
+// Worker accounting commits the page slot for this result while still
+// reporting the underlying failure according to the established error rules.
+type postCollectionError struct {
+	err error
+}
+
+func (e *postCollectionError) Error() string {
+	if e == nil || e.err == nil {
+		return "post-collection operation failed"
+	}
+	return e.err.Error()
+}
+
+func (e *postCollectionError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+func markPostCollectionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var existing *postCollectionError
+	if errors.As(err, &existing) {
+		return err
+	}
+	return &postCollectionError{err: err}
+}
+
+func isPostCollectionError(err error) bool {
+	var target *postCollectionError
+	return errors.As(err, &target)
+}
 
 func (ctx *ProcessContext) crawlContext() context.Context {
 	if ctx == nil || ctx.crawlCtx == nil {

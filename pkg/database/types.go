@@ -17,6 +17,7 @@
 package database
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -160,6 +161,93 @@ type Event struct {
 	ExpiresAt string `json:"event_expires_at" yaml:"event_expires_at"`
 	// Details is the details of the event.
 	Details map[string]interface{} `json:"details" yaml:"details"`
+}
+
+// UnmarshalJSON decodes an event envelope while preserving the established
+// typed field types and applying the shared numerical compatibility policy to
+// the arbitrary Details map. Ordinary compatible numbers remain float64 for
+// existing event consumers; unsafe identifiers and storage-incompatible tokens
+// are preserved as their exact original strings.
+func (e *Event) UnmarshalJSON(data []byte) error {
+	if e == nil {
+		return fmt.Errorf("cannot unmarshal event into nil receiver")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*e = Event{}
+		return nil
+	}
+	type eventEnvelope struct {
+		Action        string          `json:"Action"`
+		ID            string          `json:"event_sha256"`
+		CreatedAt     string          `json:"event_created_at"`
+		LastUpdatedAt string          `json:"event_last_updated_at"`
+		SourceID      uint64          `json:"source_id"`
+		Type          string          `json:"event_type"`
+		Severity      string          `json:"event_severity"`
+		Timestamp     string          `json:"event_timestamp"`
+		ExpiresAt     string          `json:"event_expires_at"`
+		Details       json.RawMessage `json:"details"`
+	}
+	var envelope eventEnvelope
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return err
+	}
+	details, err := decodeEventDetailsJSON(envelope.Details)
+	if err != nil {
+		return err
+	}
+	*e = Event{
+		Action:        envelope.Action,
+		ID:            envelope.ID,
+		CreatedAt:     envelope.CreatedAt,
+		LastUpdatedAt: envelope.LastUpdatedAt,
+		SourceID:      envelope.SourceID,
+		Type:          envelope.Type,
+		Severity:      envelope.Severity,
+		Timestamp:     envelope.Timestamp,
+		ExpiresAt:     envelope.ExpiresAt,
+		Details:       details,
+	}
+	return nil
+}
+
+func decodeEventDetailsJSON(raw json.RawMessage) (map[string]interface{}, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	decoded, err := cmn.DecodeJSONUseNumber(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode event details: %w", err)
+	}
+	object, ok := decoded.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("event details must be a JSON object")
+	}
+	converted, _ := normalizeEventDetailsForConsumers(object).(map[string]interface{})
+	return converted, nil
+}
+
+func normalizeEventDetailsForConsumers(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case json.Number:
+		if parsed, err := cmn.JSONNumberFloat64(typed); err == nil {
+			return parsed
+		}
+		return typed.String()
+	case map[string]interface{}:
+		for key, item := range typed {
+			typed[key] = normalizeEventDetailsForConsumers(item)
+		}
+		return typed
+	case []interface{}:
+		for index, item := range typed {
+			typed[index] = normalizeEventDetailsForConsumers(item)
+		}
+		return typed
+	default:
+		return value
+	}
 }
 
 // DefaultSourceCfgJSON is the default configuration for a source in JSON format.

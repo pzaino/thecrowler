@@ -30,6 +30,50 @@ As mentioned the General API can be customized via the plugin system, which allo
 
 The Event API can also be customized via the plugin system, however, given that events are always events, the customization is more focused on allowing users to add their own event types and handlers. So, the API itself is always the same, but the events can be handled by custom plugins. Not only that but the event type is fundamentally a string and so the user can creates all types of event types and therefore all kinds of events handlers too.
 
+## API plugins
+
+API plugin routes are registered only when `api.plugins.enabled` is true and
+the plugin is authorized by `api.plugins.allow`. An omitted or empty allowlist
+denies all API plugin routes. Use the literal `"*"` to explicitly authorize all
+installed, otherwise eligible API plugins without enumerating each name:
+
+```yaml
+api:
+  plugins:
+    enabled: true
+    timeout: 30
+    allow: ["*"]
+```
+
+Matching is exact, so partial wildcard strings such as `"plugin_*"` are
+literal plugin names, not globs or regular expressions. Whitespace around
+entries is trimmed, duplicate entries do not register the same plugin twice,
+and named allowlists continue to work. Disabled plugins remain disabled, and
+wildcard authorization does not bypass plugin loading or endpoint metadata
+validation, authentication, authorization, CIDR restrictions, HTTP method
+checks, rate limiting, execution timeouts or recovery middleware. API plugin
+routes still pass through the normal API security middleware; synthetic
+sensitive-path routes remain available only when actually installed from an
+authorized plugin, and unregistered sensitive paths remain HTTP 404.
+
+The canonical configuration property is `allow`. The legacy `allowed` alias
+remains accepted for backward compatibility; when both are present, `allowed`
+takes precedence (including an explicit empty list), the lists are never
+merged, and a configuration warning is logged. Wildcard authorization applies
+only to API plugin route registration and does not extend to unrelated
+allowlists such as Information Seed providers.
+
+API plugin endpoints must be concrete exact paths starting with `/`; root or
+trailing-slash catch-all patterns, invalid route patterns, colliding endpoints
+(including built-in API routes) and explicit non-`api_plugin` plugin types are
+skipped with a diagnostic instead of replacing existing routes or panicking.
+SIGHUP reloads rebuild the active API router from the reloaded configuration
+and plugin registry, so added plugins become routable and removed plugins, an
+empty allowlist or disabled plugins stop being routable without a restart.
+The live WebSocket hub is retained across reloads so connected clients are not
+dropped; changes to `api.websocket` settings (`enabled`, `allowed_origins`,
+heartbeat/queue settings, or timeouts) require a process restart.
+
 ## Operational and documentation endpoints
 
 | Method | Endpoint | Purpose |
@@ -359,9 +403,9 @@ Internet.
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | GET/POST | `/v1/source/add` | Add a new source. See [addsource](./api/addsource.md) and [email source payloads](./api/email-sources.md). |
-| GET | `/v1/source/remove` | Remove a source and related crawled data. |
+| GET/POST | `/v1/source/remove` | Remove a source and related crawled data. POST is preferred; GET is deprecated and returns `Deprecation` and `Warning` headers. |
 | POST | `/v1/source/update` | Update a source. Email payloads are documented in [email source payloads](./api/email-sources.md). |
-| GET | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. |
+| GET/POST | `/v1/source/vacuum` | Delete crawled/collected data for a source without removing the source row. POST is preferred; GET is deprecated and returns `Deprecation` and `Warning` headers. |
 | GET | `/v1/source/status` | Return a bounded, paginated status collection matching one URL using the existing LIKE lookup. |
 | GET | `/v1/source/statuses` | Return a bounded, paginated collection of statuses for all known URLs/sources. |
 | GET | `/v1/source/statuses/filter` | Return a bounded, paginated status collection whose URL contains the literal `q` filter. |
@@ -390,6 +434,17 @@ multi-row LIKE semantics and therefore supports pagination even though its
 historical name describes a single URL lookup. Source status queries preserve
 portable SQL placeholder conventions for PostgreSQL, MySQL and SQLite
 backends.
+
+When `api.auth.enabled` is true, the status routes require a valid bearer
+token. `/v1/source/status` is readable by the verified source owner or an
+`admin`/`superadmin`; `/v1/source/statuses` and
+`/v1/source/statuses/filter` are administrator-only because they enumerate
+multiple sources. Missing authentication returns 401 and unauthorized callers
+receive 403. Authentication-disabled deployments retain the trusted-console
+behavior and must be restricted to a trusted network. Owner/category console
+mutations, VDI configuration inspection endpoints and local authentication
+administration also require an administrative role when authentication is
+enabled.
 
 ### Source page results
 
@@ -727,6 +782,82 @@ personal data, restricting API/console and diagnostic access, and complying with
 applicable contracts and law. Prefer official APIs. Automated tests must remain
 credential-free and use controlled fixtures rather than live public search
 engines.
+
+## Numerical precision
+
+Unstructured JSON persisted and returned by the API (WebObject `details`,
+XHR/scraped data, collected-data details, attribute indexing and time-series
+selectors) follows the shared numerical compatibility policy. Ordinary
+representable numbers remain JSON numbers. Integral values must pass both exact
+binary64 equality and decimal serialization equivalence, so exact integers
+whose shortest decimal spelling differs are preserved as strings; there is no
+fixed `MAX_SAFE_INTEGER` cutoff. High-precision fractions, overflow/underflow
+tokens and tokens that PostgreSQL JSONB numeric storage cannot represent
+safely (for example `0e9999999999`, `0e-20000`, fractional scales above 16,383
+digits or canceling long representations) are preserved as their exact original
+strings. See [JSON numerical precision policy](../json_numerical_precision.md).
+
+API plugin request data is normalized with the same policy before it reaches
+the JavaScript runtime: unsafe identifiers arrive in `params.jsonData` as
+strings, ordinary safe numbers as JavaScript numbers, and existing strings are
+never reparsed. Events keep their typed envelope while arbitrary event
+`details` are normalized across create, schedule, update and status/list
+readback; ordinary details remain numeric for existing consumers and unsafe
+details become exact strings. Existing response structures, pagination fields
+and typed application metrics/configuration are unchanged.
+
+## HTTP security boundaries
+
+- Sensitive paths containing dotfiles, secret-bearing filenames or traversal
+  segments return a generic HTTP 404 at the dispatch boundary, before
+  authentication, rate limiting, CORS, plugins, docs/console handlers or
+  `api.return_404` handling. This includes unregistered dotfile environment
+  paths such as /.env and the /v1/.env, /v1/api/.env and /v1/event/.env
+  variants, plus repeatedly encoded or normalized secret/traversal variants.
+  As a deliberate extension point, an explicitly
+  configured, enabled and allowlisted API plugin (including when authorized by
+  the literal `"*"` wildcard) may register an exact sensitive-looking endpoint
+  for a synthetic response; that endpoint still runs the normal
+  authentication/authorization, CIDR, rate-limit, method and recovery
+  middleware. Unknown paths still return 404. Health and readiness endpoints
+  retain their `/v1/health/` and `/v1/ready/` trailing-slash aliases but return
+  404 for arbitrary descendants.
+- Unsupported methods return HTTP 405 with an `Allow` header. Request bodies
+  are bounded (`api.max_request_body_size`; structured JSON and upload bodies
+  use bounded defaults), and internal 5xx error details are redacted from
+  responses.
+- API and Events authentication accepts HS256 bearer tokens whose `iss`,
+  `aud`, `sub`, `jti`, `exp` and `iat` claims are validated. Revocation checks
+  are fail-closed against `AuthRevokedTokens`, and active users/grants are
+  reloaded from the database. Deliberately disabled authentication deployments
+  must be restricted to a trusted network.
+- Events operations require the `events:*` operator scope (manual agent runs
+  also accept `events:agent:run`). Reserved control-plane event types/actions
+  are restricted to authenticated administrators and rejected when
+  authentication is disabled. Updates are authorized against both the existing
+  and submitted event type/action; deletion and bulk `remove_before` protect
+  existing reserved events transactionally. Reserved-type matching uses the
+  same lower/trim literal prefix semantics in SQL and Go, so underscores are
+  not treated as SQL `LIKE` wildcards and lookalikes such as
+  `crowlerXheartbeat` remain ordinary events. Event remove and remove-before
+  mutations prefer POST while GET remains supported with `Deprecation` and
+  `Warning` headers. Oversized event bodies, including oversized trailing
+  content after a valid JSON document, return HTTP 413. Event list queries are
+  paginated with a default limit of 100 and maximum of 1000. See the Events API
+  and agent reference guides for endpoint details.
+- Events ruleset, plugin and agent uploads are bounded to 1 MiB file payloads,
+  accept only bare filenames with allow-listed extensions (`.yaml`/`.yml`/`.json`
+  for rulesets and agents, `.js` for plugins), reject traversal, hidden names,
+  symlinks and destination collisions, validate rulesets/plugins/agent
+  manifests before installation, and install atomically with a no-replace
+  hard-link operation and rollback on registration or event failure. The
+  installation fails safely when the filesystem cannot provide atomic
+  no-replace semantics and is safe across independent Events processes sharing
+  storage. Upload announcements never contain the full file content.
+- CORS preflight is handled before method/authentication/rate limiting.
+  WebSocket upgrades require an explicitly allowed origin when one is present
+  and fail closed when allowed origins are not configured. Events per-client
+  rate-limit state is bounded and idle entries are pruned.
 
 ## Security, rate-limit, robots, and terms considerations
 

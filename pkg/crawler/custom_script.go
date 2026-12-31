@@ -44,22 +44,24 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 		return fmt.Errorf("plugin '%s' not found", pluginName)
 	}
 
-	// Convert the jsonData byte slice to a map
+	// Convert the jsonData byte slice to a map without losing numeric tokens.
 	jsonData := *data
-	var jsonDataMap map[string]interface{}
-	if err = json.Unmarshal(jsonData, &jsonDataMap); err != nil {
+	jsonDataMap, err := decodeJSONObject(jsonData)
+	if err != nil {
 		return fmt.Errorf("error unmarshalling jsonData for plugin `%s`: %v", pluginName, err)
 	}
 
-	// Prepare script parameters
+	// Prepare script parameters. Safe json.Number values are converted to
+	// float64 for the JavaScript runtime; unsafe identifiers were already
+	// preserved as exact strings by the shared numerical policy.
 	params := make(map[string]interface{})
-	params["json_data"] = jsonDataMap
+	params["json_data"] = scriptReadyJSONValue(jsonDataMap)
 
 	// Check if we have a valid webdriver
 	params["currentURL"] = ""
 	if ctx.wd != nil {
 		// Get the current URL
-		cmn.DebugMsg(cmn.DbgLvlDebug3, "Getting current URL for plugin `%s`", pluginName)
+		cmn.DebugMsg(cmn.DbgLvlDebug3, "Getting current URL for plugin %q", pluginName)
 		params["currentURL"], err = ctx.wd.CurrentURL()
 		if err != nil {
 			params["currentURL"] = ""
@@ -67,18 +69,20 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 	}
 
 	// Get JSON object "meta_data" from ctx.source.Config raw JSON object (*json.RawMessage)
-	var configMap map[string]interface{}
 	var metaData map[string]interface{}
-	if err := json.Unmarshal(*ctx.source.Config, &configMap); err != nil {
-		cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin `%s`: %v", pluginName, err)
-		metaData = nil
-	} else {
-		if configMap["meta_data"] != nil {
-			cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin `%s`: %v", pluginName, configMap["meta_data"])
-			metaData = configMap["meta_data"].(map[string]interface{})
+	if ctx != nil && ctx.source != nil && ctx.source.Config != nil {
+		if configMap, decodeErr := decodeJSONObject(*ctx.source.Config); decodeErr != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "Error unmarshalling config for plugin %q: %q", pluginName, decodeErr.Error())
+		} else if rawMetaData := configMap["meta_data"]; rawMetaData != nil {
+			metaData, _ = rawMetaData.(map[string]interface{})
+			if metaData != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin %q: %d entries", pluginName, len(metaData))
+			} else {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "Processing meta_data for plugin %q: supplied value is not an object", pluginName)
+			}
 		}
 	}
-	params["meta_data"] = metaData
+	params["meta_data"] = scriptReadyJSONValue(metaData)
 	if ctx.crowlerMeta == nil {
 		ctx.crowlerMeta = NewCrowlerMetaFromSource(ctx.source, ctx.srcCfg)
 	}
@@ -92,7 +96,7 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 			// transform parametersRaw to a map[string]interface{}
 			parametersMap := cmn.ConvertInfToMap(parametersRaw)
 			if parametersMap != nil {
-				cmn.DebugMsg(cmn.DbgLvlDebug4, "Processing parameters for plugin `%s`: %v", pluginName, step.Details["parameters"])
+				cmn.DebugMsg(cmn.DbgLvlDebug4, "Processing %d parameters for plugin %q", len(parametersMap), pluginName)
 				for k, v := range parametersMap {
 					// Check if v is a string first:
 					if str, ok := v.(string); ok {
@@ -106,13 +110,13 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 							v, _, err = cmn.KVStore.Get(key, ctx.GetContextID())
 							if err != nil {
 								if cmn.KVSErrorIsKeyNotFound(err) {
-									cmn.DebugMsg(cmn.DbgLvlDebug2, "Plugin `%s` required key not found in KVStore, did you create it? %v", pluginName, err)
+									cmn.DebugMsg(cmn.DbgLvlDebug2, "Plugin %q required key not found in KVStore, did you create it? %q", pluginName, err.Error())
 									v = ""
 								} else {
-									cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for plugin `%s`: %v", pluginName, err)
+									cmn.DebugMsg(cmn.DbgLvlError, "getting value from KVStore for plugin %q: %q", pluginName, err.Error())
 								}
 							} else {
-								cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from KVStore for plugin `%s` and key '%s': %v", pluginName, k, v)
+								cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved KVStore reference for plugin %q, parameter %q", pluginName, k)
 							}
 						} else if strings.HasPrefix(str, "${") && strings.HasSuffix(str, "}") {
 							// We need to interpolate the value (it's an ENV variable)
@@ -121,9 +125,9 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 							// Get the value of the ENV variable
 							v = os.Getenv(key)
 							if v == "" {
-								cmn.DebugMsg(cmn.DbgLvlError, "ENV variable for plugin `%s` '%s' not found", pluginName, key)
+								cmn.DebugMsg(cmn.DbgLvlError, "ENV variable for plugin %q key %q not found", pluginName, key)
 							} else {
-								cmn.DebugMsg(cmn.DbgLvlDebug5, "Value from ENV for plugin `%s` and key '%s': %v", pluginName, k, v)
+								cmn.DebugMsg(cmn.DbgLvlDebug5, "Resolved environment variable reference for plugin %q, parameter %q", pluginName, k)
 							}
 						}
 					}
@@ -148,8 +152,11 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 		if len(v) == 0 {
 			return nil
 		}
-		// Serialize map to JSON and assign to *data
-		jsonResult, err := json.Marshal(v)
+		normalized, normalizeErr := cmn.NormalizeJSONValue(v)
+		if normalizeErr != nil {
+			return fmt.Errorf("marshalling plugin `%s` output to JSON: %v", pluginName, normalizeErr)
+		}
+		jsonResult, err := json.Marshal(cmn.PrepareJSONValueForEncoding(normalized))
 		if err != nil {
 			return fmt.Errorf("marshalling plugin `%s` output to JSON: %v", pluginName, err)
 		}
@@ -159,12 +166,12 @@ func processCustomJS(ctx *ProcessContext, step *rs.PostProcessingStep, data *[]b
 
 	case string:
 		// Validate if the string is JSON
-		if !json.Valid([]byte(v)) {
+		jsonResult, normalizeErr := cmn.NormalizeJSONDocumentString(strings.TrimSpace(v))
+		if normalizeErr != nil {
 			return fmt.Errorf("plugin `%s` returned an invalid JSON string", pluginName)
 		}
-		v = strings.TrimSpace(v)
-		if !isEmptyPluginJSONDocument([]byte(v)) {
-			*data = []byte(v)
+		if !isEmptyPluginJSONDocument([]byte(jsonResult)) {
+			*data = []byte(jsonResult)
 		}
 
 	default:
@@ -180,9 +187,14 @@ func isEmptyPluginJSONDocument(data []byte) bool {
 	if trimmed == "" || trimmed == "null" {
 		return true
 	}
-	var document map[string]interface{}
-	if err := json.Unmarshal([]byte(trimmed), &document); err == nil {
-		return len(document) == 0
-	}
-	return false
+	document, err := decodeJSONObject([]byte(trimmed))
+	return err == nil && len(document) == 0
+}
+
+// scriptReadyJSONValue converts normalized json.Number values to float64 for
+// the embedded JavaScript runtime. Only exactly representable tokens remain
+// json.Number after normalization, so this cannot round a preserved identifier;
+// unsafe tokens are already strings.
+func scriptReadyJSONValue(value interface{}) interface{} {
+	return cmn.NormalizeJSONValueForRuntime(value)
 }

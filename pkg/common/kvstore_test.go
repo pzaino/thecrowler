@@ -785,3 +785,199 @@ func TestKeyValueStore_ToJSON(t *testing.T) {
 		t.Errorf("Expected JSON %s, got %s", expectedJSON, jsonResult)
 	}
 }
+
+func TestKeyValueStore_GetPreservesApostropheKeysAndNotFoundErrors(t *testing.T) {
+	kvStore := NewKeyValueStore()
+	key := "o'reilly's_key"
+	ctxID := "context'with'quotes"
+	props := NewKVStoreProperty(false, false, true, false, "security-test", ctxID, "string")
+	if err := kvStore.Set(key, "stored-value", props); err != nil {
+		t.Fatalf("KVStore.Set(%q): %v", key, err)
+	}
+	value, gotProps, err := kvStore.Get(key, ctxID)
+	if err != nil {
+		t.Fatalf("KVStore.Get(%q): %v", key, err)
+	}
+	if value != "stored-value" || gotProps.CtxID != ctxID {
+		t.Fatalf("KVStore.Get(%q) = %T(%v), properties=%#v", key, value, value, gotProps)
+	}
+	if _, _, err := kvStore.Get(key, "other'context"); err == nil || !KVSErrorIsKeyNotFound(err) {
+		t.Fatalf("KVStore.Get wrong context error = %v, want key-not-found", err)
+	}
+	missingKey := "missing'key"
+	_, _, err = kvStore.Get(missingKey, ctxID)
+	if err == nil || !KVSErrorIsKeyNotFound(err) {
+		t.Fatalf("KVStore.Get missing key error = %v, want key-not-found", err)
+	}
+	if !strings.Contains(err.Error(), missingKey) || !strings.Contains(err.Error(), ctxID) {
+		t.Fatalf("KVStore.Get missing key error = %q, want original key and context compatibility", err.Error())
+	}
+}
+
+func containsRawControlCharacter(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func TestKeyValueStore_NotFoundDiagnosticQuoting(t *testing.T) {
+	samples := []struct {
+		name   string
+		key    string
+		ctxID  string
+		source string
+	}{
+		{
+			name:   "ordinary",
+			key:    "ordinary-key",
+			ctxID:  "ordinary-context",
+			source: "ordinary-source",
+		},
+		{
+			name:   "single quotes",
+			key:    "o'reilly's_key",
+			ctxID:  "context'with'quotes",
+			source: "source'with'quotes",
+		},
+		{
+			name:   "double quotes",
+			key:    `key"with"quotes`,
+			ctxID:  `context"with"quotes`,
+			source: `source"with"quotes`,
+		},
+		{
+			name:   "backslashes",
+			key:    `key\with\backslashes`,
+			ctxID:  `context\with\backslashes`,
+			source: `source\with\backslashes`,
+		},
+		{
+			name:   "newlines and control characters",
+			key:    "key\nwith\r\nline\tbreaks\x00\x1b[31m",
+			ctxID:  "context\nwith\tcontrols\x7f",
+			source: "source\rwith\x1bcontrols",
+		},
+		{
+			name:   "unicode",
+			key:    "ключ-日本語-😀",
+			ctxID:  "контекст-日本語-😀",
+			source: "источник-日本語-😀",
+		},
+		{
+			name:   "json-like",
+			key:    `{"key":"value","nested":["a'b\"c"]}`,
+			ctxID:  `{"context":"value","escaped":"line\nbreak"}`,
+			source: `{"source":"value","quote":"'"}`,
+		},
+		{
+			name:   "combination",
+			key:    "mix'\"\\\n\t\x1b-日本語-{\"json\":true}",
+			ctxID:  "ctx'\"\\\r\n\x00-ключ",
+			source: "src'\"\\\t\x1b-😀-{\"source\":true}",
+		},
+	}
+
+	if KVSErrorIsKeyNotFound(nil) || KVSErrorIsKeyNotFound(errors.New("source mismatch")) {
+		t.Fatal("KVSErrorIsKeyNotFound recognized a non-key-not-found error")
+	}
+
+	for _, sample := range samples {
+		t.Run(sample.name, func(t *testing.T) {
+			store := NewKeyValueStore()
+			const storedValue = "stored-value"
+			props := NewKVStoreProperty(true, false, true, false, sample.source, sample.ctxID, "string")
+			if err := store.Set(sample.key, storedValue, props); err != nil {
+				t.Fatalf("Set(%q, %q): %v", sample.key, sample.ctxID, err)
+			}
+
+			value, gotProps, err := store.Get(sample.key, sample.ctxID)
+			if err != nil {
+				t.Fatalf("Get(%q, %q): %v", sample.key, sample.ctxID, err)
+			}
+			if value != storedValue || gotProps.Source != sample.source ||
+				gotProps.CtxID != sample.ctxID || gotProps.Type != "string" {
+				t.Fatalf("Get(%q, %q) = %#v, properties=%#v", sample.key, sample.ctxID, value, gotProps)
+			}
+
+			value, gotProps, err = store.GetWithCtx(sample.key, sample.source, sample.ctxID)
+			if err != nil {
+				t.Fatalf("GetWithCtx(%q, %q, %q): %v", sample.key, sample.source, sample.ctxID, err)
+			}
+			if value != storedValue || gotProps.Source != sample.source || gotProps.CtxID != sample.ctxID {
+				t.Fatalf("GetWithCtx(%q, %q, %q) = %#v, properties=%#v", sample.key, sample.source, sample.ctxID, value, gotProps)
+			}
+
+			gotProps, err = store.getProperties(sample.key, sample.ctxID)
+			if err != nil {
+				t.Fatalf("getProperties(%q, %q): %v", sample.key, sample.ctxID, err)
+			}
+			if gotProps.Source != sample.source || gotProps.CtxID != sample.ctxID || gotProps.Type != "string" {
+				t.Fatalf("getProperties(%q, %q) = %#v", sample.key, sample.ctxID, gotProps)
+			}
+
+			value, gotProps, err = store.GetBySource(sample.key, sample.source)
+			if err != nil {
+				t.Fatalf("GetBySource(%q, %q): %v", sample.key, sample.source, err)
+			}
+			if value != storedValue || gotProps.Source != sample.source || gotProps.CtxID != sample.ctxID {
+				t.Fatalf("GetBySource(%q, %q) = %#v, properties=%#v", sample.key, sample.source, value, gotProps)
+			}
+
+			payload := map[string]interface{}{
+				"key":     sample.key,
+				"context": sample.ctxID,
+				"source":  sample.source,
+				"nested":  []interface{}{sample.key, sample.ctxID, sample.source},
+			}
+			encoded := ConvertMapToJSON(payload)
+			decoded := ConvertJSONToMap(encoded)
+			if !reflect.DeepEqual(decoded, payload) {
+				t.Fatalf("JSON round trip changed data:\nencoded: %q\ndecoded: %#v\nwant:    %#v", encoded, decoded, payload)
+			}
+
+			expectedContext := fmt.Sprintf("key %q not found for context %q", sample.key, sample.ctxID)
+			expectedSource := fmt.Sprintf("key %q not found for source %q", sample.key, sample.source)
+			checkError := func(operation string, got error, want string) {
+				t.Helper()
+				if got == nil {
+					t.Fatalf("%s returned nil error, want %q", operation, want)
+				}
+				if !KVSErrorIsKeyNotFound(got) {
+					t.Fatalf("%s error %q is not classified as key-not-found", operation, got.Error())
+				}
+				if got.Error() != want {
+					t.Fatalf("%s error = %q, want %q", operation, got.Error(), want)
+				}
+				if containsRawControlCharacter(got.Error()) {
+					t.Fatalf("%s error contains raw control characters: %q", operation, got.Error())
+				}
+			}
+
+			empty := NewKeyValueStore()
+			_, err = empty.getProperties(sample.key, sample.ctxID)
+			checkError("getProperties", err, expectedContext)
+			_, _, err = empty.Get(sample.key, sample.ctxID)
+			checkError("Get", err, expectedContext)
+			_, _, err = empty.GetWithCtx(sample.key, sample.source, sample.ctxID)
+			checkError("GetWithCtx", err, expectedContext)
+			err = empty.Delete(sample.key, sample.ctxID)
+			checkError("Delete", err, expectedContext)
+			_, _, err = empty.GetBySource(sample.key, sample.source)
+			checkError("GetBySource", err, expectedSource)
+
+			missingSourceKey := "missing-source-" + sample.key + "-" + strings.Repeat("long-key-segment", 16)
+			expectedMissingSource := fmt.Sprintf("key %q not found for source %q", missingSourceKey, sample.source)
+			_, _, err = store.GetBySource(missingSourceKey, sample.source)
+			checkError("GetBySource non-empty store", err, expectedMissingSource)
+
+			if err := store.Delete(sample.key, sample.ctxID, true); err != nil {
+				t.Fatalf("Delete(%q, %q, true): %v", sample.key, sample.ctxID, err)
+			}
+			_, _, err = store.Get(sample.key, sample.ctxID)
+			checkError("Get after Delete", err, expectedContext)
+		})
+	}
+}

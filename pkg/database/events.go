@@ -259,6 +259,21 @@ func ScheduleEvent(db *Handler, e Event, scheduleTime string, recurrence string)
 		return schedTime, fmt.Errorf("schedule time is in the past")
 	}
 
+	// Apply the shared numerical compatibility policy to arbitrary details
+	// before the scheduled payload is persisted as JSON.
+	normalizedDetails, err := cmn.NormalizeJSONValue(e.Details)
+	if err != nil {
+		return schedTime, fmt.Errorf("normalizing event details for scheduler: %w", err)
+	}
+	if detailsMap, ok := normalizedDetails.(map[string]interface{}); ok {
+		prepared, _ := cmn.PrepareJSONValueForEncoding(detailsMap).(map[string]interface{})
+		if prepared != nil {
+			e.Details = prepared
+		} else {
+			e.Details = detailsMap
+		}
+	}
+
 	// Generate a unique identifier for the event
 	e.ID = GenerateEventUID(e)
 
@@ -1044,11 +1059,13 @@ func GetEventBySHA256(db *Handler, id string) (Event, error) {
 		return e, err
 	}
 
-	// Decode JSON details
+	// Decode JSON details using the shared numerical compatibility policy.
 	if len(details) > 0 {
-		if err := json.Unmarshal(details, &e.Details); err != nil {
-			return e, fmt.Errorf("failed to decode event details: %w", err)
+		decoded, err := decodeEventDetailsJSON(details)
+		if err != nil {
+			return e, err
 		}
+		e.Details = decoded
 	} else {
 		e.Details = make(map[string]any)
 	}

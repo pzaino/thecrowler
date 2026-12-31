@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
@@ -389,8 +390,8 @@ func selectMetricValue(input ObjectAttributeInput, selector map[string]interface
 	var value interface{} = input.NormalizedValue
 	path := stringValue(selector["path"])
 	if path != "" {
-		decoded := interface{}(nil)
-		if err := json.Unmarshal([]byte(input.RawValue), &decoded); err != nil {
+		decoded, err := cmn.DecodeJSONStringUseNumber(input.RawValue)
+		if err != nil {
 			return nil, path, nil, false, fmt.Errorf("selector path %q requires JSON: %w", path, err)
 		}
 		var ok bool

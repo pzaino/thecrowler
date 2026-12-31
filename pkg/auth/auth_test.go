@@ -14,7 +14,7 @@ import (
 )
 
 func testConfig() cfg.AuthConfig {
-	return cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "test-secret", TokenTTL: 60}
+	return cfg.AuthConfig{Enabled: true, Mode: "local", Issuer: "crowler", HMACSecret: "crowler-test-hmac-secret-32-bytes-minimum", Audience: "crowler-api", TokenTTL: 60}
 }
 
 func TestHashAndVerifyPassword(t *testing.T) {
@@ -35,7 +35,8 @@ func TestIssueValidateTokenWithRolesScopes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
-	id, err := ValidateToken(nil, nil, testConfig(), tok)
+	db := authIdentityTestDB(t)
+	id, err := ValidateToken(context.Background(), db, testConfig(), tok)
 	if err != nil {
 		t.Fatalf("validate token: %v", err)
 	}
@@ -47,12 +48,13 @@ func TestIssueValidateTokenWithRolesScopes(t *testing.T) {
 func TestExpiredTokenRejected(t *testing.T) {
 	c := testConfig()
 	c.TokenTTL = 1
+	db := authIdentityTestDB(t)
 	tok, err := IssueToken(c, Identity{Subject: "1"}, "tid")
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	if _, err := ValidateToken(nil, nil, testConfig(), tok); err == nil {
+	if _, err := ValidateToken(context.Background(), db, testConfig(), tok); err == nil {
 		t.Fatal("expected expired token to be rejected")
 	}
 }
@@ -81,6 +83,7 @@ func authIdentityTestDB(t *testing.T) *sql.DB {
 		`CREATE TABLE UserRoles (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (user_id, role_id))`,
 		`CREATE TABLE UserScopes (user_id INTEGER NOT NULL, scope_id INTEGER NOT NULL, PRIMARY KEY (user_id, scope_id))`,
 		`CREATE TABLE RoleScopes (role_id INTEGER NOT NULL, scope_id INTEGER NOT NULL, PRIMARY KEY (role_id, scope_id))`,
+		`CREATE TABLE AuthRevokedTokens (token_id TEXT PRIMARY KEY, expires_at TIMESTAMP NOT NULL)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("create auth table: %v", err)

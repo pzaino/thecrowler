@@ -33,10 +33,14 @@ func (d *validationFlowDriver) PageSource() (string, error) {
 }
 func (d *validationFlowDriver) Title() (string, error) { return "fixture", nil }
 func (d *validationFlowDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
-	if strings.Contains(script, "document.readyState") {
+	switch {
+	case strings.Contains(script, "document.URL"):
+		return d.current, nil
+	case strings.Contains(script, "document.readyState"):
 		return "complete", nil
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }
 func (d *validationFlowDriver) ExecuteChromeDPCommand(string, map[string]interface{}) (interface{}, error) {
 	return map[string]interface{}{"identifier": "fixture"}, nil

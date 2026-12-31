@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
@@ -615,8 +616,7 @@ func publicTimeSeriesValue(value cdb.TimeSeriesValue, metric *cdb.TimeSeriesMetr
 		return *value.Text
 	}
 	if len(value.JSON) > 0 && string(value.JSON) != "null" {
-		var decoded interface{}
-		if json.Unmarshal(value.JSON, &decoded) == nil {
+		if decoded, err := cmn.DecodeJSONUseNumber(value.JSON); err == nil {
 			return decoded
 		}
 	}
@@ -642,8 +642,7 @@ func publicAggregateLast(row *cdb.TimeSeriesAggregate, metric *cdb.TimeSeriesMet
 	if metric.HashOnly || !metric.StoreValueText || len(row.LastValueJSON) == 0 {
 		return nil
 	}
-	var decoded interface{}
-	if json.Unmarshal(row.LastValueJSON, &decoded) == nil {
+	if decoded, err := cmn.DecodeJSONUseNumber(row.LastValueJSON); err == nil {
 		return decoded
 	}
 	return nil

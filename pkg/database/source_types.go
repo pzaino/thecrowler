@@ -42,34 +42,52 @@ type SourceCrawlingConfig struct {
 	// each browser-backed crawl. It is a strict boolean; null and non-boolean
 	// JSON values are rejected.
 	StickySession *bool `json:"sticky_session,omitempty"`
+	// AcceptInsecureCerts opts this source's browser session into the W3C
+	// acceptInsecureCerts capability. It is a strict boolean; omitted and
+	// explicit false both preserve certificate enforcement.
+	AcceptInsecureCerts *bool `json:"accept_insecure_certs,omitempty"`
 }
 
 // UnmarshalJSON keeps the database-facing source document decoder aligned
-// with pkg/config: an omitted sticky_session means disabled, while an explicit
-// null or any non-boolean value is a malformed document.
+// with pkg/config: an omitted boolean means the secure/default value, while an
+// explicit null or any non-boolean value is a malformed document.
 func (c *SourceCrawlingConfig) UnmarshalJSON(data []byte) error {
 	type plain SourceCrawlingConfig
 	aux := struct {
 		*plain
-		StickySession json.RawMessage `json:"sticky_session"`
+		StickySession       json.RawMessage `json:"sticky_session"`
+		AcceptInsecureCerts json.RawMessage `json:"accept_insecure_certs"`
 	}{plain: (*plain)(c)}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	raw := strings.TrimSpace(string(aux.StickySession))
-	switch raw {
-	case "":
-		c.StickySession = nil
-	case "true":
-		value := true
-		c.StickySession = &value
-	case "false":
-		value := false
-		c.StickySession = &value
-	default:
-		return fmt.Errorf("crawling_config.sticky_session must be a JSON boolean, got %.64s", raw)
+	sticky, err := decodeStrictOptionalBool(aux.StickySession, "crawling_config.sticky_session")
+	if err != nil {
+		return err
 	}
+	acceptInsecure, err := decodeStrictOptionalBool(aux.AcceptInsecureCerts, "crawling_config.accept_insecure_certs")
+	if err != nil {
+		return err
+	}
+	c.StickySession = sticky
+	c.AcceptInsecureCerts = acceptInsecure
 	return nil
+}
+
+func decodeStrictOptionalBool(raw json.RawMessage, field string) (*bool, error) {
+	value := strings.TrimSpace(string(raw))
+	switch value {
+	case "":
+		return nil, nil
+	case "true":
+		result := true
+		return &result, nil
+	case "false":
+		result := false
+		return &result, nil
+	default:
+		return nil, fmt.Errorf("%s must be a JSON boolean, got %.64s", field, value)
+	}
 }
 
 // SourceConfigType defines the type of the source, which can influence crawling and processing behavior.

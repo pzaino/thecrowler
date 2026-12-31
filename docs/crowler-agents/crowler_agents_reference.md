@@ -1895,15 +1895,54 @@ Guide-level endpoints:
 POST /v1/event/create
 POST /v1/event/schedule
 GET  /v1/event/status
-GET  /v1/event/list
+POST /v1/event/remove            (GET deprecated)
+POST /v1/event/remove_before     (GET deprecated)
+GET  /v1/event/list?limit=&offset=
 POST /v1/upload/agent
+POST /v1/upload/ruleset
+POST /v1/upload/plugin
 ```
 
-For agent upload, use multipart form with file field:
+When Events authentication is enabled, event and upload endpoints require a
+bearer token with the `events:*` scope; `/v1/agent/run` also accepts
+`events:agent:run`. Reserved control-plane event types/actions (`system_event`,
+`crowler_heartbeat*`, `new_agent`, `new_plugin`, `new_ruleset`,
+`db_maintenance`, `update_debug_level`) are restricted to authenticated
+administrators and are rejected when authentication is disabled. Updates are
+authorized against both the stored event and the submitted replacement;
+deletion and bulk `remove_before` protect existing reserved events in the same
+transaction as the mutation (mixed bulk removals are rejected atomically for
+non-administrators). Reserved-type matching uses lower/trim literal prefix
+semantics equivalent to the Go predicate in SQL as well, so underscores are
+literal characters and lookalikes such as `crowlerXheartbeat` remain ordinary
+events. Arbitrary event `details` follow the shared JSON numerical policy:
+unsafe numbers and PostgreSQL-incompatible tokens are preserved as exact
+strings across create, schedule, update and status/list readback, while
+ordinary details remain numeric. Internal event generation is unaffected
+because it does not go through the HTTP mutation handlers. Oversized event
+request bodies, including oversized trailing content after a valid JSON
+document, return HTTP 413. `GET /v1/event/list` is bounded with a default limit
+of 100 and maximum of 1000. `remove` and `remove_before` accept POST; GET
+remains available with `Deprecation` and `Warning` headers.
+
+For uploads, use multipart form with the type-specific file field:
 
 ```text
 agent
+ruleset
+plugin
 ```
+
+Uploads enforce a 1 MiB file limit and accept only bare filenames with
+allow-listed extensions (`.yaml`, `.yml` or `.json` for agents and rulesets;
+`.js` for plugins). Hidden names, path separators, traversal, symlinks and
+existing destination collisions are rejected. Agent manifests are strictly
+validated, rulesets are schema validated, and plugins are syntax/metadata
+validated without executing them. Installation uses an atomic no-replace
+hard-link operation (safe across independent Events processes sharing storage
+and failing safely if the filesystem lacks the guarantee) and rolls back the
+file and registry entry if registration or announcement fails. Announcement
+events contain filename/type metadata only, never the full file content.
 
 Operational flow:
 

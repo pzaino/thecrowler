@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -94,6 +96,41 @@ func requireRoles(next http.Handler, allowed ...string) http.Handler {
 	})
 }
 
+// requireAdminAccess enforces the administrative role at handler boundaries
+// as defense in depth alongside route middleware. Authentication-disabled
+// deployments preserve the documented trusted-network behavior.
+func requireAdminAccess(w http.ResponseWriter, r *http.Request) bool {
+	if !auth.Enabled(config.API.Auth) {
+		return true
+	}
+	id, ok := auth.FromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if !hasRole(id.Roles, roleAdmin, roleSuperAdmin) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func requireSuperAdminAccess(w http.ResponseWriter, r *http.Request) bool {
+	if !auth.Enabled(config.API.Auth) {
+		return true
+	}
+	id, ok := auth.FromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if !hasRole(id.Roles, roleSuperAdmin) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 func hasRole(got []string, allowed ...string) bool {
 	m := map[string]bool{}
 	for _, r := range got {
@@ -119,14 +156,46 @@ func authID(r *http.Request) (int64, error) {
 	return id, nil
 }
 
+const maxStructuredJSONBodyBytes = 1 << 20
+
 func decodeJSON(r *http.Request, dst any) error {
-	defer r.Body.Close()
-	dec := json.NewDecoder(r.Body)
+	if r == nil || r.Body == nil {
+		return errors.New("request body is empty")
+	}
+	defer r.Body.Close() //nolint:errcheck
+	limit := config.API.MaxRequestBodySize
+	if limit <= 0 {
+		limit = maxStructuredJSONBodyBytes
+	}
+	if r.ContentLength > limit {
+		return errAPIRequestBodyTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		return errAPIRequestBodyTooLarge
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("request body must contain one JSON object")
+		}
+		return err
+	}
+	return nil
 }
 
 func authUsersHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		rows, err := dbHandler.QueryContext(r.Context(), `SELECT user_id, username, COALESCE(email,''), disabled FROM Users WHERE deleted_at IS NULL ORDER BY user_id`)
@@ -176,17 +245,22 @@ func authUsersHandler(w http.ResponseWriter, r *http.Request) {
 		roles, scopes := loadUserGrantNames(r.Context(), id)
 		handleErrorAndRespond(w, nil, authUserResponse{ID: id, Username: req.Username, Email: req.Email, Disabled: disabled, Roles: roles, Scopes: scopes}, "", http.StatusInternalServerError, http.StatusCreated)
 	default:
+		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
 func authUserHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	id, err := authID(r)
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "invalid user id", http.StatusBadRequest, 0)
 		return
 	}
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -195,7 +269,11 @@ func authUserHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func authUserUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -240,7 +318,11 @@ func authUserUpdateHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func authUserDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -258,13 +340,22 @@ func authUserDeleteHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func authRolesHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	authNamedCollectionHandler[authRoleRequest, authRoleResponse](w, r, "AuthRoles", "role_id", func(req authRoleRequest) (string, string, []string) { return req.Name, req.Description, req.Scopes })
 }
 func authScopesHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	authNamedCollectionHandler[authScopeRequest, authScopeResponse](w, r, "AuthScopes", "scope_id", func(req authScopeRequest) (string, string, []string) { return req.Name, req.Description, nil })
 }
 
 func authNamedCollectionHandler[Q any, R any](w http.ResponseWriter, r *http.Request, table, idCol string, unpack func(Q) (string, string, []string)) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		rows, err := dbHandler.QueryContext(r.Context(), fmt.Sprintf(`SELECT %s, name, COALESCE(description,'') FROM %s ORDER BY name`, idCol, table))
@@ -274,17 +365,24 @@ func authNamedCollectionHandler[Q any, R any](w http.ResponseWriter, r *http.Req
 		}
 		defer rows.Close()
 		items := []map[string]any{}
+		var scanErr error
 		for rows.Next() {
 			var id int64
 			var n, d string
-			rows.Scan(&id, &n, &d)
+			if err := rows.Scan(&id, &n, &d); err != nil {
+				scanErr = err
+				break
+			}
 			m := map[string]any{"id": id, "name": n, "description": d}
 			if table == "AuthRoles" {
 				m["scopes"] = loadRoleScopes(r.Context(), id)
 			}
 			items = append(items, m)
 		}
-		handleErrorAndRespond(w, rows.Err(), map[string]any{"items": items}, "list auth records", 500, 200)
+		if scanErr == nil {
+			scanErr = rows.Err()
+		}
+		handleErrorAndRespond(w, scanErr, map[string]any{"items": items}, "list auth records", 500, 200)
 	case http.MethodPost:
 		var req Q
 		if err := decodeJSON(r, &req); err != nil {
@@ -303,6 +401,7 @@ func authNamedCollectionHandler[Q any, R any](w http.ResponseWriter, r *http.Req
 		}
 		handleErrorAndRespond(w, nil, map[string]any{"id": id, "name": name, "description": desc, "scopes": scopes}, "", 500, 201)
 	default:
+		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", 405)
 	}
 }
@@ -314,12 +413,16 @@ func authScopeHandler(w http.ResponseWriter, r *http.Request) {
 	authNamedItemHandler(w, r, "AuthScopes", "scope_id", false)
 }
 func authNamedItemHandler(w http.ResponseWriter, r *http.Request, table, idCol string, role bool) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	id, err := authID(r)
 	if err != nil {
 		handleErrorAndRespond(w, err, nil, "invalid id", 400, 0)
 		return
 	}
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", 405)
 		return
 	}
@@ -330,15 +433,25 @@ func authNamedItemHandler(w http.ResponseWriter, r *http.Request, table, idCol s
 }
 
 func authRoleUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	authNamedUpdateHandler[authRoleRequest](w, r, "AuthRoles", "role_id", true)
 }
 func authScopeUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	authNamedUpdateHandler[authScopeRequest](w, r, "AuthScopes", "scope_id", false)
 }
 func authNamedUpdateHandler[Q interface {
 	authRoleRequest | authScopeRequest
 }](w http.ResponseWriter, r *http.Request, table, idCol string, role bool) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", 405)
 		return
 	}
@@ -360,15 +473,25 @@ func authNamedUpdateHandler[Q interface {
 }
 
 func authRoleDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	authNamedDeleteHandler[authRoleRequest](w, r, "AuthRoles", "role_id")
 }
 func authScopeDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	authNamedDeleteHandler[authScopeRequest](w, r, "AuthScopes", "scope_id")
 }
 func authNamedDeleteHandler[Q interface {
 	authRoleRequest | authScopeRequest
 }](w http.ResponseWriter, r *http.Request, table, idCol string) {
+	if !requireSuperAdminAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", 405)
 		return
 	}

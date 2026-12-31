@@ -81,7 +81,7 @@ func (ctx *ProcessContext) ConnectToVDI(sel vdi.SeleniumInstance) error {
 		return err
 	}
 	ctx.ResetVDITerminationVerification()
-	ctx.Status.VDISID = ctx.wd.SessionID() // Update the report with the current VDI session ID
+	ctx.Status.SetVDISID(ctx.wd.SessionID()) // Update the report with the current VDI session ID
 	cmn.DebugMsg(cmn.DbgLvlDebug1, "[DEBUG-ConnectToVDI] Connected to VDI successfully.")
 	return nil
 }
@@ -219,6 +219,20 @@ func (ctx *ProcessContext) TakeScreenshot(wd vdi.WebDriver, url string, indexID 
 	}
 
 	if takeScreenshot {
+		if docURL, probeErr := ctx.probeCurrentDocumentURL(); probeErr == nil {
+			if isBrowserNavigationErrorDocumentURL(docURL) {
+				cmn.DebugMsg(cmn.DbgLvlWarn,
+					"refusing screenshot of browser-generated error document: %s", boundedOutcomeURL(docURL))
+				return
+			}
+		} else if navigationProbeIsFatal(probeErr) {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "refusing screenshot after document inspection error: %v", probeErr)
+			return
+		}
+		if outcome := ctx.currentDocumentOutcomeSnapshot(); outcome != nil && outcome.ErrorDocument {
+			cmn.DebugMsg(cmn.DbgLvlWarn, "refusing screenshot of browser-generated error document")
+			return
+		}
 		// Create imageName using the hash. Adding a suffix like '.png' is optional depending on your use case.
 		sid := strconv.FormatUint(ctx.source.ID, 10)
 		imageName := "s" + sid + "-" + generateUniqueName(url, "-desktop")
@@ -982,15 +996,7 @@ func (ctx *ProcessContext) tryAlternativeLinksLocked(
 			continue
 		}
 
-		// If visitedLinks is shared across goroutines, guard this with a mutex.
-		found := false
-		for visitedLink := range ctx.visitedLinks {
-			if cmn.NormalizeURL(visitedLink) == cmn.NormalizeURL(patternStr) {
-				found = true
-				break
-			}
-		}
-		if found {
+		if ctx.hasVisitedLinkMatching(patternStr) {
 			continue
 		}
 
@@ -1076,7 +1082,7 @@ func (ctx *ProcessContext) crawlInitialURLVDI(wid string) (*PageInfo, string, st
 	if ctx.config.Crawler.Delay != "0" {
 		delay := exi.GetFloat(ctx.config.Crawler.Delay)
 		totalDelay, _ := vdiSleep(ctx, delay)
-		ctx.Status.LastDelay = totalDelay.Seconds()
+		ctx.Status.SetLastDelay(totalDelay.Seconds())
 	}
 
 	return pageInfo, currentURL, htmlContent, initialLinks, nil
@@ -1109,12 +1115,8 @@ func (ctx *ProcessContext) CrawlInitialURL(_ vdi.SeleniumInstance) (vdi.WebDrive
 		}
 	}
 
-	// visitedLinks update (make sure this is protected if used concurrently elsewhere)
-	fURL := cmn.NormalizeURL(url)
-	if ctx.visitedLinks == nil {
-		ctx.visitedLinks = make(map[string]bool)
-	}
-	ctx.visitedLinks[fURL] = true
+	// visitedLinks update (atomic with in-flight admission release)
+	ctx.markVisitedLink(url)
 	ctx.Status.TotalPages.Add(1)
 
 	resetPageInfo(pageInfo)
@@ -1176,7 +1178,8 @@ func collectLoadedWebPage(ctx *ProcessContext, wd vdi.WebDriver, pageURL string,
 
 	// Collect page information such as title, meta tags, and other relevant data
 	if err := extractPageInfo(&wd, ctx, docType, pageInfo); err != nil {
-		if strings.Contains(err.Error(), errCriticalError) {
+		var pageErr *PageFailureError
+		if strings.Contains(err.Error(), errCriticalError) || errors.As(err, &pageErr) {
 			return pageInfo, currentURL, "", err
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, ctx.GetContextID(), err)
@@ -1281,6 +1284,10 @@ func logNavigationFailures(ctx *ProcessContext) {
 func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext, id string, purpose urlLoadPurpose) (vdi.WebDriver, string, error) {
 	if ctx == nil {
 		return nil, "", errors.New("ProcessContext is nil")
+	}
+	if purpose == urlPurposeRobotsPolicy {
+		ctx.suppressNavigationFailureEvents.Add(1)
+		defer ctx.suppressNavigationFailureEvents.Add(-1)
 	}
 	if err := ctx.checkCrawlFence(); err != nil {
 		return wd, "", err
@@ -1471,7 +1478,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		// optional warm-up work, so the outcome belongs to the target document.
 		ctx.beginPageNavigationEvidence()
 		if navErr := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout); navErr != nil {
-			ctx.captureNavigationFailureOutcome(url, "navigation_error")
+			ctx.captureFailedNavigationOutcome(url, navErr, purpose)
 			if errors.Is(navErr, browser.ErrNavigationUncertain) {
 				// The outstanding Get cannot be cancelled or proven complete.
 				// Do not issue another browser command (including log
@@ -1503,7 +1510,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 						ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 						Details:   details,
 					}
-					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+					if ctx.db != nil {
+						_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+					}
 					return nil, "", ctx.pageFailure(FailureBrowserSetup, "session_recovery", url, "", retries, "", fmt.Errorf("[critical] failed to create a new WebDriver session: %w", reconnectErr))
 				}
 				// Setup the Browser before requesting a page. A setup failure
@@ -1523,9 +1532,11 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 				// Retry navigating to the page
 				retryNavErr := getWithTimeout(ctx.crawlContext(), &wd, url, getPageTimeout)
 				if retryNavErr != nil {
+					ctx.captureFailedNavigationOutcome(url, retryNavErr, purpose)
 					if errors.Is(retryNavErr, browser.ErrNavigationUncertain) {
 						ctx.quarantineUncertainNavigation("navigation outcome uncertain", retryNavErr)
-						return nil, "", ctx.pageFailure(FailureNavigationUncertain, "navigation_retry", url, "", retries, "", retryNavErr)
+						wrapped := fmt.Errorf("%s navigation outcome uncertain for %s: %w", errCriticalError, url, retryNavErr)
+						return nil, "", ctx.pageFailure(FailureNavigationUncertain, "navigation_retry", url, "", retries, "", wrapped)
 					}
 					details := map[string]any{
 						"source":  "crawler",
@@ -1540,8 +1551,10 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 						ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 						Details:   details,
 					}
-					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
-					return nil, "", ctx.pageFailure(FailureNavigation, "navigation_retry", url, "", retries, "", fmt.Errorf("[critical] failed to navigate: %w", retryNavErr))
+					if ctx.db != nil {
+						_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+					}
+					return nil, "", ctx.pageFailure(FailureNavigation, "navigation_retry", url, "", retries, "", fmt.Errorf("failed to navigate after session recovery: %w", retryNavErr))
 				}
 			} else {
 				details := map[string]any{
@@ -1557,7 +1570,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 					ExpiresAt: time.Now().Add(2 * time.Minute).Format(time.RFC3339),
 					Details:   details,
 				}
-				_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+				if ctx.db != nil {
+					_, _ = cdb.CreateEventWithRetries(ctx.db, e)
+				}
 				return nil, "", ctx.pageFailure(FailureNavigation, "navigation", url, "", retries, "", navErr)
 			}
 		}
@@ -1580,7 +1595,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		} else {
 			totalInterval, _ = vdiSleep(ctx, (interval + 5)) // Pause to let Home page load
 		}
-		ctx.Status.LastWait = totalInterval.Seconds()
+		ctx.Status.SetLastWait(totalInterval.Seconds())
 		if err := ctx.checkCrawlFence(); err != nil {
 			return nil, "", err
 		}
@@ -1608,8 +1623,12 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 
 		// Establish the bounded navigation outcome before any policy refusal
 		// so a refused or error document remains distinguishable from a
-		// successful collection.
-		ctx.captureCurrentDocumentOutcome(url, currentURL, purpose)
+		// successful collection. Inspect the live document URL too: Chrome
+		// can report the requested URL from CurrentURL() while the committed
+		// document is a browser-generated error page.
+		if navErr := ctx.validateNavigatedDocument(url, currentURL, purpose, retries); navErr != nil {
+			return nil, "", navErr
+		}
 
 		// Source-scoped redirect acceptance. The browser always follows the
 		// HTTP redirect itself, so a forbidden redirect is detected here and
@@ -1733,12 +1752,9 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		return nil, "", ctx.pageFailure(FailureValidationFail, "load_validation", url, "", maxRetries, "", fmt.Errorf("%w: navigation ended without an accepted document", ErrValidationNotSatisfied))
 	}
 
-	// Action Rules may have changed the effective document. Refresh the
-	// outcome against the final URL; validation is marked not applicable if
-	// the document changed rather than being attributed to the new one.
-	if finalURL, finalErr := wd.CurrentURL(); finalErr == nil {
-		ctx.refreshDocumentOutcomeAfterActions(url, finalURL)
-	}
+	// Action Rules may have changed the effective document. The outcome is
+	// refreshed again after Action Rules below; validation state is carried
+	// only while the document identity is unchanged.
 
 	// Get Session Cookies
 	err = getCookies(ctx, &wd)
@@ -1759,7 +1775,7 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		}
 		elapsed := time.Since(startTime)
 		// Sum elapsed to last wait time
-		ctx.Status.LastWait += elapsed.Seconds()
+		ctx.Status.AddLastWait(elapsed.Seconds())
 
 		// Check current URL
 		_, err := wd.CurrentURL()
@@ -1770,14 +1786,18 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 		// Run Action Rules if any
 		processActionRules(&wd, ctx, url)
 
-		// Action Rules can navigate. Re-check the final document before it is
-		// reported as the loaded page; a denied destination must not be
-		// collected or indexed.
+		// Action Rules can navigate (including browser-executed plugins).
+		// Revalidate the effective document before it is reported as the
+		// loaded page: a browser error document or confirmed transport
+		// failure must never reach collection or indexing.
+		finalURL, finalErr := wd.CurrentURL()
+		if finalErr != nil {
+			return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
+		}
+		if navErr := ctx.revalidateDocumentAfterActions(url, finalURL, maxRetries); navErr != nil {
+			return wd, docType, navErr
+		}
 		if ctx.robotsCheckingEnabled() {
-			finalURL, finalErr := wd.CurrentURL()
-			if finalErr != nil {
-				return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
-			}
 			if allowed, reason := ctx.robotsDecision(finalURL); !allowed {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"[DEBUG-Worker] %s: refusing document %s after action rules: %s", id, finalURL, reason)
@@ -1785,10 +1805,6 @@ func getURLContent(url string, wd vdi.WebDriver, level int, ctx *ProcessContext,
 			}
 		}
 		if purpose == urlPurposePage && ctx.finalURLScopeEnforced() {
-			finalURL, finalErr := wd.CurrentURL()
-			if finalErr != nil {
-				return wd, docType, fmt.Errorf("failed to get current URL after action rules: %v", finalErr)
-			}
 			if !ctx.finalURLAllowed(url, finalURL) {
 				cmn.DebugMsg(cmn.DbgLvlWarn,
 					"[DEBUG-Worker] %s: refusing document %s after action rules: outside source scope", id, finalURL)
@@ -1831,8 +1847,8 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		return err
 	}
 	if processCtx.wd == nil || processCtx.VDIReturned {
-		// If the VDI has returned, stop the worker
-		return nil
+		// If the VDI has returned, no new page document can be collected.
+		return errNoPageCollected
 	}
 
 	var err error
@@ -1984,7 +2000,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if currentErr != nil {
 		return fmt.Errorf("failed to get right-click landing URL after document readiness: %v", currentErr)
 	}
-	processCtx.captureCurrentDocumentOutcome(destination, currentURL, urlPurposePage)
+	if navErr := processCtx.validateNavigatedDocument(destination, currentURL, urlPurposePage, 0); navErr != nil {
+		return navErr
+	}
 	if err := processCtx.validateClickedDocument(); err != nil {
 		return err
 	}
@@ -2032,6 +2050,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	if err := processCtx.requireSessionCommand(); err != nil {
 		return err
 	}
+	if navErr := processCtx.revalidateDocumentAfterActions(destination, currentURL, 0); navErr != nil {
+		return navErr
+	}
 	windowAfter = safeWindowHandle(processCtx.wd)
 	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
 		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
@@ -2043,7 +2064,6 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		}
 		return landingErr
 	}
-	processCtx.refreshDocumentOutcomeAfterActions(destination, currentURL)
 
 	// Allocate pageCache object
 	pageCache := PageInfo{}
@@ -2078,7 +2098,8 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	docType := inferDocumentType(currentURL, &processCtx.wd)
 	err = extractPageInfo(&processCtx.wd, processCtx, docType, &pageCache)
 	if err != nil {
-		if strings.Contains(err.Error(), errCriticalError) {
+		var pageErr *PageFailureError
+		if strings.Contains(err.Error(), errCriticalError) || errors.As(err, &pageErr) {
 			return err
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, id, err)
@@ -2114,6 +2135,9 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	}
 
 	// Index the effective absolute document.
+	if processCtx.VDIReturned {
+		return errNoPageCollected
+	}
 	pageCache.Config = &processCtx.config
 	_, indexErr := indexPage(processCtx, currentURL, &pageCache)
 	if indexErr != nil {
@@ -2122,11 +2146,7 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 	}
 
 	// Mark the link as visited and add new links to the process context.
-	if processCtx.visitedLinks == nil {
-		processCtx.visitedLinks = make(map[string]bool)
-	}
-	processCtx.visitedLinks[cmn.NormalizeURL(destination)] = true
-	processCtx.visitedLinks[cmn.NormalizeURL(currentURL)] = true
+	processCtx.markVisitedLinks(destination, currentURL)
 
 	if len(pageCache.Links) > 0 {
 		func() {
@@ -2144,7 +2164,10 @@ func rightClick(processCtx *ProcessContext, id string, url LinkItem) (retErr err
 		if backErr := goBackTo(processCtx, pageURL); backErr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating back: %v\n", id, backErr)
 			if retErr == nil {
-				retErr = backErr
+				// The clicked/right-clicked page document was already indexed.
+				// Preserve that successful page collection and report the
+				// restoration failure as a post-collection error.
+				retErr = markPostCollectionError(backErr)
 			}
 		}
 	}
@@ -2416,7 +2439,7 @@ func classifyClickLanding(pageURL, currentURL string, windowBefore, windowAfter 
 	if currentURL == pageURL {
 		return errClickNoNavigation
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(currentURL)), "chrome-error://") {
+	if isBrowserNavigationErrorDocumentURL(currentURL) {
 		return fmt.Errorf("click navigation reached a browser error page: %s", boundedOutcomeURL(currentURL))
 	}
 	if _, err := parseNavigationResource(currentURL); err != nil {
@@ -2442,8 +2465,8 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		return err
 	}
 	if processCtx.wd == nil || processCtx.VDIReturned {
-		// If the VDI has returned, we need to stop the worker
-		return nil
+		// If the VDI has returned, no new page document can be collected.
+		return errNoPageCollected
 	}
 
 	// Check if we are on the parent page that should contain url.Link. The
@@ -2581,7 +2604,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if currentErr != nil {
 		return fmt.Errorf("failed to get clicked URL after document readiness: %v", currentErr)
 	}
-	processCtx.captureCurrentDocumentOutcome(destination, currentURL, urlPurposePage)
+	if navErr := processCtx.validateNavigatedDocument(destination, currentURL, urlPurposePage, 0); navErr != nil {
+		return navErr
+	}
 	if err := processCtx.validateClickedDocument(); err != nil {
 		return err
 	}
@@ -2624,6 +2649,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	if err := processCtx.requireSessionCommand(); err != nil {
 		return err
 	}
+	if navErr := processCtx.revalidateDocumentAfterActions(destination, currentURL, 0); navErr != nil {
+		return navErr
+	}
 	windowAfter = safeWindowHandle(processCtx.wd)
 	if extras := newWindowHandles(processCtx.wd, handlesBefore); len(extras) > 0 {
 		closeWindowHandles(processCtx, processCtx.wd, extras, windowBefore)
@@ -2635,7 +2663,6 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		}
 		return landingErr
 	}
-	processCtx.refreshDocumentOutcomeAfterActions(destination, currentURL)
 
 	// Get docType (because some Action Rules may change the URL)
 	docType := inferDocumentType(currentURL, &processCtx.wd)
@@ -2669,7 +2696,8 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 	// Extract page information
 	err = extractPageInfo(&processCtx.wd, processCtx, docType, &pageCache)
 	if err != nil {
-		if strings.Contains(err.Error(), errCriticalError) {
+		var pageErr *PageFailureError
+		if strings.Contains(err.Error(), errCriticalError) || errors.As(err, &pageErr) {
 			return err
 		}
 		cmn.DebugMsg(cmn.DbgLvlError, errWExtractingPageInfo, id, err)
@@ -2715,17 +2743,16 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 
 	// Index the effective clicked document. This keeps the authoritative page
 	// URL absolute when the extracted href was relative.
+	if processCtx.VDIReturned {
+		return errNoPageCollected
+	}
 	pageCache.Config = &processCtx.config
 	_, indexErr := indexPage(processCtx, currentURL, &pageCache)
 	if indexErr != nil {
 		cmn.DebugMsg(cmn.DbgLvlError, errWorkerLog, id, currentURL, indexErr)
 		retErr = indexErr
 	}
-	if processCtx.visitedLinks == nil {
-		processCtx.visitedLinks = make(map[string]bool)
-	}
-	processCtx.visitedLinks[cmn.NormalizeURL(destination)] = true
-	processCtx.visitedLinks[cmn.NormalizeURL(currentURL)] = true
+	processCtx.markVisitedLinks(destination, currentURL)
 
 	// Add the new links to the process context
 	if len(pageCache.Links) > 0 {
@@ -2741,7 +2768,9 @@ func clickLink(processCtx *ProcessContext, id string, url LinkItem) (retErr erro
 		if backErr := goBackTo(processCtx, pageURL); backErr != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error navigating back: %v\n", id, backErr)
 			if retErr == nil {
-				retErr = backErr
+				// The clicked page document was already indexed. Preserve that
+				// successful page collection across a later restoration error.
+				retErr = markPostCollectionError(backErr)
 			}
 		}
 	}
@@ -2762,8 +2791,8 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 	}
 
 	if processCtx.VDIReturned {
-		// If the VDI session has been returned we need to stop the worker
-		return nil, "", nil
+		// If the VDI session has been returned no page document can be collected.
+		return nil, "", errNoPageCollected
 	}
 
 	// Get the HTML content of the page
@@ -2774,6 +2803,9 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 		cmn.DebugMsg(cmn.DbgLvlError, "Worker %s: Error getting HTML content for '%s': %v. Moving to next Link if any.\n", id, url, err)
 		return nil, "", err
 	}
+	if processCtx.VDIReturned {
+		return nil, "", errNoPageCollected
+	}
 	elapsed := time.Since(startTime)
 	cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-Worker] %s: Successfully retrieved HTML content for '%s' in %v\n", id, url, elapsed)
 
@@ -2783,6 +2815,9 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 	pageCache, currentURL, _, err := collectLoadedWebPage(processCtx, htmlContent, url, docType)
 	if err != nil {
 		return pageCache, currentURL, err
+	}
+	if processCtx.VDIReturned {
+		return nil, "", errNoPageCollected
 	}
 	pageCache.Links = append(pageCache.Links, skippedURLs...)
 	elapsed = time.Since(startTime)
@@ -2796,9 +2831,9 @@ func processJobVDI(processCtx *ProcessContext, id string, url string, skippedURL
 			delay := exi.GetFloat(processCtx.config.Crawler.Delay)
 			totalDelay, _ = vdiSleep(processCtx, delay)
 		}
-		processCtx.Status.LastDelay = totalDelay.Seconds()
+		processCtx.Status.SetLastDelay(totalDelay.Seconds())
 	} else {
-		processCtx.Status.LastDelay = totalElapsedTime.Seconds()
+		processCtx.Status.SetLastDelay(totalElapsedTime.Seconds())
 	}
 
 	return pageCache, currentURL, nil
@@ -3965,12 +4000,16 @@ func deepConvertJSONFields(data map[string]interface{}) map[string]interface{} {
 			// Recursively process nested maps
 			data[key] = deepConvertJSONFields(nestedMap)
 		} else if nestedArray, ok := value.([]interface{}); ok {
-			// Recursively process arrays
+			// Recursively process arrays, including nested arrays and values
+			// embedded as JSON strings.
 			for i, item := range nestedArray {
-				if itemMap, ok := item.(map[string]interface{}); ok {
-					nestedArray[i] = deepConvertJSONFields(itemMap)
-				} else if itemStr, ok := item.(string); ok {
-					if arrayJSON, ok := decodeJSONDocument(itemStr); ok {
+				switch typed := item.(type) {
+				case map[string]interface{}:
+					nestedArray[i] = deepConvertJSONFields(typed)
+				case []interface{}:
+					nestedArray[i] = deepConvertJSON(typed)
+				case string:
+					if arrayJSON, ok := decodeJSONDocument(typed); ok {
 						nestedArray[i] = deepConvertJSON(arrayJSON)
 					}
 				}
@@ -4150,17 +4189,16 @@ func extractPageInfo(webPage *vdi.WebDriver, ctx *ProcessContext, docType string
 		}
 		if scrapedData != "" {
 			scrapedData = cmn.SanitizeJSON(scrapedData)
-			// put ScrapedData into a map
-			scrapedMap := make(map[string]interface{})
-			//cmn.DebugMsg(cmn.DbgLvlDebug3, "Scraped Data: %v", scrapedData)
-			err = json.Unmarshal([]byte(scrapedData), &scrapedMap)
-			if err != nil {
-				cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-ExtractPageInfo] Discovered some JSON impurities while unmarshalling scraped data: '%v', full data: %v, so removing impurities", err, scrapedData)
+			// put ScrapedData into a map preserving numerical tokens
+			scrapedMap, decodeErr := decodeJSONObject([]byte(scrapedData))
+			if decodeErr != nil {
+				cmn.DebugMsg(cmn.DbgLvlDebug3, "[DEBUG-ExtractPageInfo] Discovered some JSON impurities while unmarshalling scraped data: '%v', full data: %v, so removing impurities", decodeErr, scrapedData)
 				// Try to remove impurities from the scraped data
 				scrapedData = removeImpurities(scrapedData)
-				err = json.Unmarshal([]byte(scrapedData), &scrapedMap)
-				if err != nil {
-					cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling scraped data: %v, full data: %v", err, scrapedData)
+				scrapedMap, decodeErr = decodeJSONObject([]byte(scrapedData))
+				if decodeErr != nil {
+					cmn.DebugMsg(cmn.DbgLvlError, "unmarshalling scraped data: %v, full data: %v", decodeErr, scrapedData)
+					scrapedMap = make(map[string]interface{})
 				}
 			}
 
@@ -4257,8 +4295,25 @@ func extractPageInfo(webPage *vdi.WebDriver, ctx *ProcessContext, docType string
 			metaTags = extractMetaTags(doc)
 		}
 	} else {
-		// Download the non-HTML web object and store it in the database
-		if err := (*webPage).Get(currentURL); err != nil {
+		if ctx != nil {
+			// Download the non-HTML web object and store it in the database.
+			// This is a real browser navigation and must pass the same core
+			// document validation and failure diagnostics as any other page.
+			ctx.beginPageNavigationEvidence()
+			if err := getWithTimeout(ctx.crawlContext(), webPage, currentURL, 45*time.Second); err != nil {
+				if errors.Is(err, browser.ErrNavigationUncertain) {
+					ctx.quarantineUncertainNavigation("non-HTML download outcome uncertain", err)
+					wrapped := fmt.Errorf("%s non-HTML web object download outcome uncertain for %s: %w", errCriticalError, currentURL, err)
+					return ctx.pageFailure(FailureNavigationUncertain, "non_html_download", currentURL, currentURL, 0, "", wrapped)
+				}
+				ctx.captureFailedNavigationOutcome(currentURL, err, urlPurposePage)
+				return ctx.pageFailure(FailureNavigation, "non_html_download", currentURL, currentURL, 0, "", err)
+			}
+			if navErr := ctx.validateNavigatedDocument(currentURL, currentURL, urlPurposePage, 0); navErr != nil {
+				return navErr
+			}
+			(*PageCache).DocumentOutcome = ctx.currentDocumentOutcomeSnapshot()
+		} else if err := (*webPage).Get(currentURL); err != nil {
 			cmn.DebugMsg(cmn.DbgLvlError, "Failed to download web object: %v", err)
 		}
 	}

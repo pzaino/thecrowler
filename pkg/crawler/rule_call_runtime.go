@@ -172,7 +172,7 @@ func executeRuleCall(ctx *ProcessContext, wd *vdi.WebDriver, req RuleCallRequest
 
 	if err != nil {
 		result.Error = err.Error()
-		cmn.DebugMsg(cmn.DbgLvlError, "rule call failed kind=%s name=%s caller=%s err=%v", req.Kind, result.Name, req.Caller, err)
+		cmn.DebugMsg(cmn.DbgLvlError, "rule call failed kind=%q name=%q caller=%q err=%q", req.Kind, result.Name, req.Caller, err.Error())
 		if req.OnError == continueOnError || req.OnError == ignoreOnError {
 			return result
 		}
@@ -188,7 +188,7 @@ func executeRuleCall(ctx *ProcessContext, wd *vdi.WebDriver, req RuleCallRequest
 	if result.Kind == RuleCallKindAgent {
 		result.Value = map[string]interface{}{"agent_name": req.AgentName, "status": "ok"}
 	}
-	cmn.DebugMsg(cmn.DbgLvlDebug3, "rule call ok kind=%s name=%s caller=%s", req.Kind, result.Name, req.Caller)
+	cmn.DebugMsg(cmn.DbgLvlDebug3, "rule call ok kind=%q name=%q caller=%q", req.Kind, result.Name, req.Caller)
 	return result
 }
 

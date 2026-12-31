@@ -39,6 +39,7 @@
   - **`source_screenshot`** *(boolean)*: This is a flag that tells the CROWler to take a screenshot of the source website. This is useful for debugging purposes.
   - **`full_site_screenshot`** *(boolean)*: This is a flag that tells the CROWler to take a screenshot of the full website. This is useful for debugging purposes.
   - **`max_depth`** *(integer)*: This is the maximum depth that the CROWler will crawl websites.
+  - **`max_links`** *(integer)*: Maximum successfully collected pages per source crawl attempt. The initial successfully collected page counts toward the limit; policy-rejected, previously visited and duplicate candidates do not consume it, and `max_links` is neither an HTTP request limit nor a per-page link-extraction limit. `0` means unlimited. A source can override this through `custom.crawler.max_links`. Completion diagnostics report whether the limit genuinely omitted additional locally eligible unattempted destinations.
   - **`max_sources`** *(integer)*: This is the maximum number of sources that a single instance of the CROWler's engine will fetch atomically to enqueue and crawl.
   - **`delay`** *(string)*: This is the delay between requests that the CROWler will use to crawl websites. It is the delay between requests that the CROWler will use to crawl websites. For delay you can also use the CROWler exprterpreter to generate delay values at runtime, e.g., 'random(1, 3)' or 'random(random(1,3), random(5,8))'.
   - **`cdp_delay`** *(integer)*: Delay in milliseconds applied before each CDP request. Useful on low-spec VDIs where very frequent CDP commands can trigger transient Selenium/CDP errors.
@@ -386,6 +387,10 @@
   - **`rate_limit`** *(string)*: This is the rate limit for the API. It is the maximum number of requests that the CROWler will accept per second. You can use the ExprTerpreter language to set the rate limit.
   - **`enable_console`** *(boolean)*: This is a flag that tells the CROWler to enable the admin console via the API. In other words, you'll get more endpoints to manage the CROWler via the Search API instead of local commands.
   - **`return_404`** *(boolean)*: This is a flag that tells the CROWler to return 404 status code if a query has no results.
+  - **`plugins`** *(object)*: API plugin loading and route-registration policy. API plugin loading and route registration are disabled by default.
+    - **`enabled`** *(boolean)*: Enables API plugins and registration of their routes. Disabled plugins remain disabled even when `"*"` is configured.
+    - **`timeout`** *(integer)*: Per-plugin execution timeout in seconds.
+    - **`allow`** *(array of strings)*: Canonical allowlist of API plugin names. An omitted or empty list denies all API plugin routes unless the list contains the literal `"*"`, which explicitly authorizes all otherwise eligible installed API plugins. Matching is exact: `"plugin_*"` is a literal name, not a glob or regular expression. Entries are whitespace-trimmed and duplicates are ignored. The legacy `allowed` property remains accepted as an alias; when both are present, `allowed` takes precedence, including an explicit empty list, and a configuration warning is logged. The lists are never merged. Wildcard authorization does not bypass plugin loading or endpoint metadata validation, authentication, authorization, CIDR restrictions, HTTP method checks, rate limiting, execution timeouts, or recovery middleware.
 - **`vdi`** *(array)*: This is the VDI configuration (the former `selenium` key is no longer supported).
   - **Items** *(object)*: This is the configuration for the VDI browser/driver. It is the configuration that the CROWler will use to crawl websites. To scale the CROWler web crawling capabilities, you can add multiple VDI entries in the array. Cannot contain additional properties.
     - **`name`** *(string)*: This is the name of the VDI image.
@@ -604,3 +609,18 @@ aggregates from being recomputed from incomplete data. The default
 configured metrics, not as unlimited.
 
 The aggregation `overlap` duration controls how far an incremental run rewinds its durable checkpoint to include late observations. The events scheduler runs only when both top-level time-series and aggregation switches are enabled. Configuration metrics are declarative runtime input; registration uses `database.UpsertTimeSeriesMetric`, and the crawler startup/reload path calls `database.SyncConfiguredTimeSeriesMetrics` to synchronize YAML metrics into `TimeSeriesMetrics`, including the effective retention and cardinality policy. See [Time-series observations and aggregates](timeseries.md) for the complete delivered workflow and schema-valid examples.
+
+## Per-source certificate acceptance
+
+`crawling_config.accept_insecure_certs` is a source-document option, not a global
+`crawler` setting. It is a strict boolean that defaults to `false`: omitting it
+or setting it explicitly to `false` keeps browser TLS certificate enforcement
+enabled. Setting it to `true` requests the standard W3C WebDriver
+`acceptInsecureCerts` capability for that source's browser session only.
+Malformed values such as `null`, strings, numbers, arrays or objects are
+rejected. The exception is session-wide for that source and can apply to any
+destination visited in its browser session, including redirects and discovered
+links. Supported browser families are Chrome, Chromium and Firefox. See
+[Sources](../sources.md#accept_insecure_certs) for the full behaviour matrix,
+browser-session isolation guarantees, certificate evidence and failed-navigation
+diagnostics.

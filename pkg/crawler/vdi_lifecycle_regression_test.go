@@ -474,10 +474,14 @@ func (d *fixedLandingDriver) ExecuteChromeDPCommand(string, map[string]interface
 	return map[string]interface{}{}, nil
 }
 func (d *fixedLandingDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
-	if strings.Contains(script, "document.readyState") {
+	switch {
+	case strings.Contains(script, "document.URL"):
+		return d.current, nil
+	case strings.Contains(script, "document.readyState"):
 		return "complete", nil
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }
 func (d *fixedLandingDriver) FindElements(string, string) ([]vdi.WebElement, error) { return nil, nil }
 func (d *fixedLandingDriver) GetCookies() ([]selenium.Cookie, error)                { return nil, nil }

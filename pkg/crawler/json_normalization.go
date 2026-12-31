@@ -59,10 +59,15 @@ func prepareJSONValue(v any) any {
 		return nil
 	case string:
 		return cleanJSONString(value)
-	case []byte:
-		return cleanJSONString(string(value))
 	case json.Number:
-		return value
+		normalized, err := cmn.NormalizeJSONNumber(value)
+		if err != nil {
+			return value
+		}
+		if number, ok := normalized.(json.Number); ok {
+			return cmn.JSONNumberForEncoding(number)
+		}
+		return normalized
 	case json.RawMessage:
 		if decoded, ok := decodeJSONDocument(string(value)); ok {
 			return prepareJSONValue(decoded)
@@ -73,6 +78,8 @@ func prepareJSONValue(v any) any {
 			return nil
 		}
 		return prepareJSONValue(json.RawMessage(*value))
+	case []byte:
+		return cleanJSONString(string(value))
 	case *string:
 		if value == nil {
 			return nil
@@ -101,6 +108,15 @@ func prepareJSONValue(v any) any {
 		}
 		return clean
 	default:
+		switch value.(type) {
+		case int, int8, int16, int32, int64,
+			uint, uint8, uint16, uint32, uint64, uintptr:
+			normalized, err := cmn.NormalizeJSONValue(value)
+			if err != nil {
+				return value
+			}
+			return normalized
+		}
 		return prepareReflectedJSONValue(reflect.ValueOf(v))
 	}
 }
@@ -117,17 +133,37 @@ func prepareReflectedJSONValue(value reflect.Value) any {
 		return prepareJSONValue(value.Elem().Interface())
 	case reflect.String:
 		if number, ok := value.Interface().(json.Number); ok {
+			normalized, err := cmn.NormalizeJSONNumber(number)
+			if err == nil {
+				if encoded, ok := normalized.(json.Number); ok {
+					return cmn.JSONNumberForEncoding(encoded)
+				}
+				return normalized
+			}
 			return number
 		}
 		return cleanJSONString(value.String())
+	case reflect.Bool:
+		return value.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		normalized, err := cmn.NormalizeJSONValue(value.Interface())
+		if err != nil {
+			return value.Interface()
+		}
+		return normalized
 	case reflect.Float32, reflect.Float64:
 		number := value.Float()
 		if math.IsNaN(number) || math.IsInf(number, 0) {
 			return nil
 		}
-		return number
+		return value.Interface()
 	case reflect.Map:
 		if value.Type().Key().Kind() != reflect.String {
+			normalized, err := cmn.NormalizeJSONValue(value.Interface())
+			if err == nil {
+				return prepareJSONValue(normalized)
+			}
 			return value.Interface()
 		}
 		clean := make(map[string]any, value.Len())
@@ -143,6 +179,13 @@ func prepareReflectedJSONValue(value reflect.Value) any {
 		}
 		return clean
 	default:
+		normalized, err := cmn.NormalizeJSONValue(value.Interface())
+		if err == nil {
+			normalizedValue := reflect.ValueOf(normalized)
+			if !normalizedValue.IsValid() || normalizedValue.Type() != value.Type() {
+				return prepareJSONValue(normalized)
+			}
+		}
 		return value.Interface()
 	}
 }
@@ -166,6 +209,18 @@ func decodeStrictJSON(raw []byte, dst any) error {
 		return err
 	}
 	return nil
+}
+
+func decodeJSONObject(raw []byte) (map[string]interface{}, error) {
+	decoded, err := cmn.DecodeJSONUseNumber(raw)
+	if err != nil {
+		return nil, err
+	}
+	object, ok := decoded.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("JSON value is not an object")
+	}
+	return object, nil
 }
 
 // decodeJSONDocument parses valid JSON first, then attempts conservative

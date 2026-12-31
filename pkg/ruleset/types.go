@@ -25,7 +25,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 
 	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 	plg "github.com/pzaino/thecrowler/v2/pkg/plugin"
@@ -172,9 +172,12 @@ func normalizeEnvironmentValue(value interface{}) (interface{}, error) {
 		if integer, err := strconv.ParseInt(string(value), 10, 64); err == nil {
 			return integer, nil
 		}
-		float, err := strconv.ParseFloat(string(value), 64)
+		float, err := cmn.JSONNumberFloat64(value)
 		if err != nil {
-			return nil, err
+			float, err = strconv.ParseFloat(string(value), 64)
+			if err != nil {
+				return nil, err
+			}
 		}
 		return float, nil
 	case int:

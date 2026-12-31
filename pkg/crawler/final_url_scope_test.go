@@ -134,3 +134,58 @@ func TestFinalURLScopeEnforcedFromSourceConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestUserURLPatternsNegativeAndFailClosed(t *testing.T) {
+	t.Run("first matching negative excludes and later positive admits", func(t *testing.T) {
+		ctx := &ProcessContext{}
+		ctx.setUserURLPatterns([]string{`!^https://example\.test/private`, `^https://example\.test/`})
+		if !ctx.userURLPatternsSkip("https://example.test/private/x") {
+			t.Fatal("negative pattern match must skip the URL")
+		}
+		if ctx.userURLPatternsSkip("https://example.test/public/x") {
+			t.Fatal("later positive pattern match must admit the URL")
+		}
+	})
+
+	t.Run("invalid pattern fails closed", func(t *testing.T) {
+		ctx := &ProcessContext{}
+		ctx.setUserURLPatterns([]string{`!bad[`, `^https://example\.test/`})
+		if !ctx.userURLPatternsSkip("https://example.test/public/x") {
+			t.Fatal("invalid pattern list must fail closed and skip URLs")
+		}
+		if userURLPatternsSkip([]string{`bad[`}, "https://example.test/public/x") != true {
+			t.Fatal("package helper must fail closed for invalid patterns")
+		}
+	})
+
+	t.Run("setUserURLPatterns invalidates the compiled cache", func(t *testing.T) {
+		ctx := &ProcessContext{}
+		ctx.setUserURLPatterns([]string{`^https://example\.test/`})
+		if ctx.userURLPatternsSkip("https://example.test/public/x") {
+			t.Fatal("valid positive pattern should admit the URL")
+		}
+		ctx.setUserURLPatterns([]string{`invalid[`})
+		if !ctx.userURLPatternsSkip("https://example.test/public/x") {
+			t.Fatal("replaced invalid pattern must fail closed")
+		}
+		ctx.setUserURLPatterns(nil)
+		if ctx.userURLPatternsSkip("https://example.test/public/x") {
+			t.Fatal("empty pattern list must not skip")
+		}
+	})
+
+	t.Run("source configuration boundary populates patterns", func(t *testing.T) {
+		raw := json.RawMessage(`{"execution_plan":[{"conditions":{"url_patterns":["!private","^https://example\\.test/"]}}]}`)
+		ctx := &ProcessContext{
+			source: &cdb.Source{Config: &raw},
+			Status: &Status{},
+		}
+		_ = ctx.LoadSourceConfiguration()
+		if !ctx.userURLPatternsSkip("https://example.test/private/x") {
+			t.Fatal("loaded negative pattern must skip matching URL")
+		}
+		if ctx.userURLPatternsSkip("https://example.test/public/x") {
+			t.Fatal("loaded positive pattern must admit matching URL")
+		}
+	})
+}

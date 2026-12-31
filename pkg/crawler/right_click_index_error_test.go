@@ -22,6 +22,8 @@ type rightClickIndexFailureDriver struct {
 func (d *rightClickIndexFailureDriver) CurrentURL() (string, error) { return d.current, nil }
 func (d *rightClickIndexFailureDriver) ExecuteScript(script string, _ []interface{}) (interface{}, error) {
 	switch {
+	case strings.Contains(script, "document.URL"):
+		return d.current, nil
 	case strings.Contains(script, "document.readyState"):
 		return "complete", nil
 	case strings.Contains(script, "history.back"):

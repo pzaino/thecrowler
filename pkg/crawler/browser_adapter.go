@@ -172,7 +172,10 @@ func getWithTimeout(ctx context.Context, wd *vdi.WebDriver, url string, timeout 
 		ctx = context.Background()
 	}
 	if err := browser.Navigate(ctx, *wd, url, timeout); err != nil {
-		return fmt.Errorf("[critical] %w", err)
+		// Navigation errors are page failures, not automatically terminal crawl
+		// failures. Session-unavailable and uncertain outcomes are classified
+		// explicitly by their callers.
+		return err
 	}
 	return nil
 }

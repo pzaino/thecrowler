@@ -6,7 +6,6 @@ import (
 	"time"
 
 	cfg "github.com/pzaino/thecrowler/v2/pkg/config"
-	crowler "github.com/pzaino/thecrowler/v2/pkg/crawler"
 	cdb "github.com/pzaino/thecrowler/v2/pkg/database"
 )
 
@@ -242,10 +241,9 @@ func TestEngineQuotaDynamicStaticDynamicResetsReportAuthority(t *testing.T) {
 
 func TestHeartbeatResponseIdentityUnchanged(t *testing.T) {
 	t.Setenv("MICROSERVICE_NAME", "engine-a")
-	oldStatus := sysPipelineStatus
-	empty := make([]crowler.Status, 0)
-	sysPipelineStatus = &empty
-	t.Cleanup(func() { sysPipelineStatus = oldStatus })
+	oldStatus := getSysPipelineStatus()
+	setSysPipelineStatus(newPipelineStatusRegistry(1))
+	t.Cleanup(func() { setSysPipelineStatus(oldStatus) })
 	event := newHeartbeatResponseEvent(cdb.Event{ID: "parent"}, time.Date(2026, 8, 14, 0, 0, 0, 0, time.UTC))
 	if event.Type != "crowler_heartbeat_response" || event.Details["origin_type"] != "crowler-engine" || event.Details["origin_name"] != "engine-a" {
 		t.Fatalf("heartbeat response identity changed: %#v", event)

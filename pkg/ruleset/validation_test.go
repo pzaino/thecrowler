@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qri-io/jsonschema"
+	"github.com/pzaino/thecrowler/v2/pkg/jsonschema"
 )
 
 func validationTestSchema(t *testing.T) *jsonschema.Schema {
@@ -91,12 +91,13 @@ func TestValidateRulesetConfigCrossFieldDateRange(t *testing.T) {
 	}
 }
 
-// qri/jsonschema reports ordinary validation failures as a non-empty issue
-// slice with a nil operational error. This guards against dropping that slice.
-func TestValidateRulesetConfigQRIssuesWithNilOperationalError(t *testing.T) {
+// The JSON Schema wrapper reports ordinary validation failures as a non-empty
+// issue slice with a nil operational error. This guards against dropping that
+// slice.
+func TestValidateRulesetConfigIssuesWithNilOperationalError(t *testing.T) {
 	err := ValidateRulesetConfig(validationTestSchema(t), []byte(`{"ruleset_name":"x"}`), "json")
 	if err == nil || !strings.Contains(err.Error(), "schema violations") {
-		t.Fatalf("qri validation issues were ignored: %v", err)
+		t.Fatalf("schema validation issues were ignored: %v", err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -76,6 +77,9 @@ const (
 	base64CleanerPrefix        = "unexpected "
 	base64CleanerSuffix        = " in base64 stream"
 	maxBase64CleanerErrorDepth = 8
+	maxBase64CauseDepth        = 8
+	textHTMLContentType        = "text/html"
+	textPlainContentType       = "text/plain"
 )
 
 // mailReadPartErrorPolicy preserves the parser's existing recovery behaviour
@@ -85,20 +89,22 @@ const (
 // The cleaner removes invalid characters before decoding and assigns the
 // decoded Part.Content before Enmime invokes this policy. Accepting its
 // diagnostic therefore retains the already-decoded part and lets Enmime attach
-// the malformed_base64 warning. The built-in policy is still used for genuine
-// base64.CorruptInputError values on text/plain and text/html parts; this
-// callback never broadens that policy to binary or unrelated text parts.
+// the malformed_base64 warning. Genuine base64.CorruptInputError values are
+// recovered only on text/plain and text/html parts using the narrower
+// pre-v2.6 cause-unwrapping rule; this callback never broadens that policy to
+// binary, unrelated text parts or standard fmt.Errorf("%w") wrappers.
 //
 // Enmime exposes no typed cleaner error, so the cleaner path is identified by
 // its complete diagnostic shape. That is a compatibility heuristic, not a typed
 // provenance guarantee, and is deliberately tied to the inspected Enmime
-// v2.5.0 wording. I/O, cancellation and unrelated errors are rejected so the
-// policy cannot turn a partial read or transport failure into success.
+// v2.5.0/v2.6.0 wording. I/O, cancellation and unrelated errors are rejected so
+// the policy cannot turn a partial read or transport failure into success.
 func mailReadPartErrorPolicy(part *enmime.Part, err error) bool {
 	if part == nil || err == nil || nonRecoverablePartReadError(err) {
 		return false
 	}
-	if enmime.AllowCorruptTextPartErrorPolicy(part, err) {
+	if isLegacyBase64CorruptInputError(err) &&
+		(part.ContentType == textHTMLContentType || part.ContentType == textPlainContentType) {
 		return true
 	}
 	if !strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
@@ -121,6 +127,25 @@ func nonRecoverablePartReadError(err error) bool {
 		if errors.Is(err, target) {
 			return true
 		}
+	}
+	return false
+}
+
+// isLegacyBase64CorruptInputError preserves the Enmime v2.5.0
+// IsBase64CorruptInputError contract: only errors implementing Cause() error
+// are unwrapped, and only an exact base64.CorruptInputError is accepted.
+// Enmime v2.6.0 switched to errors.As, which also recognizes errors wrapped
+// with fmt.Errorf("%w"); that broader matching is intentionally not adopted.
+func isLegacyBase64CorruptInputError(err error) bool {
+	for depth := 0; err != nil && depth < maxBase64CauseDepth; depth++ {
+		if _, ok := err.(base64.CorruptInputError); ok {
+			return true
+		}
+		causer, ok := err.(interface{ Cause() error })
+		if !ok {
+			return false
+		}
+		err = causer.Cause()
 	}
 	return false
 }

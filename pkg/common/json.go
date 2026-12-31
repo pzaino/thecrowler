@@ -74,16 +74,28 @@ func IsJSON(s string) bool {
 	return json.Unmarshal([]byte(s), &js) == nil
 }
 
-// JSONStrToMap converts a JSON string to a map
+// JSONStrToMap converts a JSON string to a map while preserving unsafe
+// numerical tokens as strings. Ordinary representable numbers keep the legacy
+// float64 map representation.
 func JSONStrToMap(s string) (map[string]interface{}, error) {
-	var js map[string]interface{}
-	err := json.Unmarshal([]byte(s), &js)
-	return js, err
+	decoded, err := DecodeJSONStringUseNumber(s)
+	if err != nil {
+		return nil, err
+	}
+	if decoded == nil {
+		return nil, nil
+	}
+	js, ok := decoded.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("JSON value is not an object")
+	}
+	converted, _ := legacyJSONMapValue(js).(map[string]interface{})
+	return converted, nil
 }
 
 // MapToJSONStr converts a map to a JSON string
 func MapToJSONStr(m map[string]interface{}) (string, error) {
-	js, err := json.Marshal(m)
+	js, err := json.Marshal(PrepareJSONValueForEncoding(m))
 	return string(js), err
 }
 
@@ -209,14 +221,14 @@ func SanitizeJSON(input string) string {
 
 	candidate := out.String()
 
-	// try to validate it
-	var tmp interface{}
-	if err := json.Unmarshal([]byte(candidate), &tmp); err == nil {
+	// try to validate it using the shared numerical policy so repairing a
+	// document never rounds large identifiers through float64.
+	if tmp, err := DecodeJSONStringUseNumber(candidate); err == nil {
 		// re-encode to strict JSON
 		buf := new(bytes.Buffer)
 		enc := json.NewEncoder(buf)
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(tmp)
+		_ = enc.Encode(PrepareJSONValueForEncoding(tmp))
 		return strings.TrimSpace(buf.String())
 	}
 
@@ -233,7 +245,7 @@ func isAlphaNum(c byte) bool {
 // Utility function to safely convert any value to a JSON string, returning a placeholder if it fails
 // (it helps avoiding walking maps that might be too deep or contain cycles, or being changed dynamically while being marshaled)
 func SafeJSON(v any) string {
-	b, err := json.Marshal(v)
+	b, err := json.Marshal(PrepareJSONValueForEncoding(v))
 	if err != nil {
 		return "<unserializable>"
 	}

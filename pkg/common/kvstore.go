@@ -675,8 +675,7 @@ func (kv *KeyValueStore) getProperties(key string, ctxID string) (Properties, er
 
 	entry, exists := kv.store[fullKey]
 	if !exists {
-		msg := fmt.Sprintf("key '%s' not found for context '%s'", key, ctxID)
-		return Properties{}, errors.New(msg)
+		return Properties{}, fmt.Errorf("key %q not found for context %q", key, ctxID)
 	}
 	return entry.Properties, nil
 }
@@ -693,8 +692,7 @@ func (kv *KeyValueStore) Get(key string, ctxID string) (any, Properties, error) 
 
 	entry, exists := kv.store[fullKey]
 	if !exists {
-		msg := fmt.Sprintf("key '%s' not found for context '%s'", key, ctxID)
-		return nil, Properties{}, errors.New(msg)
+		return nil, Properties{}, fmt.Errorf("key %q not found for context %q", key, ctxID)
 	}
 	return entry.Value, entry.Properties, nil
 }
@@ -708,12 +706,11 @@ func (kv *KeyValueStore) GetBySource(key string, source string) (interface{}, Pr
 	defer kv.mutex.RUnlock()
 
 	for fullKey, entry := range kv.store {
-		if entry.Properties.Source == source && fullKey[:len(key)] == key {
+		if entry.Properties.Source == source && strings.HasPrefix(fullKey, key) {
 			return entry.Value, entry.Properties, nil
 		}
 	}
-	msg := fmt.Sprintf("key '%s' not found for source '%s'", key, source)
-	return nil, Properties{}, errors.New(msg)
+	return nil, Properties{}, fmt.Errorf("key %q not found for source %q", key, source)
 }
 
 // GetWithCtx retrieves the value for a given key, considering both Source and CtxID if provided.
@@ -727,8 +724,7 @@ func (kv *KeyValueStore) GetWithCtx(key string, source string, ctxID string) (in
 
 	entry, exists := kv.store[fullKey]
 	if !exists {
-		msg := fmt.Sprintf("key '%s' not found for context '%s'", key, ctxID)
-		return nil, Properties{}, errors.New(msg)
+		return nil, Properties{}, fmt.Errorf("key %q not found for context %q", key, ctxID)
 	}
 
 	if source != "" && entry.Properties.Source != source {
@@ -762,8 +758,7 @@ func (kv *KeyValueStore) Delete(key string, ctxID string, flags ...bool) error {
 	defer kv.mutex.Unlock()
 
 	if _, exists := kv.store[fullKey]; !exists {
-		msg := fmt.Sprintf("key '%s' not found for context '%s'", key, ctxID)
-		return errors.New(msg)
+		return fmt.Errorf("key %q not found for context %q", key, ctxID)
 	}
 
 	if kv.store[fullKey].Properties.Type == counterName {

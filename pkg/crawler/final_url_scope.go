@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	cmn "github.com/pzaino/thecrowler/v2/pkg/common"
 )
 
 // errFinalURLOutOfScope marks a final document that the browser reached but
@@ -87,7 +89,7 @@ func (ctx *ProcessContext) finalURLMatchesPolicy(rawURL string) bool {
 	if unwantedURLMatched(ctx.compiledUURLs, rawURL) {
 		return false
 	}
-	if userURLPatternsSkip(ctx.userURLPatterns, rawURL) {
+	if ctx.userURLPatternsSkip(rawURL) {
 		return false
 	}
 	return true
@@ -115,20 +117,128 @@ func unwantedURLMatched(compiled map[string]*regexp.Regexp, rawURL string) bool 
 	return false
 }
 
-// userURLPatternsSkip applies the existing user URL-pattern contract: the first
-// matching pattern decides; a negative (`!`) pattern skips, a positive pattern
-// admits, and no match skips. An empty list does not skip.
-func userURLPatternsSkip(patterns []string, rawURL string) bool {
+type userURLPattern struct {
+	raw      string
+	compiled *regexp.Regexp
+	negative bool
+}
+
+// compileUserURLPatterns validates and compiles the configured user URL
+// patterns once. Invalid expressions return an error so callers can fail closed
+// and log a configuration diagnostic instead of silently dropping a policy.
+func compileUserURLPatterns(patterns []string) ([]userURLPattern, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	compiled := make([]userURLPattern, 0, len(patterns))
+	for _, rawPattern := range patterns {
+		expression := rawPattern
+		negative := isNegativePattern(expression)
+		if negative {
+			expression = strings.TrimPrefix(expression, "!")
+		}
+		re, err := regexp.Compile(expression)
+		if err != nil {
+			return nil, fmt.Errorf("invalid user URL pattern %q: %w", rawPattern, err)
+		}
+		compiled = append(compiled, userURLPattern{raw: rawPattern, compiled: re, negative: negative})
+	}
+	return compiled, nil
+}
+
+func matchUserURLPatterns(patterns []userURLPattern, rawURL string) bool {
 	if len(patterns) == 0 {
 		return false
 	}
 	for _, pattern := range patterns {
-		re := regexp.MustCompile(pattern)
-		if re.MatchString(rawURL) {
-			return isNegativePattern(pattern)
+		if pattern.compiled != nil && pattern.compiled.MatchString(rawURL) {
+			return pattern.negative
 		}
 	}
 	return true
+}
+
+// userURLPatternsSkip applies the existing user URL-pattern contract: the first
+// matching pattern decides; a negative (`!`) pattern skips, a positive pattern
+// admits, and no match skips. An empty list does not skip. Invalid patterns fail
+// closed.
+func userURLPatternsSkip(patterns []string, rawURL string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	compiled, err := compileUserURLPatterns(patterns)
+	if err != nil {
+		return true
+	}
+	return matchUserURLPatterns(compiled, rawURL)
+}
+
+func (ctx *ProcessContext) compiledUserPatterns() ([]userURLPattern, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	ctx.userPatternsMu.RLock()
+	if ctx.userURLPatternsReady {
+		compiled := ctx.compiledUserURLPatterns
+		invalid := ctx.userURLPatternsInvalid
+		ctx.userPatternsMu.RUnlock()
+		return compiled, invalid
+	}
+	ctx.userPatternsMu.RUnlock()
+
+	ctx.userPatternsMu.Lock()
+	defer ctx.userPatternsMu.Unlock()
+	if !ctx.userURLPatternsReady {
+		compiled, err := compileUserURLPatterns(ctx.userURLPatterns)
+		if err != nil {
+			cmn.DebugMsg(cmn.DbgLvlError, "invalid user URL pattern configuration: %v", err)
+			ctx.compiledUserURLPatterns = nil
+			ctx.userURLPatternsInvalid = true
+		} else {
+			ctx.compiledUserURLPatterns = compiled
+			ctx.userURLPatternsInvalid = false
+		}
+		ctx.userURLPatternsReady = true
+	}
+	return ctx.compiledUserURLPatterns, ctx.userURLPatternsInvalid
+}
+
+// userURLPatternsSkip evaluates the validated compiled cache for this attempt.
+func (ctx *ProcessContext) userURLPatternsSkip(rawURL string) bool {
+	if ctx == nil {
+		return false
+	}
+	compiled, invalid := ctx.compiledUserPatterns()
+	if invalid {
+		return true
+	}
+	return matchUserURLPatterns(compiled, rawURL)
+}
+
+// setUserURLPatterns replaces the configured patterns and invalidates the
+// compiled cache. It is called at source-configuration boundaries before page
+// workers start.
+func (ctx *ProcessContext) setUserURLPatterns(patterns []string) {
+	if ctx == nil {
+		return
+	}
+	ctx.userPatternsMu.Lock()
+	ctx.userURLPatterns = append([]string(nil), patterns...)
+	ctx.compiledUserURLPatterns = nil
+	ctx.userURLPatternsReady = false
+	ctx.userURLPatternsInvalid = false
+	ctx.userPatternsMu.Unlock()
+}
+
+func (ctx *ProcessContext) invalidateUserURLPatterns() {
+	if ctx == nil {
+		return
+	}
+	ctx.userPatternsMu.Lock()
+	ctx.compiledUserURLPatterns = nil
+	ctx.userURLPatternsReady = false
+	ctx.userURLPatternsInvalid = false
+	ctx.userPatternsMu.Unlock()
 }
 
 // finalURLScopeError builds the policy refusal returned by browser paths.
